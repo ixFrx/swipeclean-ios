@@ -1,19 +1,35 @@
 import SwiftUI
 
-/// Lazily navigated Power Tools destinations below the 4 core SwipeClean sections.
+/// Lazily loaded Smart Sniper hub destinations.
+private enum SmartSniperRoute: String, Hashable, Identifiable {
+    case appsAndAlbums
+    case heavyDays
+    case places
+    case spaceHogs
+
+    var id: String { rawValue }
+}
+
+/// Lazily loaded Power Tools destinations.
 private enum PowerToolDestination: String, Hashable, Identifiable {
+    case batchVideoShrink
     case nearDuplicates
     case filesCleaner
 
     var id: String { rawValue }
 }
 
-/// Minimal dark-mode-first Home dashboard presenting the Lifetime Storage Freed hero card,
-/// the 4 core swipe sections, live Trash Queue summary, and modular Power Tools.
+/// Clean, breathable OLED dark-mode Home dashboard organized into:
+/// 1. Top Header (SwipeClean + compact Trash Queue pill + Settings gear)
+/// 2. Compact Storage Freed Hero Card
+/// 3. Core Decks (2×2 Grid: All Media, Videos, Photos, Screenshots)
+/// 4. Smart Snipers (Clean Grouped Inset Card List — 5 rows)
+/// 5. Power Tools (Clean Grouped Inset Card List — 3 rows)
 struct HomeView: View {
     let libraryStore: PhotoLibraryStore
 
     @State private var showTrashSheet = false
+    @State private var showSettingsSheet = false
     @State private var showLimitedPicker = false
     @State private var sectionPendingReset: MediaSection?
 
@@ -28,7 +44,7 @@ struct HomeView: View {
                 Color.black.ignoresSafeArea()
 
                 ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 22) {
                         headerSection
 
                         storageFreedHeroCard
@@ -39,9 +55,10 @@ struct HomeView: View {
                             }
                         }
 
+                        // 2×2 Core Decks Grid
                         LazyVGrid(columns: gridColumns, spacing: 14) {
                             ForEach(MediaSection.allCases) { section in
-                                NavigationLink(value: section) {
+                                NavigationLink(value: SwipeDeckSource.section(section)) {
                                     SectionCardView(
                                         section: section,
                                         totalCount: libraryStore.totalCount(for: section),
@@ -61,20 +78,34 @@ struct HomeView: View {
                             }
                         }
 
-                        trashQueuePanel
+                        smartSnipersGroup
 
-                        powerToolsSection
+                        powerToolsGroup
                     }
                     .padding(.horizontal, 18)
-                    .padding(.top, 12)
-                    .padding(.bottom, 34)
+                    .padding(.top, 10)
+                    .padding(.bottom, 36)
                 }
             }
-            .navigationDestination(for: MediaSection.self) { section in
-                SwipeSectionView(section: section, libraryStore: libraryStore)
+            .navigationDestination(for: SwipeDeckSource.self) { source in
+                SwipeSectionView(source: source, libraryStore: libraryStore)
+            }
+            .navigationDestination(for: SmartSniperRoute.self) { route in
+                switch route {
+                case .appsAndAlbums:
+                    AppsAlbumsView(libraryStore: libraryStore)
+                case .heavyDays:
+                    HeavyDaysView(libraryStore: libraryStore)
+                case .places:
+                    PlacesSniperView(libraryStore: libraryStore)
+                case .spaceHogs:
+                    SpaceHogsHubView(libraryStore: libraryStore)
+                }
             }
             .navigationDestination(for: PowerToolDestination.self) { tool in
                 switch tool {
+                case .batchVideoShrink:
+                    BatchVideoShrinkView(libraryStore: libraryStore)
                 case .nearDuplicates:
                     DuplicateFinderView(libraryStore: libraryStore)
                 case .filesCleaner:
@@ -84,6 +115,9 @@ struct HomeView: View {
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showTrashSheet) {
                 TrashReviewSheet(libraryStore: libraryStore)
+            }
+            .sheet(isPresented: $showSettingsSheet) {
+                SettingsSheet(libraryStore: libraryStore)
             }
             .limitedLibraryPicker(isPresented: $showLimitedPicker)
             .confirmationDialog(
@@ -109,24 +143,24 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - Header
+    // MARK: - 1. Top Header (Title + Compact Trash Queue Pill + Settings Gear)
 
     private var headerSection: some View {
-        HStack(alignment: .bottom) {
-            VStack(alignment: .leading, spacing: 4) {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text("SwipeClean")
-                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                    .font(.system(size: 32, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
 
                 let total = libraryStore.totalLibraryCount
                 Text(total == 0 ? "Your library is ready" : "\(total.formatted()) items in library")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.56))
-                    .monospacedDigit()
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.52))
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
+            // Compact Trash Queue Pill (count + GB)
             Button {
                 HapticsManager.shared.buttonTap()
                 showTrashSheet = true
@@ -135,18 +169,18 @@ struct HomeView: View {
                     Image(systemName: "trash.fill")
                         .font(.caption.weight(.bold))
                     Text(headerTrashLabel)
-                        .font(.subheadline.weight(.bold).monospacedDigit())
+                        .font(.caption.weight(.bold).monospacedDigit())
                         .lineLimit(1)
                 }
-                .foregroundStyle(libraryStore.trashCount > 0 ? .white : .white.opacity(0.55))
-                .padding(.horizontal, 13)
-                .padding(.vertical, 8)
+                .foregroundStyle(libraryStore.trashCount > 0 ? .white : .white.opacity(0.58))
+                .padding(.horizontal, 12)
+                .frame(height: 36)
                 .background(
                     Capsule()
                         .fill(
                             libraryStore.trashCount > 0
-                                ? Color(red: 0.92, green: 0.22, blue: 0.28)
-                                : Color(red: 0.12, green: 0.12, blue: 0.14)
+                                ? Color(red: 0.90, green: 0.22, blue: 0.28)
+                                : Color(red: 0.11, green: 0.11, blue: 0.13)
                         )
                 )
                 .overlay(
@@ -156,8 +190,26 @@ struct HomeView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Review Trash Queue, \(headerTrashLabel)")
+
+            // Settings Gear Icon
+            Button {
+                HapticsManager.shared.buttonTap()
+                showSettingsSheet = true
+            } label: {
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.86))
+                    .frame(width: 36, height: 36)
+                    .background(Color(red: 0.11, green: 0.11, blue: 0.13), in: Circle())
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Settings")
         }
-        .padding(.top, 8)
+        .padding(.top, 6)
     }
 
     private var headerTrashLabel: String {
@@ -167,12 +219,12 @@ struct HomeView: View {
         return "\(libraryStore.trashCount)"
     }
 
-    // MARK: - Top Hero Card: Lifetime Storage Freed
+    // MARK: - 2. Compact Storage Freed Hero Card
 
     private var storageFreedHeroCard: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 14) {
             ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: [
@@ -183,45 +235,43 @@ struct HomeView: View {
                             endPoint: .bottomTrailing
                         )
                     )
-                    .frame(width: 52, height: 52)
+                    .frame(width: 48, height: 48)
 
                 Image(systemName: "internaldrive.fill")
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(Color(red: 0.24, green: 0.88, blue: 0.58))
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("TOTAL STORAGE FREED")
-                    .font(.system(size: 10.5, weight: .bold))
+            VStack(alignment: .leading, spacing: 3) {
+                Text("STORAGE FREED")
+                    .font(.system(size: 10, weight: .bold))
                     .tracking(0.8)
-                    .foregroundStyle(.white.opacity(0.5))
+                    .foregroundStyle(.white.opacity(0.48))
 
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(ByteSizeFormatter.formatHero(libraryStore.totalBytesFreed)) Freed")
-                        .font(.system(.title2, design: .rounded).weight(.bold).monospacedDigit())
-                        .foregroundStyle(.white)
-                }
+                Text("\(ByteSizeFormatter.formatHero(libraryStore.totalBytesFreed)) Freed")
+                    .font(.system(.title3, design: .rounded).weight(.bold).monospacedDigit())
+                    .foregroundStyle(.white)
 
                 HStack(spacing: 8) {
                     Text("\(libraryStore.totalItemsCleaned.formatted()) cleaned")
                         .font(.caption.monospacedDigit().weight(.medium))
-                        .foregroundStyle(.white.opacity(0.62))
+                        .foregroundStyle(.white.opacity(0.60))
 
                     if libraryStore.totalCompressionBytesSaved > 0 {
                         Text("•")
-                            .foregroundStyle(.white.opacity(0.32))
-                        Text("\(ByteSizeFormatter.format(libraryStore.totalCompressionBytesSaved)) shrunk")
+                            .foregroundStyle(.white.opacity(0.30))
+                        Text("\(ByteSizeFormatter.format(libraryStore.totalCompressionBytesSaved)) compressed")
                             .font(.caption.monospacedDigit().weight(.medium))
-                            .foregroundStyle(Color(red: 0.72, green: 0.50, blue: 1.0))
+                            .foregroundStyle(Color(red: 0.34, green: 0.86, blue: 1.0))
                     }
                 }
             }
 
             Spacer(minLength: 0)
         }
-        .padding(16)
+        .padding(14)
         .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .fill(
                     LinearGradient(
                         colors: [
@@ -234,11 +284,11 @@ struct HomeView: View {
                 )
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .strokeBorder(
                     LinearGradient(
                         colors: [
-                            Color(red: 0.20, green: 0.86, blue: 0.55).opacity(0.35),
+                            Color(red: 0.20, green: 0.86, blue: 0.55).opacity(0.34),
                             Color.white.opacity(0.08)
                         ],
                         startPoint: .topLeading,
@@ -249,166 +299,179 @@ struct HomeView: View {
         )
     }
 
-    // MARK: - Trash Queue Summary Panel
+    // MARK: - 4. Smart Snipers (Clean Grouped Inset Card List — 5 Rows)
 
-    private var trashQueuePanel: some View {
-        Button {
-            HapticsManager.shared.buttonTap()
-            showTrashSheet = true
-        } label: {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(
-                            libraryStore.trashCount > 0
-                                ? Color(red: 1.0, green: 0.25, blue: 0.31).opacity(0.18)
-                                : Color.white.opacity(0.06)
-                        )
-                        .frame(width: 46, height: 46)
-
-                    Image(systemName: libraryStore.trashCount > 0 ? "trash.fill" : "trash")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(
-                            libraryStore.trashCount > 0
-                                ? Color(red: 1.0, green: 0.30, blue: 0.36)
-                                : .white.opacity(0.45)
-                        )
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(trashPanelTitle)
-                        .font(.headline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .monospacedDigit()
-
-                    Text(
-                        libraryStore.trashCount > 0
-                            ? "Review queued items, shrink videos, or delete in one tap"
-                            : "Swipe left on media to queue items without popups"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.56))
-                    .lineLimit(2)
-                }
-
-                Spacer(minLength: 8)
-
-                if libraryStore.trashCount > 0 {
-                    Text("Review")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(Color(red: 0.92, green: 0.22, blue: 0.28), in: Capsule())
-                } else {
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white.opacity(0.3))
-                }
-            }
-            .padding(16)
-            .background(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(Color(red: 0.085, green: 0.085, blue: 0.098))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(
-                        libraryStore.trashCount > 0
-                            ? Color(red: 1.0, green: 0.27, blue: 0.33).opacity(0.34)
-                            : Color.white.opacity(0.085),
-                        lineWidth: 1
-                    )
-            )
-        }
-        .buttonStyle(CardPressButtonStyle())
-    }
-
-    private var trashPanelTitle: String {
-        guard libraryStore.trashCount > 0 else { return "Trash Queue" }
-        if libraryStore.trashQueueTotalBytes > 0 {
-            return "Trash Queue (\(libraryStore.trashCount) • \(ByteSizeFormatter.format(libraryStore.trashQueueTotalBytes)))"
-        }
-        return "Trash Queue (\(libraryStore.trashCount))"
-    }
-
-    // MARK: - Power Tools Section (Loaded Lazily on Tap)
-
-    private var powerToolsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Power Tools")
-                .font(.footnote.weight(.bold))
-                .tracking(0.6)
+    private var smartSnipersGroup: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Smart Snipers")
+                .font(.caption.weight(.bold))
+                .tracking(0.7)
                 .textCase(.uppercase)
-                .foregroundStyle(.white.opacity(0.48))
-                .padding(.horizontal, 2)
-                .padding(.top, 4)
+                .foregroundStyle(.white.opacity(0.46))
+                .padding(.horizontal, 4)
 
-            VStack(spacing: 12) {
+            VStack(spacing: 0) {
+                NavigationLink(value: SmartSniperRoute.appsAndAlbums) {
+                    groupedListRow(
+                        title: "Apps & Albums",
+                        subtitle: "WhatsApp, Snapchat, Instagram & custom albums",
+                        systemImage: "square.grid.2x2.fill",
+                        accent: Color(red: 0.32, green: 0.72, blue: 1.0)
+                    )
+                }
+                .buttonStyle(.plain)
+
+                rowDivider
+
+                NavigationLink(value: SwipeDeckSource.noGPSJunk) {
+                    groupedListRow(
+                        title: "Saved / No-GPS Junk",
+                        subtitle: "Downloads, memes & saves without camera GPS",
+                        systemImage: "arrow.down.circle.fill",
+                        accent: Color(red: 1.0, green: 0.56, blue: 0.24)
+                    )
+                }
+                .buttonStyle(.plain)
+
+                rowDivider
+
+                NavigationLink(value: SmartSniperRoute.heavyDays) {
+                    groupedListRow(
+                        title: "Heavy Days",
+                        subtitle: "Biggest camera-spam days ranked top to bottom",
+                        systemImage: "flame.fill",
+                        accent: Color(red: 1.0, green: 0.36, blue: 0.34)
+                    )
+                }
+                .buttonStyle(.plain)
+
+                rowDivider
+
+                NavigationLink(value: SmartSniperRoute.places) {
+                    groupedListRow(
+                        title: "Places",
+                        subtitle: "Geotagged library grouped cleanly by city",
+                        systemImage: "mappin.and.ellipse",
+                        accent: Color(red: 0.22, green: 0.84, blue: 0.68)
+                    )
+                }
+                .buttonStyle(.plain)
+
+                rowDivider
+
+                NavigationLink(value: SmartSniperRoute.spaceHogs) {
+                    groupedListRow(
+                        title: "Space Hogs",
+                        subtitle: "Screen Recordings, RAW / ProRAW & Slo-Mo",
+                        systemImage: "externaldrive.fill",
+                        accent: Color(red: 0.74, green: 0.46, blue: 1.0)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+            .background(Color(red: 0.085, green: 0.085, blue: 0.098), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.085), lineWidth: 1)
+            )
+        }
+    }
+
+    // MARK: - 5. Power Tools (Clean Grouped Inset Card List — 3 Rows)
+
+    private var powerToolsGroup: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Power Tools")
+                .font(.caption.weight(.bold))
+                .tracking(0.7)
+                .textCase(.uppercase)
+                .foregroundStyle(.white.opacity(0.46))
+                .padding(.horizontal, 4)
+
+            VStack(spacing: 0) {
+                NavigationLink(value: PowerToolDestination.batchVideoShrink) {
+                    groupedListRow(
+                        title: "Batch 60fps Video Shrink",
+                        subtitle: "Smart-cap 4K & 2K clips without ever upscaling",
+                        systemImage: "square.stack.3d.down.right.fill",
+                        accent: Color(red: 0.34, green: 0.86, blue: 1.0)
+                    )
+                }
+                .buttonStyle(.plain)
+
+                rowDivider
+
                 NavigationLink(value: PowerToolDestination.nearDuplicates) {
-                    powerToolRow(
-                        title: "Near-Duplicate Finder",
-                        subtitle: "On-device Apple Vision clustering with Best Shot ranking",
+                    groupedListRow(
+                        title: "Vision Near-Duplicate Finder",
+                        subtitle: "On-device similarity clustering & Best Shot ranking",
                         systemImage: "sparkles.rectangle.stack.fill",
                         accent: Color(red: 0.22, green: 0.82, blue: 0.76)
                     )
                 }
-                .buttonStyle(CardPressButtonStyle())
+                .buttonStyle(.plain)
+
+                rowDivider
 
                 NavigationLink(value: PowerToolDestination.filesCleaner) {
-                    powerToolRow(
+                    groupedListRow(
                         title: "Files Cleaner",
-                        subtitle: "Clean Downloads, PDFs, ZIPs & iCloud Drive with QuickLook",
+                        subtitle: "Clean Downloads, PDFs, ZIPs & iCloud Drive",
                         systemImage: "folder.fill.badge.gearshape",
                         accent: Color(red: 1.0, green: 0.64, blue: 0.24)
                     )
                 }
-                .buttonStyle(CardPressButtonStyle())
+                .buttonStyle(.plain)
             }
+            .background(Color(red: 0.085, green: 0.085, blue: 0.098), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.085), lineWidth: 1)
+            )
         }
     }
 
-    private func powerToolRow(
+    private var rowDivider: some View {
+        Divider()
+            .background(Color.white.opacity(0.08))
+            .padding(.leading, 64)
+    }
+
+    private func groupedListRow(
         title: String,
         subtitle: String,
         systemImage: String,
         accent: Color
     ) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 13) {
             ZStack {
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .fill(accent.opacity(0.16))
-                    .frame(width: 44, height: 44)
+                    .frame(width: 38, height: 38)
                 Image(systemName: systemImage)
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(accent)
             }
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.subheadline.weight(.bold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                 Text(subtitle)
                     .font(.caption)
-                    .foregroundStyle(.white.opacity(0.56))
-                    .lineLimit(2)
+                    .foregroundStyle(.white.opacity(0.54))
+                    .lineLimit(1)
             }
 
             Spacer(minLength: 6)
 
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.bold))
-                .foregroundStyle(.white.opacity(0.32))
+                .foregroundStyle(.white.opacity(0.30))
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color(red: 0.085, green: 0.085, blue: 0.098))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.085), lineWidth: 1)
-        )
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
     }
 
     private var resetDialogTitle: String {
@@ -419,7 +482,7 @@ struct HomeView: View {
     }
 }
 
-/// Subtle tactile scale animation for dashboard cards.
+/// Subtle tactile scale animation for dashboard grid cards.
 private struct CardPressButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label

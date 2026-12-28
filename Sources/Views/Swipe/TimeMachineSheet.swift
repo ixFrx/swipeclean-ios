@@ -2,7 +2,8 @@ import SwiftUI
 
 /// Interactive Time-Machine Jump Scrubber with smart chips and an expandable Year → Month visual grid.
 struct TimeMachineSheet: View {
-    let section: MediaSection
+    let source: SwipeDeckSource
+    let noGPSFilter: NoGPSFilterMode
     let currentFilter: TimeFilter
     let libraryStore: PhotoLibraryStore
     let onSelectFilter: (TimeFilter) -> Void
@@ -27,7 +28,7 @@ struct TimeMachineSheet: View {
                 if isLoading && index == nil {
                     VStack(spacing: 14) {
                         ProgressView().tint(.white)
-                        Text("Indexing \(section.title) timeline…")
+                        Text("Indexing \(source.title) timeline…")
                             .font(.subheadline)
                             .foregroundStyle(.white.opacity(0.65))
                     }
@@ -51,7 +52,7 @@ struct TimeMachineSheet: View {
                         Button("Reset") {
                             choose(.allTime)
                         }
-                        .foregroundStyle(section.accentColor)
+                        .foregroundStyle(source.accentColor)
                     }
                 }
 
@@ -66,7 +67,7 @@ struct TimeMachineSheet: View {
         }
         .preferredColorScheme(.dark)
         .task {
-            let built = await libraryStore.buildTimeMachineIndex(for: section)
+            let built = await libraryStore.buildTimeMachineIndex(for: source, noGPSFilter: noGPSFilter)
             index = built
             if let firstYear = built.years.first?.year {
                 expandedYears.insert(firstYear)
@@ -137,10 +138,10 @@ struct TimeMachineSheet: View {
             HStack(spacing: 10) {
                 Image(systemName: icon)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isSelected ? .black : section.accentColor)
+                    .foregroundStyle(isSelected ? .black : source.accentColor)
                     .frame(width: 30, height: 30)
                     .background(
-                        isSelected ? Color.white : section.accentColor.opacity(0.16),
+                        isSelected ? Color.white : source.accentColor.opacity(0.16),
                         in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                     )
 
@@ -162,14 +163,14 @@ struct TimeMachineSheet: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(
                         isSelected
-                            ? section.accentColor.opacity(0.24)
+                            ? source.accentColor.opacity(0.24)
                             : Color(red: 0.09, green: 0.09, blue: 0.11)
                     )
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(
-                        isSelected ? section.accentColor : Color.white.opacity(0.08),
+                        isSelected ? source.accentColor : Color.white.opacity(0.08),
                         lineWidth: isSelected ? 1.5 : 1
                     )
             )
@@ -186,7 +187,7 @@ struct TimeMachineSheet: View {
                 .foregroundStyle(.white.opacity(0.58))
 
             if index.years.isEmpty {
-                Text("No dated items found in \(section.title).")
+                Text("No dated items found in \(source.title).")
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.vertical, 16)
@@ -245,7 +246,7 @@ struct TimeMachineSheet: View {
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
                         .background(
-                            isYearSelected ? section.accentColor : Color.white.opacity(0.12),
+                            isYearSelected ? source.accentColor : Color.white.opacity(0.12),
                             in: Capsule()
                         )
                 }
@@ -257,7 +258,7 @@ struct TimeMachineSheet: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.white.opacity(0.09))
                     Capsule()
-                        .fill(yearStats.progress >= 1 ? Color(red: 0.20, green: 0.86, blue: 0.48) : section.accentColor)
+                        .fill(yearStats.progress >= 1 ? Color(red: 0.20, green: 0.86, blue: 0.48) : source.accentColor)
                         .frame(width: max(0, geo.size.width * yearStats.progress))
                 }
             }
@@ -277,7 +278,7 @@ struct TimeMachineSheet: View {
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(
-                    isYearSelected ? section.accentColor.opacity(0.75) : Color.white.opacity(0.08),
+                    isYearSelected ? source.accentColor.opacity(0.75) : Color.white.opacity(0.08),
                     lineWidth: 1
                 )
         )
@@ -312,7 +313,7 @@ struct TimeMachineSheet: View {
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.white.opacity(0.10))
                         Capsule()
-                            .fill(isDone ? Color(red: 0.20, green: 0.86, blue: 0.48) : section.accentColor)
+                            .fill(isDone ? Color(red: 0.20, green: 0.86, blue: 0.48) : source.accentColor)
                             .frame(width: max(0, geo.size.width * monthStats.progress))
                     }
                 }
@@ -323,14 +324,14 @@ struct TimeMachineSheet: View {
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .fill(
                         isSelected
-                            ? section.accentColor.opacity(0.24)
+                            ? source.accentColor.opacity(0.24)
                             : Color(red: 0.13, green: 0.13, blue: 0.15)
                     )
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .strokeBorder(
-                        isSelected ? section.accentColor : Color.white.opacity(0.07),
+                        isSelected ? source.accentColor : Color.white.opacity(0.07),
                         lineWidth: isSelected ? 1.5 : 0.75
                     )
             )

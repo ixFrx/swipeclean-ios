@@ -80,6 +80,19 @@ actor FileSizeCacheStore {
         writeToDisk()
     }
 
+    func cachedCount() -> Int {
+        if !isLoaded { _ = loadAll() }
+        return cache.count
+    }
+
+    func clearAll() {
+        pendingSaveTask?.cancel()
+        pendingSaveTask = nil
+        isLoaded = true
+        cache.removeAll()
+        try? FileManager.default.removeItem(at: fileURL)
+    }
+
     /// Computes an asset's byte size safely by summing `PHAssetResource.assetResources(for:)`
     /// via safe KVC lookup (`fileSize`). Returns `0` for un-downloaded iCloud-only stubs.
     nonisolated static func computeAssetByteSize(_ asset: PHAsset) -> Int64 {

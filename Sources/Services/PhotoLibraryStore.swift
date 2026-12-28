@@ -12,17 +12,14 @@ enum BatchDeletionOutcome: Sendable {
     case failed(String)
 }
 
-/// Read-only Sendable handoff wrapper for `PHFetchResult` background scans.
 private struct SendableFetchBox: @unchecked Sendable {
     let fetchResult: PHFetchResult<PHAsset>
 }
 
-/// Read-only Sendable handoff wrapper for a single `PHAsset` metadata lookup.
 private struct SendableAssetBox: @unchecked Sendable {
     let asset: PHAsset
 }
 
-/// One-way Sendable handoff wrapper for `PHChange` notifications delivered on PhotoKit's callback queue.
 private struct SendableChangeBox: @unchecked Sendable {
     let change: PHChange
 }
@@ -46,31 +43,36 @@ private final class LibraryChangeObserverBridge: NSObject, PHPhotoLibraryChangeO
     }
 }
 
-/// Central `@MainActor` store coordinating PhotoKit authorization, lazy section & date queries,
-/// local file-size caching, reviewed progress, persistent Trash Queue, lifetime storage stats,
-/// saved folder bookmarks, and native batch deletion.
+/// Central `@MainActor` store coordinating PhotoKit authorization, lazy section & sniper queries,
+/// local file-size & places caches, sticky video audio preference, reviewed progress,
+/// persistent Trash Queue, lifetime storage stats, saved folder bookmarks, and native batch deletion.
 @MainActor
 @Observable
 final class PhotoLibraryStore {
+    private static let videoMutedDefaultsKey = "swipeclean_isVideoMuted"
+
     // MARK: - Observed UI State
 
     private(set) var authorizationStatus: PHAuthorizationStatus
     private(set) var sectionCounts: [MediaSection: Int] = [:]
-    private(set) var reviewedIDsBySection: [MediaSection: Set<String>] = [:]
+    private(set) var reviewedIDsByKey: [String: Set<String>] = [:]
     private(set) var trashQueueOrder: [String] = []
     private(set) var trashQueueSet: Set<String> = []
     private(set) var trashQueueTotalBytes: Int64 = 0
-    private(set) var sortOrderBySection: [MediaSection: SortOrder] = [:]
+    private(set) var sortOrderByKey: [String: SortOrder] = [:]
     private(set) var libraryChangeRevision: Int = 0
     private(set) var isInitialized: Bool = false
     private(set) var isPerformingDeletion: Bool = false
 
-    // Lifetime Storage Reclaimed Stats (v2)
+    // Persistent sticky video audio preference (false = Unmuted by default)
+    private(set) var isVideoMuted: Bool = false
+
+    // Lifetime Storage Reclaimed Stats
     private(set) var totalBytesFreed: Int64 = 0
     private(set) var totalItemsCleaned: Int = 0
     private(set) var totalCompressionBytesSaved: Int64 = 0
 
-    // Files Cleaner Saved Folder Bookmarks (v2)
+    // Files Cleaner Saved Folder Bookmarks
     private(set) var savedFolderBookmarks: [SavedFolderBookmark] = []
 
     /// Brief post-deletion / post-action confirmation banner shown across the app.
@@ -80,10 +82,12 @@ final class PhotoLibraryStore {
 
     @ObservationIgnored private var fileSizeMemoryCache: [String: Int64] = [:]
     @ObservationIgnored private var videoFPSMemoryCache: [String: Double] = [:]
+    @ObservationIgnored private var placeAssetIDsByCity: [String: [String]] = [:]
     @ObservationIgnored private var baselineAllMediaFetch: PHFetchResult<PHAsset>?
     @ObservationIgnored private(set) var recentlyDeletedAssetIDs: Set<String> = []
     @ObservationIgnored private let persistenceStore: PersistenceStore
     @ObservationIgnored private let fileSizeCacheStore: FileSizeCacheStore
+    @ObservationIgnored let placesCacheStore: PlacesCacheStore
     @ObservationIgnored private var changeObserver: LibraryChangeObserverBridge?
     @ObservationIgnored private var bannerDismissTask: Task<Void, Never>?
     @ObservationIgnored private var isRegisteredObserver = false
@@ -110,20 +114,28 @@ final class PhotoLibraryStore {
 
     init(
         persistenceStore: PersistenceStore = PersistenceStore(),
-        fileSizeCacheStore: FileSizeCacheStore = FileSizeCacheStore()
+        fileSizeCacheStore: FileSizeCacheStore = FileSizeCacheStore(),
+        placesCacheStore: PlacesCacheStore = PlacesCacheStore()
     ) {
         self.persistenceStore = persistenceStore
         self.fileSizeCacheStore = fileSizeCacheStore
+        self.placesCacheStore = placesCacheStore
         self.authorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+
+        if UserDefaults.standard.object(forKey: Self.videoMutedDefaultsKey) != nil {
+            self.isVideoMuted = UserDefaults.standard.bool(forKey: Self.videoMutedDefaultsKey)
+        } else {
+            self.isVideoMuted = false
+        }
 
         for section in MediaSection.allCases {
             sectionCounts[section] = 0
-            reviewedIDsBySection[section] = []
-            sortOrderBySection[section] = .newestFirst
+            reviewedIDsByKey[section.rawValue] = []
+            sortOrderByKey[section.rawValue] = .newestFirst
         }
     }
 
-    /// Loads persisted v1/v2 JSON state and local file size cache, then initializes PhotoKit counts.
+    /// Loads persisted v1/v2/v3 JSON state and local file size cache, then initializes PhotoKit counts.
     func bootstrap() async {
         guard !isInitialized else { return }
 
@@ -145,6 +157,19 @@ final class PhotoLibraryStore {
             await hydrateMissingTrashQueueSizes()
             await pruneExternallyDeletedIDsIfAuthorized()
         }
+    }
+
+    // MARK: - Sticky Video Audio Preference
+
+    func setVideoMuted(_ muted: Bool) {
+        guard isVideoMuted != muted else { return }
+        isVideoMuted = muted
+        UserDefaults.standard.set(muted, forKey: Self.videoMutedDefaultsKey)
+        schedulePersistence()
+    }
+
+    func toggleVideoMuted() {
+        setVideoMuted(!isVideoMuted)
     }
 
     // MARK: - Authorization
@@ -211,7 +236,6 @@ final class PhotoLibraryStore {
 
         if let baseline = baselineAllMediaFetch {
             guard let details = change.changeDetails(for: baseline) else {
-                // Unrelated album/metadata update (e.g. iCloud local cache download).
                 return
             }
             baselineAllMediaFetch = details.fetchResultAfterChanges
@@ -221,7 +245,6 @@ final class PhotoLibraryStore {
             let isNonIncrementalReset = !details.hasIncrementalChanges
 
             guard hasInsertions || hasRemovals || isNonIncrementalReset else {
-                // Pure metadata / iCloud asset availability updates must not disrupt active swipe decks.
                 return
             }
 
@@ -239,7 +262,7 @@ final class PhotoLibraryStore {
         }
     }
 
-    // MARK: - Lazy PhotoKit Queries (Never Loads All PHAssets Into an Array)
+    // MARK: - Lazy PhotoKit Queries (Core Sections & All v3 Smart Snipers)
 
     private func makeBaseFetchOptions(sortOrder: SortOrder) -> PHFetchOptions {
         let options = PHFetchOptions()
@@ -258,17 +281,32 @@ final class PhotoLibraryStore {
         return NSCompoundPredicate(andPredicateWithSubpredicates: active)
     }
 
-    /// Returns a lazy `PHFetchResult<PHAsset>` tailored to the section, sort order, and optional Time-Machine date filter.
+    /// Convenience fetch for any of the 4 core Home sections.
     func fetchAssets(
         for section: MediaSection,
         sortOrder: SortOrder,
         timeFilter: TimeFilter = .allTime
     ) -> PHFetchResult<PHAsset> {
+        fetchAssets(
+            for: .section(section),
+            sortOrder: sortOrder,
+            timeFilter: timeFilter,
+            noGPSFilter: .allNoGPS
+        )
+    }
+
+    /// Unified lazy `PHFetchResult<PHAsset>` builder for core sections and all Smart Snipers.
+    func fetchAssets(
+        for source: SwipeDeckSource,
+        sortOrder: SortOrder,
+        timeFilter: TimeFilter = .allTime,
+        noGPSFilter: NoGPSFilterMode = .allNoGPS
+    ) -> PHFetchResult<PHAsset> {
         let options = makeBaseFetchOptions(sortOrder: sortOrder)
         let datePredicate = timeFilter.makeDatePredicate()
 
-        switch section {
-        case .allMedia:
+        switch source {
+        case .section(.allMedia):
             let mediaPredicate = NSPredicate(
                 format: "mediaType == %d OR mediaType == %d",
                 PHAssetMediaType.image.rawValue,
@@ -277,13 +315,11 @@ final class PhotoLibraryStore {
             options.predicate = combinePredicates([mediaPredicate, datePredicate])
             return PHAsset.fetchAssets(with: options)
 
-        case .videos:
+        case .section(.videos):
             options.predicate = datePredicate
             return PHAsset.fetchAssets(with: .video, options: options)
 
-        case .photos:
-            // Exclude screenshots so Photos and Screenshots never overlap.
-            // PhotoKit predicates expect singular "mediaSubtype" for PHAssetMediaSubtype bitmask queries.
+        case .section(.photos):
             let nonScreenshotPredicate = NSPredicate(
                 format: "(mediaSubtype & %d) == 0",
                 PHAssetMediaSubtype.photoScreenshot.rawValue
@@ -291,7 +327,7 @@ final class PhotoLibraryStore {
             options.predicate = combinePredicates([nonScreenshotPredicate, datePredicate])
             return PHAsset.fetchAssets(with: .image, options: options)
 
-        case .screenshots:
+        case .section(.screenshots):
             let collections = PHAssetCollection.fetchAssetCollections(
                 with: .smartAlbum,
                 subtype: .smartAlbumScreenshots,
@@ -304,8 +340,6 @@ final class PhotoLibraryStore {
                 if smartAlbumResult.count > 0 {
                     return smartAlbumResult
                 }
-                // Check if smart album itself is completely empty (e.g. Limited Library mode);
-                // only fall back to subtype predicate if unfiltered smart album is also empty.
                 let unfilteredCount = PHAsset.fetchAssets(in: screenshotsAlbum, options: nil).count
                 if unfilteredCount > 0 {
                     return smartAlbumResult
@@ -319,10 +353,89 @@ final class PhotoLibraryStore {
             )
             fallbackOptions.predicate = combinePredicates([screenshotPredicate, datePredicate])
             return PHAsset.fetchAssets(with: .image, options: fallbackOptions)
+
+        case .album(let localIdentifier, _):
+            let collections = PHAssetCollection.fetchAssetCollections(
+                withLocalIdentifiers: [localIdentifier],
+                options: nil
+            )
+            guard let album = collections.firstObject else {
+                return PHAsset.fetchAssets(withLocalIdentifiers: [], options: options)
+            }
+            options.predicate = datePredicate
+            return PHAsset.fetchAssets(in: album, options: options)
+
+        case .noGPSJunk:
+            // PhotoKit does not support `location == nil` in SQLite NSPredicate;
+            // we fetch the scoped media pool lazily and filter `location == nil` off the main thread.
+            switch noGPSFilter {
+            case .allNoGPS:
+                let mediaPredicate = NSPredicate(
+                    format: "mediaType == %d OR mediaType == %d",
+                    PHAssetMediaType.image.rawValue,
+                    PHAssetMediaType.video.rawValue
+                )
+                options.predicate = combinePredicates([mediaPredicate, datePredicate])
+                return PHAsset.fetchAssets(with: options)
+
+            case .excludeScreenshots:
+                let mediaPredicate = NSPredicate(
+                    format: "(mediaType == %d OR mediaType == %d) AND (mediaSubtype & %d) == 0",
+                    PHAssetMediaType.image.rawValue,
+                    PHAssetMediaType.video.rawValue,
+                    PHAssetMediaSubtype.photoScreenshot.rawValue
+                )
+                options.predicate = combinePredicates([mediaPredicate, datePredicate])
+                return PHAsset.fetchAssets(with: options)
+
+            case .videosOnly:
+                options.predicate = datePredicate
+                return PHAsset.fetchAssets(with: .video, options: options)
+            }
+
+        case .heavyDay(let startOfDay, _):
+            let calendar = Calendar.current
+            let dayStart = calendar.startOfDay(for: startOfDay)
+            let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart.addingTimeInterval(86_400)
+            let mediaPredicate = NSPredicate(
+                format: "(mediaType == %d OR mediaType == %d) AND creationDate >= %@ AND creationDate < %@",
+                PHAssetMediaType.image.rawValue,
+                PHAssetMediaType.video.rawValue,
+                dayStart as NSDate,
+                dayEnd as NSDate
+            )
+            options.predicate = mediaPredicate
+            return PHAsset.fetchAssets(with: options)
+
+        case .place(let cityName):
+            let ids = placeAssetIDsByCity[cityName] ?? []
+            guard !ids.isEmpty else {
+                return PHAsset.fetchAssets(withLocalIdentifiers: [], options: options)
+            }
+            options.predicate = datePredicate
+            return PHAsset.fetchAssets(withLocalIdentifiers: ids, options: options)
+
+        case .spaceHog(let kind):
+            let collections = PHAssetCollection.fetchAssetCollections(
+                with: .smartAlbum,
+                subtype: kind.smartAlbumSubtype,
+                options: nil
+            )
+            if let smartAlbum = collections.firstObject {
+                options.predicate = datePredicate
+                return PHAsset.fetchAssets(in: smartAlbum, options: options)
+            }
+            return PHAsset.fetchAssets(withLocalIdentifiers: [], options: options)
         }
     }
 
-    /// Updates live counts for all four sections using lazy `PHFetchResult.count` queries.
+    func registerPlaceAssetIDs(_ mapping: [String: [String]]) {
+        for (city, ids) in mapping {
+            placeAssetIDsByCity[city] = ids
+        }
+    }
+
+    /// Updates live counts for all four core sections using lazy `PHFetchResult.count` queries.
     func refreshSectionCounts() {
         guard hasPhotoAccess else { return }
         for section in MediaSection.allCases {
@@ -336,77 +449,138 @@ final class PhotoLibraryStore {
 
     /// Builds smart-chip counts and an expandable Year → Month progress index off the main actor
     /// using `autoreleasepool` chunks so even 47,000+ iCloud libraries stay low-RAM and responsive.
-    func buildTimeMachineIndex(for section: MediaSection) async -> TimeMachineIndex {
-        let allResult = fetchAssets(for: section, sortOrder: .newestFirst, timeFilter: .allTime)
-        let thisMonthCount = fetchAssets(for: section, sortOrder: .newestFirst, timeFilter: .thisMonth).count
-        let onThisDayCount = fetchAssets(for: section, sortOrder: .newestFirst, timeFilter: .onThisDay).count
-        let throwbackCount = fetchAssets(for: section, sortOrder: .newestFirst, timeFilter: .throwback).count
+    func buildTimeMachineIndex(
+        for source: SwipeDeckSource,
+        noGPSFilter: NoGPSFilterMode = .allNoGPS
+    ) async -> TimeMachineIndex {
+        let allResult = fetchAssets(for: source, sortOrder: .newestFirst, timeFilter: .allTime, noGPSFilter: noGPSFilter)
+        let isNoGPS = (source == .noGPSJunk)
+        let reviewedSet = reviewedIDs(for: source)
 
-        let reviewedSet = reviewedIDs(for: section)
+        if !isNoGPS {
+            let thisMonthCount = fetchAssets(for: source, sortOrder: .newestFirst, timeFilter: .thisMonth, noGPSFilter: noGPSFilter).count
+            let onThisDayCount = fetchAssets(for: source, sortOrder: .newestFirst, timeFilter: .onThisDay, noGPSFilter: noGPSFilter).count
+            let throwbackCount = fetchAssets(for: source, sortOrder: .newestFirst, timeFilter: .throwback, noGPSFilter: noGPSFilter).count
+
+            let box = SendableFetchBox(fetchResult: allResult)
+            let years: [TimeMachineYearStats] = await Task.detached(priority: .userInitiated) {
+                Self.computeYearMonthBuckets(
+                    fetchResult: box.fetchResult,
+                    reviewedSet: reviewedSet,
+                    requireNoGPS: false
+                ).years
+            }.value
+
+            return TimeMachineIndex(
+                allTimeCount: allResult.count,
+                thisMonthCount: thisMonthCount,
+                onThisDayCount: onThisDayCount,
+                throwbackCount: throwbackCount,
+                years: years
+            )
+        }
+
+        // For No-GPS Junk, compute all smart chips + year/month buckets in a single off-main pass.
         let box = SendableFetchBox(fetchResult: allResult)
-
-        let years: [TimeMachineYearStats] = await Task.detached(priority: .userInitiated) {
-            let calendar = Calendar.current
-            var monthBuckets: [Int: [Int: (total: Int, reviewed: Int)]] = [:]
-            let total = box.fetchResult.count
-
-            var idx = 0
-            while idx < total {
-                if Task.isCancelled { break }
-                let end = min(idx + 500, total)
-                autoreleasepool {
-                    for i in idx..<end {
-                        let asset = box.fetchResult.object(at: i)
-                        guard let date = asset.creationDate else { continue }
-                        let comps = calendar.dateComponents([.year, .month], from: date)
-                        guard let year = comps.year, let month = comps.month else { continue }
-
-                        var yearMap = monthBuckets[year] ?? [:]
-                        var entry = yearMap[month] ?? (0, 0)
-                        entry.total += 1
-                        if reviewedSet.contains(asset.localIdentifier) {
-                            entry.reviewed += 1
-                        }
-                        yearMap[month] = entry
-                        monthBuckets[year] = yearMap
-                    }
-                }
-                idx = end
-            }
-
-            let sortedYears = monthBuckets.keys.sorted(by: >)
-            return sortedYears.map { year in
-                let monthsMap = monthBuckets[year] ?? [:]
-                let monthStats = monthsMap.keys.sorted(by: >).map { month -> TimeMachineMonthStats in
-                    let counts = monthsMap[month] ?? (0, 0)
-                    return TimeMachineMonthStats(
-                        year: year,
-                        month: month,
-                        totalCount: counts.total,
-                        reviewedCount: counts.reviewed
-                    )
-                }
-                let totalInYear = monthStats.reduce(0) { $0 + $1.totalCount }
-                let reviewedInYear = monthStats.reduce(0) { $0 + $1.reviewedCount }
-                return TimeMachineYearStats(
-                    year: year,
-                    totalCount: totalInYear,
-                    reviewedCount: reviewedInYear,
-                    months: monthStats
-                )
-            }
+        let computed = await Task.detached(priority: .userInitiated) {
+            Self.computeYearMonthBuckets(
+                fetchResult: box.fetchResult,
+                reviewedSet: reviewedSet,
+                requireNoGPS: true
+            )
         }.value
 
         return TimeMachineIndex(
-            allTimeCount: allResult.count,
-            thisMonthCount: thisMonthCount,
-            onThisDayCount: onThisDayCount,
-            throwbackCount: throwbackCount,
-            years: years
+            allTimeCount: computed.allTime,
+            thisMonthCount: computed.thisMonth,
+            onThisDayCount: computed.onThisDay,
+            throwbackCount: computed.throwback,
+            years: computed.years
         )
     }
 
-    // MARK: - File Size Cache & Video FPS Helpers
+    private nonisolated static func computeYearMonthBuckets(
+        fetchResult: PHFetchResult<PHAsset>,
+        reviewedSet: Set<String>,
+        requireNoGPS: Bool
+    ) -> (allTime: Int, thisMonth: Int, onThisDay: Int, throwback: Int, years: [TimeMachineYearStats]) {
+        let calendar = Calendar.current
+        let now = Date()
+        let nowComps = calendar.dateComponents([.year, .month, .day], from: now)
+        let currentYear = nowComps.year ?? 0
+        let currentMonth = nowComps.month ?? 0
+        let currentDay = nowComps.day ?? 0
+        let throwbackCutoff = calendar.date(byAdding: .year, value: -3, to: now) ?? now
+
+        var monthBuckets: [Int: [Int: (total: Int, reviewed: Int)]] = [:]
+        var allTime = 0
+        var thisMonth = 0
+        var onThisDay = 0
+        var throwback = 0
+
+        let total = fetchResult.count
+        var idx = 0
+        while idx < total {
+            if Task.isCancelled { break }
+            let end = min(idx + 500, total)
+            autoreleasepool {
+                for i in idx..<end {
+                    let asset = fetchResult.object(at: i)
+                    if requireNoGPS && asset.location != nil { continue }
+                    allTime += 1
+
+                    guard let date = asset.creationDate else { continue }
+                    let comps = calendar.dateComponents([.year, .month, .day], from: date)
+                    guard let year = comps.year, let month = comps.month else { continue }
+
+                    if year == currentYear && month == currentMonth {
+                        thisMonth += 1
+                    }
+                    if year < currentYear && month == currentMonth && comps.day == currentDay {
+                        onThisDay += 1
+                    }
+                    if date < throwbackCutoff {
+                        throwback += 1
+                    }
+
+                    var yearMap = monthBuckets[year] ?? [:]
+                    var entry = yearMap[month] ?? (0, 0)
+                    entry.total += 1
+                    if reviewedSet.contains(asset.localIdentifier) {
+                        entry.reviewed += 1
+                    }
+                    yearMap[month] = entry
+                    monthBuckets[year] = yearMap
+                }
+            }
+            idx = end
+        }
+
+        let years = monthBuckets.keys.sorted(by: >).map { year -> TimeMachineYearStats in
+            let monthsMap = monthBuckets[year] ?? [:]
+            let monthStats = monthsMap.keys.sorted(by: >).map { month -> TimeMachineMonthStats in
+                let counts = monthsMap[month] ?? (0, 0)
+                return TimeMachineMonthStats(
+                    year: year,
+                    month: month,
+                    totalCount: counts.total,
+                    reviewedCount: counts.reviewed
+                )
+            }
+            let totalInYear = monthStats.reduce(0) { $0 + $1.totalCount }
+            let reviewedInYear = monthStats.reduce(0) { $0 + $1.reviewedCount }
+            return TimeMachineYearStats(
+                year: year,
+                totalCount: totalInYear,
+                reviewedCount: reviewedInYear,
+                months: monthStats
+            )
+        }
+
+        return (allTime, thisMonth, onThisDay, throwback, years)
+    }
+
+    // MARK: - File Size Cache, Places Cache & Video FPS Helpers
 
     func cachedFileSize(for assetID: String) -> Int64? {
         fileSizeMemoryCache[assetID]
@@ -416,8 +590,6 @@ final class PhotoLibraryStore {
         fileSizeMemoryCache
     }
 
-    /// Resolves and caches an asset's exact byte size off the main actor.
-    /// Returns `0` for un-downloaded iCloud-only stubs (not cached so future downloads refresh cleanly).
     func resolveFileSize(for asset: PHAsset) async -> Int64 {
         let assetID = asset.localIdentifier
         if let cached = fileSizeMemoryCache[assetID], cached > 0 {
@@ -458,11 +630,29 @@ final class PhotoLibraryStore {
         }
     }
 
+    func cachedFileSizeEntryCount() async -> Int {
+        await fileSizeCacheStore.cachedCount()
+    }
+
+    func clearFileSizeCache() async {
+        fileSizeMemoryCache.removeAll()
+        await fileSizeCacheStore.clearAll()
+        recomputeTrashQueueBytes()
+        await hydrateMissingTrashQueueSizes()
+    }
+
+    func cachedPlacesEntryCount() async -> Int {
+        await placesCacheStore.count()
+    }
+
+    func clearPlacesCache() async {
+        await placesCacheStore.clearAll()
+    }
+
     func cachedVideoFPS(for assetID: String) -> Double? {
         videoFPSMemoryCache[assetID]
     }
 
-    /// Reads the local video track's `nominalFrameRate` asynchronously without triggering an iCloud download.
     func resolveVideoFPS(for asset: PHAsset) async -> Double? {
         guard asset.mediaType == .video else { return nil }
         let assetID = asset.localIdentifier
@@ -537,43 +727,58 @@ final class PhotoLibraryStore {
         recomputeTrashQueueBytes()
     }
 
-    // MARK: - Section Progress & Sort Helpers
+    // MARK: - Section & Source Progress / Sort Helpers
 
     func totalCount(for section: MediaSection) -> Int {
         sectionCounts[section] ?? 0
     }
 
     func reviewedCount(for section: MediaSection) -> Int {
-        let rawCount = reviewedIDsBySection[section]?.count ?? 0
+        let rawCount = reviewedIDsByKey[section.rawValue]?.count ?? 0
         return min(rawCount, totalCount(for: section))
     }
 
+    func reviewedCount(for source: SwipeDeckSource, total: Int) -> Int {
+        let rawCount = reviewedIDsByKey[source.progressKey]?.count ?? 0
+        return min(rawCount, total)
+    }
+
     func reviewedIDs(for section: MediaSection) -> Set<String> {
-        reviewedIDsBySection[section] ?? []
+        reviewedIDsByKey[section.rawValue] ?? []
+    }
+
+    func reviewedIDs(for source: SwipeDeckSource) -> Set<String> {
+        reviewedIDsByKey[source.progressKey] ?? []
     }
 
     func sortOrder(for section: MediaSection) -> SortOrder {
-        sortOrderBySection[section] ?? .newestFirst
+        sortOrderByKey[section.rawValue] ?? .newestFirst
     }
 
-    func setSortOrder(_ order: SortOrder, for section: MediaSection) {
-        guard sortOrderBySection[section] != order else { return }
-        sortOrderBySection[section] = order
+    func sortOrder(for source: SwipeDeckSource) -> SortOrder {
+        sortOrderByKey[source.progressKey] ?? source.defaultSortOrder
+    }
+
+    func setSortOrder(_ order: SortOrder, for source: SwipeDeckSource) {
+        let key = source.progressKey
+        guard sortOrderByKey[key] != order else { return }
+        sortOrderByKey[key] = order
         schedulePersistence()
     }
 
-    func isExcludedFromDeck(assetID: String, section: MediaSection) -> Bool {
+    func isExcludedFromDeck(assetID: String, source: SwipeDeckSource) -> Bool {
         if trashQueueSet.contains(assetID) { return true }
-        if reviewedIDsBySection[section]?.contains(assetID) == true { return true }
+        if reviewedIDsByKey[source.progressKey]?.contains(assetID) == true { return true }
         return false
     }
 
     // MARK: - Swipe Mutations & Undo
 
-    func recordSwipe(assetID: String, decision: SwipeDecision, in section: MediaSection, asset: PHAsset? = nil) {
-        var set = reviewedIDsBySection[section] ?? []
+    func recordSwipe(assetID: String, decision: SwipeDecision, in source: SwipeDeckSource, asset: PHAsset? = nil) {
+        let key = source.progressKey
+        var set = reviewedIDsByKey[key] ?? []
         set.insert(assetID)
-        reviewedIDsBySection[section] = set
+        reviewedIDsByKey[key] = set
 
         if decision == .trash && !trashQueueSet.contains(assetID) {
             trashQueueSet.insert(assetID)
@@ -594,10 +799,11 @@ final class PhotoLibraryStore {
         schedulePersistence()
     }
 
-    func revertSwipe(assetID: String, decision: SwipeDecision, in section: MediaSection) {
-        var set = reviewedIDsBySection[section] ?? []
+    func revertSwipe(assetID: String, decision: SwipeDecision, in source: SwipeDeckSource) {
+        let key = source.progressKey
+        var set = reviewedIDsByKey[key] ?? []
         set.remove(assetID)
-        reviewedIDsBySection[section] = set
+        reviewedIDsByKey[key] = set
 
         if decision == .trash {
             removeFromTrashQueue(assetID: assetID, persist: false)
@@ -607,14 +813,16 @@ final class PhotoLibraryStore {
     }
 
     func resetProgress(for section: MediaSection) {
-        reviewedIDsBySection[section] = []
+        resetProgress(for: .section(section))
+    }
+
+    func resetProgress(for source: SwipeDeckSource) {
+        reviewedIDsByKey[source.progressKey] = []
         schedulePersistence()
     }
 
     // MARK: - Trash Queue Management
 
-    /// Adds one or more asset identifiers directly into the persistent Trash Queue
-    /// (used by the Video Compressor and Vision Near-Duplicate Finder).
     func queueAssetsForTrash(_ assetIDs: [String]) {
         var addedAny = false
         for id in assetIDs where !trashQueueSet.contains(id) {
@@ -647,8 +855,6 @@ final class PhotoLibraryStore {
         schedulePersistence()
     }
 
-    /// Fetches `PHAsset` objects for the currently queued trash identifiers (bounded to queued items only),
-    /// preserving the order in which the user swiped them into Trash.
     func fetchQueuedTrashAssets() -> [PHAsset] {
         guard !trashQueueOrder.isEmpty else { return [] }
         let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: trashQueueOrder, options: nil)
@@ -662,14 +868,10 @@ final class PhotoLibraryStore {
         return trashQueueOrder.compactMap { assetsByID[$0] }
     }
 
-    /// Executes a single native PhotoKit batch deletion for all items currently in the Trash Queue.
     func deleteQueuedTrashAssets() async -> BatchDeletionOutcome {
-        let queuedIDs = trashQueueOrder
-        return await deleteAssetsByIdentifiers(queuedIDs, removeAllRequestedFromQueue: true)
+        await deleteAssetsByIdentifiers(trashQueueOrder, removeAllRequestedFromQueue: true)
     }
 
-    /// Executes a single native PhotoKit batch deletion for an explicit set of asset IDs
-    /// (used by the Vision Near-Duplicate Finder).
     func deleteSpecificAssets(_ assetIDs: [String]) async -> BatchDeletionOutcome {
         await deleteAssetsByIdentifiers(assetIDs, removeAllRequestedFromQueue: false)
     }
@@ -694,7 +896,6 @@ final class PhotoLibraryStore {
             return .nothingToDelete
         }
 
-        // Measure exact bytes being reclaimed before deletion removes the PHAssets.
         let knownCache = fileSizeMemoryCache
         let box = SendableFetchBox(fetchResult: assetsToDelete)
         let bytesToFree: Int64 = await Task.detached(priority: .userInitiated) {
@@ -759,7 +960,7 @@ final class PhotoLibraryStore {
             && nsError.code == PHPhotosError.Code.userCancelled.rawValue
     }
 
-    // MARK: - Lifetime Storage Reclaimed Mutations (Compression & Files Cleaner)
+    // MARK: - Lifetime Storage Reclaimed Mutations
 
     func recordVideoCompressionSaved(bytesSaved: Int64) {
         guard bytesSaved > 0 else { return }
@@ -834,35 +1035,38 @@ final class PhotoLibraryStore {
 
     private func snapshotState() -> PersistedState {
         var reviewedDict: [String: [String]] = [:]
-        for section in MediaSection.allCases {
-            if let ids = reviewedIDsBySection[section], !ids.isEmpty {
-                reviewedDict[section.rawValue] = Array(ids)
-            }
-        }
-
-        var sortDict: [String: SortOrder] = [:]
-        for (section, order) in sortOrderBySection {
-            sortDict[section.rawValue] = order
+        for (key, ids) in reviewedIDsByKey where !ids.isEmpty {
+            reviewedDict[key] = Array(ids)
         }
 
         return PersistedState(
             schemaVersion: PersistedState.currentSchemaVersion,
             reviewedBySection: reviewedDict,
             trashQueue: trashQueueOrder,
-            sortOrderBySection: sortDict,
+            sortOrderBySection: sortOrderByKey,
             totalBytesFreed: totalBytesFreed,
             totalItemsCleaned: totalItemsCleaned,
             totalCompressionBytesSaved: totalCompressionBytesSaved,
-            savedFolderBookmarks: savedFolderBookmarks
+            savedFolderBookmarks: savedFolderBookmarks,
+            isVideoMuted: isVideoMuted
         )
     }
 
     private func applyLoadedState(_ state: PersistedState) {
-        for section in MediaSection.allCases {
-            let ids = state.reviewedBySection[section.rawValue] ?? []
-            reviewedIDsBySection[section] = Set(ids)
-            sortOrderBySection[section] = state.sortOrderBySection[section.rawValue] ?? .newestFirst
+        var mergedReviewed: [String: Set<String>] = [:]
+        for (key, ids) in state.reviewedBySection {
+            mergedReviewed[key] = Set(ids)
         }
+        for section in MediaSection.allCases where mergedReviewed[section.rawValue] == nil {
+            mergedReviewed[section.rawValue] = []
+        }
+        reviewedIDsByKey = mergedReviewed
+
+        var mergedSort = state.sortOrderBySection
+        for section in MediaSection.allCases where mergedSort[section.rawValue] == nil {
+            mergedSort[section.rawValue] = .newestFirst
+        }
+        sortOrderByKey = mergedSort
 
         var seen = Set<String>()
         var ordered: [String] = []
@@ -876,6 +1080,9 @@ final class PhotoLibraryStore {
         totalItemsCleaned = state.totalItemsCleaned
         totalCompressionBytesSaved = state.totalCompressionBytesSaved
         savedFolderBookmarks = state.savedFolderBookmarks
+
+        isVideoMuted = state.isVideoMuted
+        UserDefaults.standard.set(state.isVideoMuted, forKey: Self.videoMutedDefaultsKey)
     }
 
     private func purgeIDsFromAllState(_ removedIDs: Set<String>) {
@@ -885,21 +1092,19 @@ final class PhotoLibraryStore {
         trashQueueOrder.removeAll { removedIDs.contains($0) }
         recomputeTrashQueueBytes()
 
-        for section in MediaSection.allCases {
-            if var sectionSet = reviewedIDsBySection[section], !sectionSet.isEmpty {
-                sectionSet.subtract(removedIDs)
-                reviewedIDsBySection[section] = sectionSet
+        for key in Array(reviewedIDsByKey.keys) {
+            if var set = reviewedIDsByKey[key], !set.isEmpty {
+                set.subtract(removedIDs)
+                reviewedIDsByKey[key] = set
             }
         }
     }
 
-    /// Removes identifiers that no longer exist in the library without iterating the full Photo Library.
-    /// Only runs under full `.authorized` access so toggling Limited Access never discards tracked progress.
     private func pruneExternallyDeletedIDsIfAuthorized() async {
         guard authorizationStatus == .authorized else { return }
 
         var allTrackedIDs = trashQueueSet
-        for set in reviewedIDsBySection.values {
+        for set in reviewedIDsByKey.values {
             allTrackedIDs.formUnion(set)
         }
         guard !allTrackedIDs.isEmpty else { return }

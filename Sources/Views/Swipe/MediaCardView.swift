@@ -3,14 +3,13 @@ import SwiftUI
 
 /// Renders a single media card (still photo or inline auto-playing video) at full OLED clarity,
 /// cancelling any in-flight `PHImageRequestID` immediately when recycled or dismissed,
-/// displaying exact cached file sizes, video FPS, and a quick Shrink button on videos.
+/// syncing sticky video audio, and displaying exact cached file sizes and video FPS.
 struct MediaCardView: View {
     let asset: PHAsset
     let cardSize: CGSize
     let isActive: Bool
     let isVideoPaused: Bool
     let libraryStore: PhotoLibraryStore
-    let onRequestCompressVideo: ((PHAsset) -> Void)?
     @Binding var isZoomed: Bool
 
     @Environment(\.displayScale) private var displayScale
@@ -54,7 +53,11 @@ struct MediaCardView: View {
                     posterImage: image,
                     containerSize: cardSize,
                     isActive: isActive,
-                    isPaused: isVideoPaused
+                    isPaused: isVideoPaused,
+                    isMuted: libraryStore.isVideoMuted,
+                    onToggleMute: {
+                        libraryStore.toggleVideoMuted()
+                    }
                 ) { downloading, progress in
                     isVideoDownloadingFromCloud = downloading
                     videoCloudProgress = progress
@@ -94,42 +97,6 @@ struct MediaCardView: View {
                     ProgressView()
                         .tint(.white.opacity(0.6))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-
-            // Top-left Shrink video shortcut pill on active video cards
-            if isActive && asset.mediaType == .video, let onRequestCompressVideo {
-                VStack {
-                    HStack {
-                        Button {
-                            HapticsManager.shared.buttonTap()
-                            onRequestCompressVideo(asset)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                    .font(.caption.weight(.bold))
-                                Text("Shrink")
-                                    .font(.caption2.weight(.bold))
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 7)
-                            .background(Color(red: 0.56, green: 0.34, blue: 0.96).opacity(0.78), in: Capsule())
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.6)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Shrink video to save space while preserving frame rate")
-
-                        Spacer()
-                    }
-                    .padding(.top, 12)
-                    .padding(.leading, 14)
-
-                    Spacer()
                 }
             }
 

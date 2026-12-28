@@ -1,12 +1,14 @@
 import Photos
 import SwiftUI
 
-/// Full-screen OLED dark-mode swipe experience for a single `MediaSection`,
-/// featuring 5 sort modes + Re-Shuffle, Time-Machine Jump Scrubber, 60fps Video Shrink,
+/// Full-screen OLED dark-mode swipe experience for any `SwipeDeckSource`
+/// (All 4 Core Sections + Apps/Albums, No-GPS Junk, Heavy Days, Places, and Space Hogs).
+/// Features 5 sort modes + Re-Shuffle, Time-Machine Jump Scrubber, sticky video audio,
+/// an unmistakable 46pt+ primary Shrink button on video cards, Batch Shrink toolbar entry in Videos,
 /// and live storage-reclaimed Trash Queue indicators.
 @MainActor
 struct SwipeSectionView: View {
-    let section: MediaSection
+    let source: SwipeDeckSource
     let libraryStore: PhotoLibraryStore
 
     @Environment(\.dismiss) private var dismiss
@@ -15,16 +17,26 @@ struct SwipeSectionView: View {
     @State private var programmaticDecision: SwipeDecision?
     @State private var showTrashSheet = false
     @State private var showTimeMachineSheet = false
+    @State private var showBatchShrinkSheet = false
     @State private var showResetConfirmation = false
     @State private var showLimitedPicker = false
     @State private var videoAssetToCompress: PHAsset?
 
-    init(section: MediaSection, libraryStore: PhotoLibraryStore) {
-        self.section = section
+    init(source: SwipeDeckSource, libraryStore: PhotoLibraryStore) {
+        self.source = source
         self.libraryStore = libraryStore
         _viewModel = State(
-            initialValue: SwipeDeckViewModel(section: section, libraryStore: libraryStore)
+            initialValue: SwipeDeckViewModel(source: source, libraryStore: libraryStore)
         )
+    }
+
+    init(section: MediaSection, libraryStore: PhotoLibraryStore) {
+        self.init(source: .section(section), libraryStore: libraryStore)
+    }
+
+    private var activeVideoAsset: PHAsset? {
+        guard let asset = viewModel.activeAsset, asset.mediaType == .video else { return nil }
+        return asset
     }
 
     var body: some View {
@@ -35,8 +47,14 @@ struct SwipeSectionView: View {
                 topBar
                 progressStrip
 
-                if viewModel.isScanningFileSizes {
-                    sizeScanBanner
+                if source == .noGPSJunk {
+                    noGPSFilterBar
+                        .padding(.horizontal, 12)
+                        .padding(.top, 9)
+                }
+
+                if viewModel.isRunningBackgroundIndexScan {
+                    backgroundScanBanner
                         .padding(.horizontal, 12)
                         .padding(.top, 10)
                         .transition(.move(edge: .top).combined(with: .opacity))
@@ -46,14 +64,23 @@ struct SwipeSectionView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.horizontal, 10)
                     .padding(.top, 10)
-                    .padding(.bottom, 12)
+                    .padding(.bottom, 10)
+
+                // Prominent, unmistakable Shrink button whenever the active card is a video
+                if let videoAsset = activeVideoAsset {
+                    prominentShrinkButton(for: videoAsset)
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 10)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
 
                 bottomActionBar
                     .padding(.horizontal, 16)
                     .padding(.bottom, 14)
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: viewModel.isScanningFileSizes)
+        .animation(.easeInOut(duration: 0.2), value: viewModel.isRunningBackgroundIndexScan)
+        .animation(.spring(response: 0.26, dampingFraction: 0.84), value: activeVideoAsset?.localIdentifier)
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             viewModel.loadIfNeeded()
@@ -69,12 +96,26 @@ struct SwipeSectionView: View {
         }
         .sheet(isPresented: $showTimeMachineSheet) {
             TimeMachineSheet(
-                section: section,
+                source: source,
+                noGPSFilter: viewModel.noGPSFilter,
                 currentFilter: viewModel.timeFilter,
                 libraryStore: libraryStore
             ) { selectedFilter in
                 viewModel.setTimeFilter(selectedFilter)
             }
+        }
+        .sheet(isPresented: $showBatchShrinkSheet) {
+            NavigationStack {
+                BatchVideoShrinkView(libraryStore: libraryStore)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Done") { showBatchShrinkSheet = false }
+                                .fontWeight(.semibold)
+                                .foregroundStyle(.white)
+                        }
+                    }
+            }
+            .preferredColorScheme(.dark)
         }
         .sheet(
             isPresented: Binding(
@@ -87,7 +128,6 @@ struct SwipeSectionView: View {
                     asset: videoAsset,
                     libraryStore: libraryStore
                 ) {
-                    // Original was queued into Trash; advance deck cleanly if it is still the top card.
                     if viewModel.activeAsset?.localIdentifier == videoAsset.localIdentifier {
                         viewModel.commitSwipe(.trash)
                     }
@@ -96,7 +136,7 @@ struct SwipeSectionView: View {
         }
         .limitedLibraryPicker(isPresented: $showLimitedPicker)
         .confirmationDialog(
-            "Reset \(section.title) Progress?",
+            "Reset \(source.title) Progress?",
             isPresented: $showResetConfirmation,
             titleVisibility: .visible
         ) {
@@ -105,14 +145,14 @@ struct SwipeSectionView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Reviewed items in \(section.title) will reappear so you can swipe through them again. Items already in your Trash Queue will stay queued.")
+            Text("Reviewed items in \(source.title) will reappear so you can swipe through them again. Items already in your Trash Queue will stay queued.")
         }
     }
 
     // MARK: - Top Navigation & Controls
 
     private var topBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
             Button {
                 HapticsManager.shared.buttonTap()
                 dismiss()
@@ -124,10 +164,10 @@ struct SwipeSectionView: View {
                     .background(Color.white.opacity(0.10), in: Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Back to Home")
+            .accessibilityLabel("Back")
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(section.title)
+                Text(source.title)
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
@@ -139,51 +179,78 @@ struct SwipeSectionView: View {
 
             Spacer(minLength: 4)
 
-            // Time-Machine Jump Pill (with inline one-tap clear '×' when active)
-            HStack(spacing: 0) {
+            // Batch Shrink toolbar shortcut inside the Videos section
+            if source.isVideosSection {
                 Button {
                     HapticsManager.shared.buttonTap()
-                    showTimeMachineSheet = true
+                    showBatchShrinkSheet = true
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "clock.arrow.circlepath")
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.stack.3d.down.right.fill")
                             .font(.caption2.weight(.bold))
-                        Text(viewModel.timeFilter.chipTitle)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
+                        Text("Batch")
+                            .font(.caption.weight(.bold))
                     }
-                    .foregroundStyle(viewModel.timeFilter.isActive ? .black : .white.opacity(0.92))
-                    .padding(.leading, 10)
-                    .padding(.trailing, viewModel.timeFilter.isActive ? 6 : 10)
+                    .foregroundStyle(Color(red: 0.34, green: 0.86, blue: 1.0))
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 7)
+                    .background(Color(red: 0.14, green: 0.78, blue: 0.96).opacity(0.16), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color(red: 0.34, green: 0.86, blue: 1.0).opacity(0.35), lineWidth: 0.75)
+                    )
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Time Jump: \(viewModel.timeFilter.accessibilityTitle)")
+                .accessibilityLabel("Batch 60fps Video Shrink")
+            }
 
-                if viewModel.timeFilter.isActive {
+            // Time-Machine Jump Pill
+            if source.supportsTimeMachine {
+                HStack(spacing: 0) {
                     Button {
-                        viewModel.clearTimeFilter()
+                        HapticsManager.shared.buttonTap()
+                        showTimeMachineSheet = true
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.black.opacity(0.75))
-                            .padding(.trailing, 7)
-                            .padding(.vertical, 7)
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.caption2.weight(.bold))
+                            Text(viewModel.timeFilter.chipTitle)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(viewModel.timeFilter.isActive ? .black : .white.opacity(0.92))
+                        .padding(.leading, 9)
+                        .padding(.trailing, viewModel.timeFilter.isActive ? 5 : 9)
+                        .padding(.vertical, 7)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Reset time filter to All Time")
-                }
-            }
-            .background(
-                Capsule()
-                    .fill(viewModel.timeFilter.isActive ? section.accentColor : Color.white.opacity(0.10))
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color.white.opacity(viewModel.timeFilter.isActive ? 0.0 : 0.08), lineWidth: 0.75)
-            )
+                    .accessibilityLabel("Time Jump: \(viewModel.timeFilter.accessibilityTitle)")
 
-            // 5-Mode Sort Menu (with quick Re-Shuffle inside Randomize mode)
+                    if viewModel.timeFilter.isActive {
+                        Button {
+                            viewModel.clearTimeFilter()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.black.opacity(0.75))
+                                .padding(.trailing, 7)
+                                .padding(.vertical, 7)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Reset time filter to All Time")
+                    }
+                }
+                .background(
+                    Capsule()
+                        .fill(viewModel.timeFilter.isActive ? source.accentColor : Color.white.opacity(0.10))
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.white.opacity(viewModel.timeFilter.isActive ? 0.0 : 0.08), lineWidth: 0.75)
+                )
+            }
+
+            // 5-Mode Sort Menu
             Menu {
                 Section("Sort Order") {
                     ForEach(SortOrder.allCases) { order in
@@ -217,7 +284,7 @@ struct SwipeSectionView: View {
                         .lineLimit(1)
                 }
                 .foregroundStyle(.white.opacity(0.92))
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 9)
                 .padding(.vertical, 7)
                 .background(Color.white.opacity(0.10), in: Capsule())
                 .overlay(
@@ -227,8 +294,16 @@ struct SwipeSectionView: View {
             }
             .accessibilityLabel("Sort order: \(viewModel.sortOrder.title)")
 
-            // Options menu (Re-Shuffle shortcut, Reset Progress, Limited Access)
+            // Options menu
             Menu {
+                if source.isVideosSection {
+                    Button {
+                        showBatchShrinkSheet = true
+                    } label: {
+                        Label("Batch 60fps Shrink…", systemImage: "square.stack.3d.down.right.fill")
+                    }
+                }
+
                 if viewModel.sortOrder == .randomized {
                     Button {
                         viewModel.reshuffle()
@@ -237,10 +312,12 @@ struct SwipeSectionView: View {
                     }
                 }
 
-                Button {
-                    showTimeMachineSheet = true
-                } label: {
-                    Label("Time-Machine Jump…", systemImage: "clock.arrow.circlepath")
+                if source.supportsTimeMachine {
+                    Button {
+                        showTimeMachineSheet = true
+                    } label: {
+                        Label("Time-Machine Jump…", systemImage: "clock.arrow.circlepath")
+                    }
                 }
 
                 Section {
@@ -249,7 +326,7 @@ struct SwipeSectionView: View {
                     } label: {
                         Label("Reset Reviewed Progress", systemImage: "arrow.counterclockwise")
                     }
-                    .disabled(libraryStore.reviewedCount(for: section) == 0)
+                    .disabled(viewModel.reviewedCount == 0)
                 }
 
                 if libraryStore.isLimitedAccess {
@@ -281,7 +358,7 @@ struct SwipeSectionView: View {
                 Rectangle()
                     .fill(Color.white.opacity(0.08))
                 Rectangle()
-                    .fill(section.accentColor)
+                    .fill(source.accentColor)
                     .frame(width: max(0, geo.size.width * viewModel.progressFraction))
                     .animation(.easeOut(duration: 0.22), value: viewModel.progressFraction)
             }
@@ -289,57 +366,125 @@ struct SwipeSectionView: View {
         .frame(height: 2.5)
     }
 
-    private var sizeScanBanner: some View {
+    // MARK: - No-GPS Quick Filter Chips
+
+    private var noGPSFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(NoGPSFilterMode.allCases) { mode in
+                    let isSelected = (viewModel.noGPSFilter == mode)
+                    Button {
+                        viewModel.setNoGPSFilter(mode)
+                    } label: {
+                        Text(mode.title)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(isSelected ? .black : .white.opacity(0.85))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(
+                                isSelected ? source.accentColor : Color.white.opacity(0.10),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var backgroundScanBanner: some View {
         VStack(spacing: 8) {
             HStack {
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.mini)
-                        .tint(section.accentColor)
-                    Text("Sorting by \(viewModel.sortOrder.shortTitle)…")
+                        .tint(source.accentColor)
+                    Text(viewModel.scanBannerTitle)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
                 }
 
                 Spacer()
 
-                Text("\(viewModel.sizeScanCompleted.formatted()) / \(viewModel.sizeScanTotal.formatted())")
+                Text("\(viewModel.scanCompleted.formatted()) / \(viewModel.scanTotal.formatted())")
                     .font(.caption2.monospacedDigit().weight(.medium))
                     .foregroundStyle(.white.opacity(0.7))
 
-                Button("Cancel") {
-                    viewModel.cancelSizeScan()
+                if viewModel.canCancelScanToNewest {
+                    Button("Cancel") {
+                        viewModel.cancelSizeScan()
+                    }
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color(red: 1.0, green: 0.42, blue: 0.46))
+                    .padding(.leading, 6)
                 }
-                .font(.caption.weight(.bold))
-                .foregroundStyle(Color(red: 1.0, green: 0.42, blue: 0.46))
-                .padding(.leading, 6)
             }
 
-            ProgressView(value: viewModel.sizeScanProgress)
-                .tint(section.accentColor)
+            ProgressView(value: viewModel.scanProgress)
+                .tint(source.accentColor)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(Color(red: 0.10, green: 0.10, blue: 0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(section.accentColor.opacity(0.32), lineWidth: 0.8)
+                .strokeBorder(source.accentColor.opacity(0.32), lineWidth: 0.8)
         )
+    }
+
+    // MARK: - Prominent 46pt+ Shrink Video Button (Primary Bottom Controls)
+
+    private func prominentShrinkButton(for videoAsset: PHAsset) -> some View {
+        Button {
+            HapticsManager.shared.buttonTap()
+            videoAssetToCompress = videoAsset
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                    .font(.system(size: 16, weight: .bold))
+                Text("Shrink Video")
+                    .font(.subheadline.weight(.heavy))
+                Text("• Trim & Keep FPS")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.86))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 22)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.08, green: 0.56, blue: 0.84),
+                        Color(red: 0.36, green: 0.32, blue: 0.92)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                ),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color(red: 0.48, green: 0.90, blue: 1.0).opacity(0.55), lineWidth: 1.2)
+            )
+            .shadow(color: Color(red: 0.14, green: 0.60, blue: 0.95).opacity(0.35), radius: 10, y: 4)
+        }
+        .buttonStyle(ActionCircleButtonStyle())
+        .accessibilityLabel("Shrink video, trim clip and preserve original frame rate")
     }
 
     // MARK: - Main Card Deck / Empty States
 
     @ViewBuilder
     private var deckArea: some View {
-        if viewModel.isScanningFileSizes {
+        if viewModel.isRunningBackgroundIndexScan {
             VStack(spacing: 14) {
-                Image(systemName: "externaldrive.fill.badge.timemachine")
+                Image(systemName: source.systemImage)
                     .font(.system(size: 36))
-                    .foregroundStyle(section.accentColor)
-                Text("Reading file sizes…")
+                    .foregroundStyle(source.accentColor)
+                Text(viewModel.scanBannerTitle)
                     .font(.headline)
                     .foregroundStyle(.white)
-                Text("Sizes are cached locally so future sorts are near-instant.")
+                Text(viewModel.scanBannerSubtitle)
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.58))
                     .multilineTextAlignment(.center)
@@ -366,6 +511,7 @@ struct SwipeSectionView: View {
                 libraryStore: libraryStore,
                 isOverlayActive: showTrashSheet
                     || showTimeMachineSheet
+                    || showBatchShrinkSheet
                     || showResetConfirmation
                     || showLimitedPicker
                     || videoAssetToCompress != nil,
@@ -375,9 +521,6 @@ struct SwipeSectionView: View {
                 },
                 onCommitSwipe: { decision in
                     viewModel.commitSwipe(decision)
-                },
-                onRequestCompressVideo: { videoAsset in
-                    videoAssetToCompress = videoAsset
                 }
             )
         }
@@ -388,12 +531,12 @@ struct SwipeSectionView: View {
             ContentUnavailableView(
                 viewModel.timeFilter.isActive
                     ? "No Items in \(viewModel.timeFilter.chipTitle)"
-                    : "No \(section.title)",
-                systemImage: viewModel.timeFilter.isActive ? "calendar.badge.exclamationmark" : section.systemImage,
+                    : "No \(source.title)",
+                systemImage: viewModel.timeFilter.isActive ? "calendar.badge.exclamationmark" : source.systemImage,
                 description: Text(
                     viewModel.timeFilter.isActive
                         ? "Try choosing another date range or reset back to All Time."
-                        : section.emptyStateDescription
+                        : source.emptyStateDescription
                 )
             )
             .foregroundStyle(.white)
@@ -446,7 +589,7 @@ struct SwipeSectionView: View {
                 Text(
                     viewModel.timeFilter.isActive
                         ? "You reviewed all \(viewModel.totalCount.formatted()) items in \(viewModel.timeFilter.chipTitle)."
-                        : "You reviewed all \(viewModel.totalCount.formatted()) items in \(section.title)."
+                        : "You reviewed all \(viewModel.totalCount.formatted()) items in \(source.title)."
                 )
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.64))
@@ -459,18 +602,15 @@ struct SwipeSectionView: View {
                         HapticsManager.shared.buttonTap()
                         showTrashSheet = true
                     } label: {
-                        Label(
-                            trashSummaryLabel,
-                            systemImage: "trash.fill"
-                        )
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: 280)
-                        .padding(.vertical, 14)
-                        .background(
-                            Color(red: 0.92, green: 0.22, blue: 0.28),
-                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        )
+                        Label(trashSummaryLabel, systemImage: "trash.fill")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: 280)
+                            .padding(.vertical, 14)
+                            .background(
+                                Color(red: 0.92, green: 0.22, blue: 0.28),
+                                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            )
                     }
                     .buttonStyle(.plain)
                 }
@@ -492,7 +632,7 @@ struct SwipeSectionView: View {
                 Button {
                     showResetConfirmation = true
                 } label: {
-                    Label("Reset Section Progress", systemImage: "arrow.counterclockwise")
+                    Label("Reset Progress", systemImage: "arrow.counterclockwise")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.88))
                         .frame(maxWidth: 280)
@@ -520,7 +660,6 @@ struct SwipeSectionView: View {
 
     private var bottomActionBar: some View {
         HStack(spacing: 14) {
-            // Undo
             actionCircleButton(
                 systemImage: "arrow.uturn.backward",
                 diameter: 50,
@@ -534,22 +673,20 @@ struct SwipeSectionView: View {
             }
             .disabled(!viewModel.canUndo)
 
-            // Re-Shuffle quick button when in Randomize mode
             if viewModel.sortOrder == .randomized {
                 actionCircleButton(
                     systemImage: "shuffle",
                     diameter: 46,
                     iconSize: 17,
-                    foreground: section.accentColor,
-                    background: section.accentColor.opacity(0.15),
-                    borderColor: section.accentColor.opacity(0.35),
+                    foreground: source.accentColor,
+                    background: source.accentColor.opacity(0.15),
+                    borderColor: source.accentColor.opacity(0.35),
                     accessibilityLabel: "Re-Shuffle cards"
                 ) {
                     viewModel.reshuffle()
                 }
             }
 
-            // Trash (Swipe Left)
             actionCircleButton(
                 systemImage: "trash.fill",
                 diameter: 62,
@@ -565,7 +702,6 @@ struct SwipeSectionView: View {
             }
             .disabled(viewModel.visibleAssets.isEmpty)
 
-            // Keep (Swipe Right)
             actionCircleButton(
                 systemImage: "checkmark",
                 diameter: 62,
@@ -581,7 +717,6 @@ struct SwipeSectionView: View {
             }
             .disabled(viewModel.visibleAssets.isEmpty)
 
-            // Live Storage-Reclaimed Trash Queue Pill (e.g., "14 • 1.84 GB")
             Button {
                 HapticsManager.shared.buttonTap()
                 showTrashSheet = true

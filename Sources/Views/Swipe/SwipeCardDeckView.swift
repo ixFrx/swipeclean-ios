@@ -10,7 +10,6 @@ struct SwipeCardDeckView: View {
     @Binding var programmaticDecision: SwipeDecision?
     let onCardSizeChange: (CGSize, CGFloat) -> Void
     let onCommitSwipe: (SwipeDecision) -> Void
-    let onRequestCompressVideo: (PHAsset) -> Void
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.scenePhase) private var scenePhase
@@ -52,7 +51,6 @@ struct SwipeCardDeckView: View {
                             isActive: isTopCard,
                             isVideoPaused: isVideoPaused,
                             libraryStore: libraryStore,
-                            onRequestCompressVideo: isTopCard ? onRequestCompressVideo : nil,
                             isZoomed: isTopCard ? $isActiveCardZoomed : .constant(false)
                         )
 

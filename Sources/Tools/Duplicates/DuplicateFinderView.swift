@@ -832,7 +832,6 @@ private struct DuplicateInspectSheet: View {
                             isActive: true,
                             isVideoPaused: false,
                             libraryStore: libraryStore,
-                            onRequestCompressVideo: nil,
                             isZoomed: $isZoomed
                         )
                     }

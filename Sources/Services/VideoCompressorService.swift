@@ -2,9 +2,10 @@ import AVFoundation
 import CoreMedia
 import Foundation
 import Photos
+import UIKit
 import os
 
-/// Resolution presets for the 60fps-preserving HEVC video compressor.
+/// Resolution presets for the single-video 60fps-preserving HEVC compressor.
 enum VideoCompressionPreset: String, CaseIterable, Identifiable, Sendable {
     case qhd1440p
     case fullHD1080p
@@ -34,17 +35,22 @@ enum VideoCompressionPreset: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Target HEVC average bitrate (bits/sec) tailored for native high-FPS vs standard-FPS playback.
-    func targetBitrate(forFPS fps: Double) -> Int {
+    /// Target HEVC bitrate (bits/sec) calculated for actual output short edge and native FPS.
+    static func targetBitrate(forOutputShortEdge shortEdge: CGFloat, fps: Double) -> Int {
         let isHighFPS = fps >= 45.0
-        switch self {
-        case .qhd1440p:
+        if shortEdge >= 1350 {
             return isHighFPS ? 14_000_000 : 9_000_000
-        case .fullHD1080p:
+        } else if shortEdge >= 950 {
             return isHighFPS ? 9_000_000 : 5_500_000
-        case .hd720p:
+        } else if shortEdge >= 650 {
             return isHighFPS ? 4_500_000 : 2_800_000
+        } else {
+            return isHighFPS ? 2_600_000 : 1_700_000
         }
+    }
+
+    func targetBitrate(forFPS fps: Double) -> Int {
+        Self.targetBitrate(forOutputShortEdge: targetShortEdge, fps: fps)
     }
 
     func bitrateLabel(forFPS fps: Double) -> String {
@@ -55,18 +61,71 @@ enum VideoCompressionPreset: String, CaseIterable, Identifiable, Sendable {
         return String(format: "~%.1f Mbps HEVC", mbps)
     }
 
-    /// Determines whether this preset makes sense for the inspected source video.
-    func isEnabled(for specs: VideoSourceSpecs) -> Bool {
+    func isEnabled(for specs: VideoSourceSpecs, isTrimmed: Bool = false) -> Bool {
         let shortEdge = specs.shortEdge
         switch self {
         case .qhd1440p:
             return shortEdge > 1440
         case .fullHD1080p:
             if shortEdge > 1080 { return true }
+            if isTrimmed && shortEdge >= 1000 { return true }
             let target = Double(targetBitrate(forFPS: specs.nominalFPS))
             return specs.estimatedBitrate > target * 1.25
         case .hd720p:
             return true
+        }
+    }
+}
+
+/// Smart Cap presets for Batch 60fps Video Shrink — strictly NEVER upscales any video.
+enum SmartCapPreset: String, CaseIterable, Identifiable, Sendable {
+    case cap2K1440p
+    case cap1080p
+    case cap720p
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .cap2K1440p:
+            return "Smart Cap: 2K (Max 1440p)"
+        case .cap1080p:
+            return "Smart Cap: 1080p (Max 1080p)"
+        case .cap720p:
+            return "Smart Cap: 720p (Max 720p)"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .cap2K1440p:
+            return "Max 2K"
+        case .cap1080p:
+            return "Max 1080p"
+        case .cap720p:
+            return "Max 720p"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .cap2K1440p:
+            return "4K → 2K • 1080p & 720p stay native • Never upscales"
+        case .cap1080p:
+            return "4K & 2K → 1080p • 720p & lower stay native • Never upscales"
+        case .cap720p:
+            return "Above 720p → 720p • ≤720p stays native • Never upscales"
+        }
+    }
+
+    var capShortEdge: CGFloat {
+        switch self {
+        case .cap2K1440p:
+            return 1440
+        case .cap1080p:
+            return 1080
+        case .cap720p:
+            return 720
         }
     }
 }
@@ -119,7 +178,13 @@ enum VideoCompressionProgress: Sendable {
 
 /// Final outcome after transcoding and size comparison.
 enum VideoCompressionResult: Sendable {
-    case saved(originalBytes: Int64, compressedBytes: Int64, preservedFPS: Double)
+    case saved(
+        originalBytes: Int64,
+        compressedBytes: Int64,
+        preservedFPS: Double,
+        originalDuration: TimeInterval,
+        outputDuration: TimeInterval
+    )
     case alreadyOptimized(originalBytes: Int64, attemptedBytes: Int64)
 }
 
@@ -208,8 +273,8 @@ final class CompressionCancellationHandle: @unchecked Sendable {
 }
 
 /// Hardware-accelerated HEVC video transcoder built directly on `AVAssetReader` + `AVAssetWriter`
-/// so native source frame rates (including 60fps / 120fps) and exact presentation timestamps are
-/// strictly preserved without frame dropping or upsampling.
+/// so native source frame rates (60fps stays 60fps, 30fps stays 30fps), exact presentation timestamps,
+/// optional single-pass trimming, and strict no-upscale Smart Cap sizing are preserved.
 enum VideoCompressorService {
     /// Inspects source dimensions, frame rate, duration, and byte size asynchronously.
     static func inspectSpecs(
@@ -227,7 +292,6 @@ enum VideoCompressorService {
             }.value
         }
 
-        // First try local metadata without waiting for a full iCloud download if possible.
         let localAVAsset = try? await requestAVAsset(
             for: phAsset,
             allowNetwork: false,
@@ -258,7 +322,6 @@ enum VideoCompressorService {
             )
         }
 
-        // Fallback for un-downloaded iCloud videos: use PHAsset metadata immediately until user starts Shrink.
         let fallbackBitrate = (phAsset.duration > 0 && byteSize > 0)
             ? (Double(byteSize) * 8.0 / phAsset.duration)
             : 25_000_000.0
@@ -273,13 +336,106 @@ enum VideoCompressorService {
         )
     }
 
-    /// Transcodes the video via hardware HEVC while strictly preserving exact source FPS and orientation,
-    /// compares output vs original byte size, and saves to the Photo Library preserving date & location
-    /// only when the output is genuinely smaller.
+    /// Loads an `AVPlayerItem` and generates a lightweight 9-frame upright filmstrip for the Trim bar.
+    @MainActor
+    static func loadTrimPreviewAndFilmstrip(
+        for phAsset: PHAsset,
+        frameCount: Int = 9,
+        cancellation: CompressionCancellationHandle
+    ) async -> (playerItem: AVPlayerItem?, thumbnails: [UIImage]) {
+        guard let box = try? await requestAVAsset(
+            for: phAsset,
+            allowNetwork: true,
+            cancellation: cancellation,
+            onCloudProgress: { _ in }
+        ) else {
+            return (nil, [])
+        }
+
+        let playerItem = AVPlayerItem(asset: box.avAsset)
+        let fallbackDuration = phAsset.duration
+
+        let thumbs: [UIImage] = await Task.detached(priority: .userInitiated) {
+            let avAsset = box.avAsset
+            let durationSeconds = (try? await avAsset.load(.duration).seconds) ?? fallbackDuration
+            guard durationSeconds.isFinite && durationSeconds > 0 else { return [] }
+
+            let generator = AVAssetImageGenerator(asset: avAsset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 140, height: 140)
+            generator.requestedTimeToleranceBefore = CMTime(seconds: 0.35, preferredTimescale: 600)
+            generator.requestedTimeToleranceAfter = CMTime(seconds: 0.35, preferredTimescale: 600)
+
+            let count = max(3, frameCount)
+            var images: [UIImage] = []
+            images.reserveCapacity(count)
+
+            for i in 0..<count {
+                if cancellation.isCancelled || Task.isCancelled { break }
+                let fraction = count == 1 ? 0.0 : Double(i) / Double(count - 1)
+                let seconds = min(max(0, durationSeconds * fraction), max(0, durationSeconds - 0.05))
+                let cmTime = CMTime(seconds: seconds, preferredTimescale: 600)
+                if let result = try? await generator.image(at: cmTime) {
+                    images.append(UIImage(cgImage: result.image))
+                }
+            }
+            return images
+        }.value
+
+        return (playerItem, thumbs)
+    }
+
+    /// Single-video Trim + Resize + 60fps HEVC transcode in one pass.
     static func compressAndSave(
         phAsset: PHAsset,
         preset: VideoCompressionPreset,
+        trimRange: CMTimeRange? = nil,
         knownOriginalBytes: Int64,
+        cancellation: CompressionCancellationHandle,
+        onProgress: @escaping @Sendable (VideoCompressionProgress) -> Void
+    ) async throws -> VideoCompressionResult {
+        try await executeCompression(
+            phAsset: phAsset,
+            capShortEdge: preset.targetShortEdge,
+            trimRange: trimRange,
+            knownOriginalBytes: knownOriginalBytes,
+            minimumSavingsFraction: trimRange == nil ? 0.001 : 0.0,
+            allowSaveEvenIfNotSmaller: trimRange != nil,
+            cancellation: cancellation,
+            onProgress: onProgress
+        )
+    }
+
+    /// Batch Smart-Cap 60fps HEVC transcode — strictly never upscales and skips items
+    /// that do not save at least 5% compared to the original file size.
+    static func compressWithSmartCap(
+        phAsset: PHAsset,
+        preset: SmartCapPreset,
+        knownOriginalBytes: Int64,
+        cancellation: CompressionCancellationHandle,
+        onProgress: @escaping @Sendable (VideoCompressionProgress) -> Void
+    ) async throws -> VideoCompressionResult {
+        try await executeCompression(
+            phAsset: phAsset,
+            capShortEdge: preset.capShortEdge,
+            trimRange: nil,
+            knownOriginalBytes: knownOriginalBytes,
+            minimumSavingsFraction: 0.05,
+            allowSaveEvenIfNotSmaller: false,
+            cancellation: cancellation,
+            onProgress: onProgress
+        )
+    }
+
+    // MARK: - Unified Hardware Transcode Core
+
+    private static func executeCompression(
+        phAsset: PHAsset,
+        capShortEdge: CGFloat,
+        trimRange: CMTimeRange?,
+        knownOriginalBytes: Int64,
+        minimumSavingsFraction: Double,
+        allowSaveEvenIfNotSmaller: Bool,
         cancellation: CompressionCancellationHandle,
         onProgress: @escaping @Sendable (VideoCompressionProgress) -> Void
     ) async throws -> VideoCompressionResult {
@@ -306,9 +462,29 @@ enum VideoCompressorService {
         let nominalFPS = Double(try await videoTrack.load(.nominalFrameRate))
         let effectiveFPS = nominalFPS > 0 ? nominalFPS : 30.0
         let durationTime = try await avAsset.load(.duration)
-        let durationSeconds = max(durationTime.seconds.isFinite ? durationTime.seconds : phAsset.duration, 0.1)
+        let originalDuration = max(durationTime.seconds.isFinite ? durationTime.seconds : phAsset.duration, 0.1)
 
-        // Resolve exact original file size (after iCloud download if previously 0).
+        // Clamp trim range safely inside the video duration.
+        let validatedTrimRange: CMTimeRange?
+        let expectedOutputDuration: TimeInterval
+        if let trimRange, trimRange.duration.seconds > 0.25 {
+            let clampedStart = max(0, min(trimRange.start.seconds, originalDuration - 0.25))
+            let clampedDuration = min(trimRange.duration.seconds, originalDuration - clampedStart)
+            if clampedStart > 0.04 || clampedDuration < originalDuration - 0.04 {
+                validatedTrimRange = CMTimeRange(
+                    start: CMTime(seconds: clampedStart, preferredTimescale: 600),
+                    duration: CMTime(seconds: clampedDuration, preferredTimescale: 600)
+                )
+                expectedOutputDuration = max(0.1, clampedDuration)
+            } else {
+                validatedTrimRange = nil
+                expectedOutputDuration = originalDuration
+            }
+        } else {
+            validatedTrimRange = nil
+            expectedOutputDuration = originalDuration
+        }
+
         var originalBytes = knownOriginalBytes
         if originalBytes <= 0 {
             if let urlAsset = avAsset as? AVURLAsset,
@@ -324,14 +500,17 @@ enum VideoCompressorService {
         let audioTracks = (try? await avAsset.loadTracks(withMediaType: .audio)) ?? []
         let audioTrack = audioTracks.first
 
-        // Compute even output dimensions preserving exact aspect ratio of raw sensor naturalSize.
-        let outputDimensions = computeOutputDimensions(
+        // Strict NO-UPSCALE math: targetShortEdge = min(sourceShortEdge, capShortEdge), even pixels (& ~1).
+        let outputDimensions = computeNoUpscaleDimensions(
             naturalSize: naturalSize,
-            targetShortEdge: preset.targetShortEdge
+            capShortEdge: capShortEdge
         )
-        let targetBitrate = preset.targetBitrate(forFPS: effectiveFPS)
+        let actualOutputShortEdge = CGFloat(min(outputDimensions.width, outputDimensions.height))
+        let targetBitrate = VideoCompressionPreset.targetBitrate(
+            forOutputShortEdge: actualOutputShortEdge,
+            fps: effectiveFPS
+        )
 
-        // Prepare clean temporary output file.
         let tempOutputURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("swipeclean_hevc_\(UUID().uuidString).mov")
         defer {
@@ -347,7 +526,8 @@ enum VideoCompressorService {
             preferredTransform: preferredTransform,
             effectiveFPS: effectiveFPS,
             targetBitrate: targetBitrate,
-            durationSeconds: durationSeconds,
+            trimRange: validatedTrimRange,
+            expectedDurationSeconds: expectedOutputDuration,
             cancellation: cancellation,
             onProgress: { progress in
                 onProgress(.transcoding(progress))
@@ -359,9 +539,12 @@ enum VideoCompressorService {
         let outputValues = try tempOutputURL.resourceValues(forKeys: [.fileSizeKey])
         let compressedBytes = Int64(outputValues.fileSize ?? 0)
 
-        // Only save if the compressed video is actually smaller than the original.
-        if originalBytes > 0 && compressedBytes >= originalBytes {
-            return .alreadyOptimized(originalBytes: originalBytes, attemptedBytes: compressedBytes)
+        // Skip-if-optimal guard (e.g., must be at least 5% smaller for Batch Smart Cap).
+        if !allowSaveEvenIfNotSmaller && originalBytes > 0 {
+            let maxAcceptableBytes = Double(originalBytes) * (1.0 - minimumSavingsFraction)
+            if Double(compressedBytes) >= maxAcceptableBytes {
+                return .alreadyOptimized(originalBytes: originalBytes, attemptedBytes: compressedBytes)
+            }
         }
 
         onProgress(.savingToLibrary)
@@ -379,7 +562,9 @@ enum VideoCompressorService {
         return .saved(
             originalBytes: max(originalBytes, compressedBytes),
             compressedBytes: compressedBytes,
-            preservedFPS: effectiveFPS
+            preservedFPS: effectiveFPS,
+            originalDuration: originalDuration,
+            outputDuration: expectedOutputDuration
         )
     }
 
@@ -433,27 +618,27 @@ enum VideoCompressorService {
         }
     }
 
-    private static func computeOutputDimensions(
+    /// Computes even pixel output dimensions (`& ~1`) strictly never exceeding `sourceShortEdge`.
+    static func computeNoUpscaleDimensions(
         naturalSize: CGSize,
-        targetShortEdge: CGFloat
+        capShortEdge: CGFloat
     ) -> (width: Int, height: Int) {
         let rawWidth = max(2, abs(naturalSize.width))
         let rawHeight = max(2, abs(naturalSize.height))
         let sourceShortEdge = min(rawWidth, rawHeight)
+        let targetShortEdge = min(sourceShortEdge, capShortEdge)
 
-        let scale = sourceShortEdge > targetShortEdge ? (targetShortEdge / sourceShortEdge) : 1.0
+        let scale = sourceShortEdge > 0 ? (targetShortEdge / sourceShortEdge) : 1.0
         let scaledW = makeEven(rawWidth * scale)
         let scaledH = makeEven(rawHeight * scale)
         return (scaledW, scaledH)
     }
 
     private static func makeEven(_ value: CGFloat) -> Int {
-        let rounded = Int(value.rounded())
-        let even = rounded - (rounded % 2)
-        return max(2, even)
+        let rounded = max(2, Int(value.rounded()))
+        return max(2, rounded & ~1)
     }
 
-    /// Preserves exact rotation & mirroring from `preferredTransform` while zeroing stale source-resolution translations.
     private static func normalizedTransform(_ transform: CGAffineTransform) -> CGAffineTransform {
         CGAffineTransform(
             a: transform.a,
@@ -474,11 +659,11 @@ enum VideoCompressorService {
         preferredTransform: CGAffineTransform,
         effectiveFPS: Double,
         targetBitrate: Int,
-        durationSeconds: Double,
+        trimRange: CMTimeRange?,
+        expectedDurationSeconds: Double,
         cancellation: CompressionCancellationHandle,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws {
-        // Inspect audio parameters asynchronously before entering the reader/writer session.
         var audioSampleRate: Double = 44_100
         var audioChannels: Int = 2
         if let audioTrack {
@@ -496,10 +681,13 @@ enum VideoCompressorService {
         }
 
         let reader = try AVAssetReader(asset: avAsset)
+        if let trimRange {
+            reader.timeRange = trimRange
+        }
+
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
         writer.shouldOptimizeForNetworkUse = true
 
-        // Video reader output: hardware-native biplanar 4:2:0 NV12 pixel buffers.
         let videoReaderSettings: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
         ]
@@ -513,12 +701,12 @@ enum VideoCompressorService {
         }
         reader.add(videoReaderOutput)
 
-        // Video writer input: hardware HEVC strictly forwarding original sample timestamps (exact FPS preserved).
-        let roundedFPS = max(1, Int(effectiveFPS.rounded()))
+        // Preserve exact 60fps / 30fps timestamps; safely cap VideoToolbox encoder hint at 60 for >60fps Slo-Mo.
+        let safeHintFPS = min(max(1, Int(effectiveFPS.rounded())), 60)
         let compressionProperties: [String: Any] = [
             AVVideoAverageBitRateKey: targetBitrate,
-            AVVideoExpectedSourceFrameRateKey: roundedFPS,
-            AVVideoMaxKeyFrameIntervalKey: roundedFPS,
+            AVVideoExpectedSourceFrameRateKey: safeHintFPS,
+            AVVideoMaxKeyFrameIntervalKey: safeHintFPS,
             AVVideoAllowFrameReorderingKey: true
         ]
         let videoWriterSettings: [String: Any] = [
@@ -536,7 +724,6 @@ enum VideoCompressorService {
         }
         writer.add(videoWriterInput)
 
-        // Optional audio track pipeline (PCM decode -> clean 128 kbps AAC encode).
         var audioReaderOutput: AVAssetReaderTrackOutput?
         var audioWriterInput: AVAssetWriterInput?
 
@@ -581,8 +768,8 @@ enum VideoCompressorService {
             let msg = writer.error?.localizedDescription ?? "Writer failed to start."
             throw VideoCompressionError.failedToStartPipeline(msg)
         }
-        writer.startSession(atSourceTime: .zero)
 
+        // Start session cleanly on the first actual video sample PTS (eliminates black lead-in & A/V drift when trimmed).
         let session = TranscodeExecutionSession(
             reader: reader,
             writer: writer,
@@ -590,7 +777,7 @@ enum VideoCompressorService {
             videoInput: videoWriterInput,
             audioOutput: audioReaderOutput,
             audioInput: audioWriterInput,
-            durationSeconds: durationSeconds,
+            expectedDurationSeconds: expectedDurationSeconds,
             cancellation: cancellation,
             onProgress: onProgress
         )
@@ -599,8 +786,8 @@ enum VideoCompressorService {
     }
 }
 
-/// Coordinates concurrent serial video & audio `requestMediaDataWhenReady` pumps cleanly
-/// and guarantees single-resume completion on success, error, or cancellation.
+/// Coordinates single-pass video & audio pumps while synchronizing `writer.startSession(atSourceTime:)`
+/// on the first actual video sample PTS so trimmed and untrimmed exports start cleanly at `0.0s`.
 private final class TranscodeExecutionSession: @unchecked Sendable {
     private let reader: AVAssetReader
     private let writer: AVAssetWriter
@@ -608,15 +795,18 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
     private let videoInput: AVAssetWriterInput
     private let audioOutput: AVAssetReaderTrackOutput?
     private let audioInput: AVAssetWriterInput?
-    private let durationSeconds: Double
+    private let expectedDurationSeconds: Double
     private let cancellation: CompressionCancellationHandle
     private let onProgress: @Sendable (Double) -> Void
 
     private let videoQueue = DispatchQueue(label: "com.fahad.swipeclean.compress.video", qos: .userInitiated)
     private let audioQueue = DispatchQueue(label: "com.fahad.swipeclean.compress.audio", qos: .userInitiated)
+    private let sessionStartSemaphore = DispatchSemaphore(value: 0)
     private let stateLock = OSAllocatedUnfairLock(initialState: PumpState())
 
     private struct PumpState {
+        var sessionStartTime: CMTime?
+        var signaledAudioStart = false
         var videoFinished = false
         var audioFinished = false
         var failureError: Error?
@@ -630,7 +820,7 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
         videoInput: AVAssetWriterInput,
         audioOutput: AVAssetReaderTrackOutput?,
         audioInput: AVAssetWriterInput?,
-        durationSeconds: Double,
+        expectedDurationSeconds: Double,
         cancellation: CompressionCancellationHandle,
         onProgress: @escaping @Sendable (Double) -> Void
     ) {
@@ -640,7 +830,7 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
         self.videoInput = videoInput
         self.audioOutput = audioOutput
         self.audioInput = audioInput
-        self.durationSeconds = durationSeconds
+        self.expectedDurationSeconds = expectedDurationSeconds
         self.cancellation = cancellation
         self.onProgress = onProgress
     }
@@ -657,9 +847,12 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
                 }
 
                 if reader.status == .reading, let sampleBuffer = videoOutput.copyNextSampleBuffer() {
-                    let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
-                    if pts.isFinite && pts >= 0 {
-                        let progress = min(max(pts / durationSeconds, 0), 0.99)
+                    let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                    let sessionStart = ensureSessionStarted(at: pts)
+
+                    let elapsed = (pts - sessionStart).seconds
+                    if elapsed.isFinite && elapsed >= 0 {
+                        let progress = min(max(elapsed / max(expectedDurationSeconds, 0.1), 0), 0.99)
                         let shouldEmit = stateLock.withLock { state -> Bool in
                             if progress - state.lastReportedProgress >= 0.015 {
                                 state.lastReportedProgress = progress
@@ -690,6 +883,17 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
         if let audioInput, let audioOutput {
             group.enter()
             audioInput.requestMediaDataWhenReady(on: audioQueue) { [self] in
+                // Wait until the first video sample establishes `startSession(atSourceTime:)`.
+                if stateLock.withLock({ $0.sessionStartTime == nil && !$0.videoFinished }) {
+                    _ = sessionStartSemaphore.wait(timeout: .now() + 3.0)
+                }
+
+                let startTime = stateLock.withLock { $0.sessionStartTime }
+                guard let startTime else {
+                    finishAudioTrack(group: group, error: nil)
+                    return
+                }
+
                 while audioInput.isReadyForMoreMediaData {
                     if cancellation.isCancelled {
                         finishAudioTrack(group: group, error: CancellationError())
@@ -697,6 +901,11 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
                     }
 
                     if reader.status == .reading, let sampleBuffer = audioOutput.copyNextSampleBuffer() {
+                        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                        // Skip pre-roll audio buffers prior to the first video frame PTS.
+                        if pts < startTime {
+                            continue
+                        }
                         if !audioInput.append(sampleBuffer) {
                             let err = writer.error ?? VideoCompressionError.transcodingFailed("Audio encoder rejected buffer.")
                             finishAudioTrack(group: group, error: err)
@@ -715,7 +924,9 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             group.notify(queue: videoQueue) { [self] in
-                let recordedError = stateLock.withLock { $0.failureError }
+                let snapshot = stateLock.withLock { ($0.failureError, $0.sessionStartTime != nil) }
+                let recordedError = snapshot.0
+                let hadFrames = snapshot.1
 
                 if cancellation.isCancelled || recordedError is CancellationError {
                     reader.cancelReading()
@@ -728,6 +939,13 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
                     reader.cancelReading()
                     writer.cancelWriting()
                     continuation.resume(throwing: recordedError)
+                    return
+                }
+
+                if !hadFrames {
+                    reader.cancelReading()
+                    writer.cancelWriting()
+                    continuation.resume(throwing: VideoCompressionError.transcodingFailed("No video frames found in selected range."))
                     return
                 }
 
@@ -754,6 +972,34 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
         }
     }
 
+    private func ensureSessionStarted(at firstPTS: CMTime) -> CMTime {
+        var didStartNow = false
+        let resolved: CMTime = stateLock.withLock { state in
+            if let existing = state.sessionStartTime {
+                return existing
+            }
+            state.sessionStartTime = firstPTS
+            didStartNow = true
+            return firstPTS
+        }
+        if didStartNow {
+            writer.startSession(atSourceTime: resolved)
+            signalAudioIfNeeded()
+        }
+        return resolved
+    }
+
+    private func signalAudioIfNeeded() {
+        let shouldSignal = stateLock.withLock { state -> Bool in
+            if state.signaledAudioStart { return false }
+            state.signaledAudioStart = true
+            return true
+        }
+        if shouldSignal {
+            sessionStartSemaphore.signal()
+        }
+    }
+
     private func finishVideoTrack(group: DispatchGroup, error: Error?) {
         let shouldLeave = stateLock.withLock { state -> Bool in
             if state.videoFinished { return false }
@@ -763,6 +1009,7 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
             }
             return true
         }
+        signalAudioIfNeeded()
         guard shouldLeave else { return }
         videoInput.markAsFinished()
         if error != nil {
