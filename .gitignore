@@ -1,0 +1,15 @@
+# Generated Xcode project (rebuilt by XcodeGen)
+SwipeClean.xcodeproj/
+*.xcworkspace/
+
+# Build & packaging outputs
+build/
+DerivedData/
+Payload/
+*.ipa
+
+# macOS & Windows metadata
+.DS_Store
+Thumbs.db
+xcuserdata/
+*.xcuserstate
