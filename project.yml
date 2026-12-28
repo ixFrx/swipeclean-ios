@@ -39,6 +39,8 @@ targets:
       - sdk: UniformTypeIdentifiers.framework
       - sdk: MapKit.framework
       - sdk: CoreLocation.framework
+      - sdk: BackgroundTasks.framework
+      - sdk: UserNotifications.framework
     settings:
       base:
         PRODUCT_NAME: SwipeClean
