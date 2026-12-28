@@ -110,7 +110,7 @@ enum VideoCompressionPreset: String, CaseIterable, Identifiable, Sendable {
 }
 
 /// Smart Cap presets for Batch 60fps Video Shrink — strictly NEVER upscales any video.
-enum SmartCapPreset: String, CaseIterable, Identifiable, Sendable {
+enum SmartCapPreset: String, CaseIterable, Identifiable, Codable, Sendable {
     case cap2K1440p
     case cap1080p
     case cap720p
