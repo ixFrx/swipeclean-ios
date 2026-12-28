@@ -16,13 +16,15 @@ struct SavedFolderBookmark: Identifiable, Codable, Hashable, Sendable {
 }
 
 /// On-disk JSON representation of reviewed assets, queued trash items, sort preferences,
-/// lifetime storage reclaimed stats, video audio preference, and Files Cleaner bookmarks.
+/// lifetime storage reclaimed stats (separated cleanly into `deletedBytes` and `totalCompressionBytesSaved`
+/// with `shrunkOriginalAssetIDs` so shrinking + deleting originals is never double-counted),
+/// video audio preference, and Files Cleaner bookmarks.
 ///
-/// Uses `decodeIfPresent` with safe defaults for every field so upgrading over v1 or v2
+/// Uses `decodeIfPresent` with safe defaults for every field so upgrading over v1, v2, or v3
 /// preserves 100% of existing `Documents/swipeclean_state.json` reviewed IDs, Trash Queue,
 /// and Lifetime Storage Freed totals.
 struct PersistedState: Codable, Sendable {
-    static let currentSchemaVersion = 3
+    static let currentSchemaVersion = 4
 
     var schemaVersion: Int
     /// Stores reviewed asset IDs keyed by `SwipeDeckSource.progressKey`
@@ -31,10 +33,12 @@ struct PersistedState: Codable, Sendable {
     var trashQueue: [String]
     var sortOrderBySection: [String: SortOrder]
 
-    // v2 additions
+    // v2/v4 storage accounting: totalFreed = deletedBytes + totalCompressionBytesSaved
     var totalBytesFreed: Int64
+    var deletedBytes: Int64
     var totalItemsCleaned: Int
     var totalCompressionBytesSaved: Int64
+    var shrunkOriginalAssetIDs: [String]
     var savedFolderBookmarks: [SavedFolderBookmark]
 
     // v3 additions (backward-compatible; defaults to false = Unmuted by default)
@@ -46,8 +50,10 @@ struct PersistedState: Codable, Sendable {
         case trashQueue
         case sortOrderBySection
         case totalBytesFreed
+        case deletedBytes
         case totalItemsCleaned
         case totalCompressionBytesSaved
+        case shrunkOriginalAssetIDs
         case savedFolderBookmarks
         case isVideoMuted
     }
@@ -57,9 +63,10 @@ struct PersistedState: Codable, Sendable {
         reviewedBySection: [String: [String]] = [:],
         trashQueue: [String] = [],
         sortOrderBySection: [String: SortOrder] = [:],
-        totalBytesFreed: Int64 = 0,
+        deletedBytes: Int64 = 0,
         totalItemsCleaned: Int = 0,
         totalCompressionBytesSaved: Int64 = 0,
+        shrunkOriginalAssetIDs: [String] = [],
         savedFolderBookmarks: [SavedFolderBookmark] = [],
         isVideoMuted: Bool = false
     ) {
@@ -67,9 +74,11 @@ struct PersistedState: Codable, Sendable {
         self.reviewedBySection = reviewedBySection
         self.trashQueue = trashQueue
         self.sortOrderBySection = sortOrderBySection
-        self.totalBytesFreed = totalBytesFreed
-        self.totalItemsCleaned = totalItemsCleaned
-        self.totalCompressionBytesSaved = totalCompressionBytesSaved
+        self.deletedBytes = max(0, deletedBytes)
+        self.totalCompressionBytesSaved = max(0, totalCompressionBytesSaved)
+        self.totalBytesFreed = self.deletedBytes + self.totalCompressionBytesSaved
+        self.totalItemsCleaned = max(0, totalItemsCleaned)
+        self.shrunkOriginalAssetIDs = shrunkOriginalAssetIDs
         self.savedFolderBookmarks = savedFolderBookmarks
         self.isVideoMuted = isVideoMuted
     }
@@ -91,9 +100,20 @@ struct PersistedState: Codable, Sendable {
             self.sortOrderBySection = [:]
         }
 
-        self.totalBytesFreed = try container.decodeIfPresent(Int64.self, forKey: .totalBytesFreed) ?? 0
-        self.totalItemsCleaned = try container.decodeIfPresent(Int.self, forKey: .totalItemsCleaned) ?? 0
-        self.totalCompressionBytesSaved = try container.decodeIfPresent(Int64.self, forKey: .totalCompressionBytesSaved) ?? 0
+        let compressionSaved = max(0, try container.decodeIfPresent(Int64.self, forKey: .totalCompressionBytesSaved) ?? 0)
+        self.totalCompressionBytesSaved = compressionSaved
+
+        if let explicitDeleted = try container.decodeIfPresent(Int64.self, forKey: .deletedBytes) {
+            self.deletedBytes = max(0, explicitDeleted)
+        } else {
+            // Seamless migration from v1/v2/v3 files that stored only combined `totalBytesFreed`.
+            let legacyTotal = max(0, try container.decodeIfPresent(Int64.self, forKey: .totalBytesFreed) ?? 0)
+            self.deletedBytes = max(0, legacyTotal - compressionSaved)
+        }
+        self.totalBytesFreed = self.deletedBytes + self.totalCompressionBytesSaved
+
+        self.totalItemsCleaned = max(0, try container.decodeIfPresent(Int.self, forKey: .totalItemsCleaned) ?? 0)
+        self.shrunkOriginalAssetIDs = try container.decodeIfPresent([String].self, forKey: .shrunkOriginalAssetIDs) ?? []
         self.savedFolderBookmarks = try container.decodeIfPresent([SavedFolderBookmark].self, forKey: .savedFolderBookmarks) ?? []
         self.isVideoMuted = try container.decodeIfPresent(Bool.self, forKey: .isVideoMuted) ?? false
     }

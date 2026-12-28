@@ -12,7 +12,7 @@ private enum SmartSniperRoute: String, Hashable, Identifiable {
 
 /// Lazily loaded Power Tools destinations.
 private enum PowerToolDestination: String, Hashable, Identifiable {
-    case batchVideoShrink
+    case batchMediaShrink
     case nearDuplicates
     case filesCleaner
 
@@ -104,13 +104,16 @@ struct HomeView: View {
             }
             .navigationDestination(for: PowerToolDestination.self) { tool in
                 switch tool {
-                case .batchVideoShrink:
-                    BatchVideoShrinkView(libraryStore: libraryStore)
+                case .batchMediaShrink:
+                    BatchMediaShrinkHubView(libraryStore: libraryStore)
                 case .nearDuplicates:
                     DuplicateFinderView(libraryStore: libraryStore)
                 case .filesCleaner:
                     FilesCleanerView(libraryStore: libraryStore)
                 }
+            }
+            .navigationDestination(for: BatchShrinkScope.self) { scope in
+                BatchMediaShrinkView(scope: scope, libraryStore: libraryStore)
             }
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showTrashSheet) {
@@ -251,20 +254,13 @@ struct HomeView: View {
                 Text("\(ByteSizeFormatter.formatHero(libraryStore.totalBytesFreed)) Freed")
                     .font(.system(.title3, design: .rounded).weight(.bold).monospacedDigit())
                     .foregroundStyle(.white)
+                    .contentTransition(.numericText())
+                    .animation(.easeOut(duration: 0.25), value: libraryStore.totalBytesFreed)
 
-                HStack(spacing: 8) {
-                    Text("\(libraryStore.totalItemsCleaned.formatted()) cleaned")
-                        .font(.caption.monospacedDigit().weight(.medium))
-                        .foregroundStyle(.white.opacity(0.60))
-
-                    if libraryStore.totalCompressionBytesSaved > 0 {
-                        Text("•")
-                            .foregroundStyle(.white.opacity(0.30))
-                        Text("\(ByteSizeFormatter.format(libraryStore.totalCompressionBytesSaved)) compressed")
-                            .font(.caption.monospacedDigit().weight(.medium))
-                            .foregroundStyle(Color(red: 0.34, green: 0.86, blue: 1.0))
-                    }
-                }
+                Text(heroBreakdownLine)
+                    .font(.caption.monospacedDigit().weight(.medium))
+                    .foregroundStyle(.white.opacity(0.62))
+                    .lineLimit(2)
             }
 
             Spacer(minLength: 0)
@@ -379,6 +375,14 @@ struct HomeView: View {
 
     // MARK: - 5. Power Tools (Clean Grouped Inset Card List — 3 Rows)
 
+    private var heroBreakdownLine: String {
+        let deleted = ByteSizeFormatter.format(libraryStore.deletedBytes)
+        let shrunk = ByteSizeFormatter.format(libraryStore.totalCompressionBytesSaved)
+        let items = libraryStore.totalItemsCleaned.formatted()
+        let noun = libraryStore.totalItemsCleaned == 1 ? "item" : "items"
+        return "\(deleted) deleted • \(shrunk) shrunk • \(items) \(noun) cleaned"
+    }
+
     private var powerToolsGroup: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Power Tools")
@@ -389,10 +393,10 @@ struct HomeView: View {
                 .padding(.horizontal, 4)
 
             VStack(spacing: 0) {
-                NavigationLink(value: PowerToolDestination.batchVideoShrink) {
+                NavigationLink(value: PowerToolDestination.batchMediaShrink) {
                     groupedListRow(
-                        title: "Batch 60fps Video Shrink",
-                        subtitle: "Smart-cap 4K & 2K clips without ever upscaling",
+                        title: "Batch Media Shrink",
+                        subtitle: "Mass shrink Videos (60fps), ProRAW & Photos",
                         systemImage: "square.stack.3d.down.right.fill",
                         accent: Color(red: 0.34, green: 0.86, blue: 1.0)
                     )

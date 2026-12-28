@@ -190,6 +190,25 @@ enum SwipeDeckSource: Hashable, Identifiable, Sendable {
         return false
     }
 
+    var albumIdentifier: String? {
+        if case .album(let localIdentifier, _) = self { return localIdentifier }
+        return nil
+    }
+
+    /// Matching Batch Media Shrink scope for decks that expose a toolbar Batch Shrink action.
+    var batchShrinkScope: BatchShrinkScope? {
+        switch self {
+        case .section(.videos):
+            return .allVideos
+        case .album(let localIdentifier, let title):
+            return .album(localIdentifier: localIdentifier, title: title)
+        case .spaceHog(.rawPhotos):
+            return .allPhotos(initialFilter: .rawOnly)
+        default:
+            return nil
+        }
+    }
+
     var coreSection: MediaSection? {
         if case .section(let section) = self { return section }
         return nil

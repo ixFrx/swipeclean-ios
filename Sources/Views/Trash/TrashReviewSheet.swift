@@ -1,8 +1,15 @@
 import Photos
 import SwiftUI
 
+private struct TrashVictoryPayload: Equatable {
+    let itemCount: Int
+    let bytesReclaimed: Int64
+    let shrunkOriginalsCleared: Int
+}
+
 /// Review grid displaying all items queued for deletion with live total reclaimed size,
-/// tap-to-keep restore, video Shrink shortcut, and single native PhotoKit batch deletion.
+/// tap-to-keep restore, video Shrink shortcut, SweepBot vacuuming progress & victory celebration,
+/// and single native PhotoKit batch deletion.
 struct TrashReviewSheet: View {
     let libraryStore: PhotoLibraryStore
 
@@ -11,6 +18,7 @@ struct TrashReviewSheet: View {
     @State private var queuedAssets: [PHAsset] = []
     @State private var showClearQueueConfirmation = false
     @State private var videoToShrink: PHAsset?
+    @State private var victoryPayload: TrashVictoryPayload?
     @State private var errorMessage: String?
 
     private let gridSpacing: CGFloat = 3
@@ -102,11 +110,40 @@ struct TrashReviewSheet: View {
                         deleteActionFooter
                     }
                 }
+
+                if libraryStore.isPerformingDeletion {
+                    SweepBotActiveOverlay(
+                        title: "Sweeping Trash Queue…",
+                        subtitle: "Confirm deletion in Apple Photos to clear selected items."
+                    )
+                    .transition(.opacity)
+                    .zIndex(100)
+                }
+
+                if let victory = victoryPayload {
+                    SweepBotVictoryOverlay(
+                        bytesReclaimed: victory.bytesReclaimed,
+                        itemCount: victory.itemCount,
+                        shrunkOriginalsCleared: victory.shrunkOriginalsCleared
+                    ) {
+                        victoryPayload = nil
+                        dismiss()
+                    }
+                    .transition(.opacity)
+                    .zIndex(200)
+                }
             }
+            .animation(.easeInOut(duration: 0.22), value: libraryStore.isPerformingDeletion)
+            .animation(.easeInOut(duration: 0.24), value: victoryPayload != nil)
             .navigationTitle("Trash Queue")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar(
+                (libraryStore.isPerformingDeletion || victoryPayload != nil) ? .hidden : .visible,
+                for: .navigationBar
+            )
+            .interactiveDismissDisabled(libraryStore.isPerformingDeletion || victoryPayload != nil)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if !queuedAssets.isEmpty {
@@ -262,7 +299,14 @@ struct TrashReviewSheet: View {
         Task {
             let outcome = await libraryStore.deleteQueuedTrashAssets()
             switch outcome {
-            case .deleted, .nothingToDelete:
+            case .deleted(let count, let bytesFreed, _, let shrunkCleared):
+                queuedAssets = []
+                victoryPayload = TrashVictoryPayload(
+                    itemCount: count,
+                    bytesReclaimed: bytesFreed,
+                    shrunkOriginalsCleared: shrunkCleared
+                )
+            case .nothingToDelete:
                 dismiss()
             case .cancelled:
                 break

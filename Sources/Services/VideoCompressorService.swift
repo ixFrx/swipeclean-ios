@@ -432,6 +432,7 @@ enum VideoCompressorService {
         phAsset: PHAsset,
         preset: VideoCompressionPreset,
         trimRange: CMTimeRange? = nil,
+        targetAlbumID: String? = nil,
         knownOriginalBytes: Int64,
         cancellation: CompressionCancellationHandle,
         onProgress: @escaping @Sendable (VideoCompressionProgress) -> Void
@@ -440,6 +441,7 @@ enum VideoCompressorService {
             phAsset: phAsset,
             capShortEdge: preset.targetShortEdge,
             trimRange: trimRange,
+            targetAlbumID: targetAlbumID,
             knownOriginalBytes: knownOriginalBytes,
             minimumSavingsFraction: trimRange == nil ? 0.05 : 0.0,
             allowSaveEvenIfNotSmaller: trimRange != nil,
@@ -453,6 +455,7 @@ enum VideoCompressorService {
     static func compressWithSmartCap(
         phAsset: PHAsset,
         preset: SmartCapPreset,
+        targetAlbumID: String? = nil,
         knownOriginalBytes: Int64,
         cancellation: CompressionCancellationHandle,
         onProgress: @escaping @Sendable (VideoCompressionProgress) -> Void
@@ -461,6 +464,7 @@ enum VideoCompressorService {
             phAsset: phAsset,
             capShortEdge: preset.capShortEdge,
             trimRange: nil,
+            targetAlbumID: targetAlbumID,
             knownOriginalBytes: knownOriginalBytes,
             minimumSavingsFraction: 0.05,
             allowSaveEvenIfNotSmaller: false,
@@ -475,6 +479,7 @@ enum VideoCompressorService {
         phAsset: PHAsset,
         capShortEdge: CGFloat,
         trimRange: CMTimeRange?,
+        targetAlbumID: String?,
         knownOriginalBytes: Int64,
         minimumSavingsFraction: Double,
         allowSaveEvenIfNotSmaller: Bool,
@@ -630,13 +635,20 @@ enum VideoCompressorService {
 
         let originalCreationDate = phAsset.creationDate
         let originalLocation = phAsset.location
+        let originalIsFavorite = phAsset.isFavorite
+        let modifiableAlbumIDs = PhotoAlbumPreserver.modifiableAlbumIdentifiers(
+            containing: phAsset,
+            extraAlbumID: targetAlbumID
+        )
 
-        try await PHPhotoLibrary.shared().performChanges {
-            let creationRequest = PHAssetCreationRequest.forAsset()
-            creationRequest.addResource(with: .video, fileURL: tempOutputURL, options: nil)
-            creationRequest.creationDate = originalCreationDate
-            creationRequest.location = originalLocation
-        }
+        try await PhotoAlbumPreserver.saveMediaToLibrary(
+            fileURL: tempOutputURL,
+            resourceType: .video,
+            originalCreationDate: originalCreationDate,
+            originalLocation: originalLocation,
+            originalIsFavorite: originalIsFavorite,
+            modifiableAlbumIDs: modifiableAlbumIDs
+        )
 
         return .saved(
             originalBytes: max(originalBytes, compressedBytes),
@@ -929,84 +941,97 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
 
         group.enter()
         videoInput.requestMediaDataWhenReady(on: videoQueue) { [self] in
-            while videoInput.isReadyForMoreMediaData {
-                if cancellation.isCancelled {
-                    finishVideoTrack(group: group, error: CancellationError())
+            while self.videoInput.isReadyForMoreMediaData {
+                if self.cancellation.isCancelled {
+                    self.finishVideoTrack(group: group, error: CancellationError())
                     return
                 }
 
-                if reader.status == .reading, let sampleBuffer = videoOutput.copyNextSampleBuffer() {
-                    let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-                    let sessionStart = ensureSessionStarted(at: pts)
+                let continueLoop: Bool = autoreleasepool {
+                    if self.reader.status == .reading, let sampleBuffer = self.videoOutput.copyNextSampleBuffer() {
+                        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                        let sessionStart = self.ensureSessionStarted(at: pts)
 
-                    let elapsed = (pts - sessionStart).seconds
-                    if elapsed.isFinite && elapsed >= 0 {
-                        let progress = min(max(elapsed / max(expectedDurationSeconds, 0.1), 0), 0.99)
-                        let shouldEmit = stateLock.withLock { state -> Bool in
-                            if progress - state.lastReportedProgress >= 0.015 {
-                                state.lastReportedProgress = progress
-                                return true
+                        let elapsed = (pts - sessionStart).seconds
+                        if elapsed.isFinite && elapsed >= 0 {
+                            let progress = min(max(elapsed / max(self.expectedDurationSeconds, 0.1), 0), 0.99)
+                            let shouldEmit = self.stateLock.withLock { state -> Bool in
+                                if progress - state.lastReportedProgress >= 0.015 {
+                                    state.lastReportedProgress = progress
+                                    return true
+                                }
+                                return false
                             }
+                            if shouldEmit {
+                                self.onProgress(progress)
+                            }
+                        }
+
+                        if !self.videoInput.append(sampleBuffer) {
+                            let err = self.writer.error ?? VideoCompressionError.transcodingFailed("Video encoder rejected frame.")
+                            self.finishVideoTrack(group: group, error: err)
                             return false
                         }
-                        if shouldEmit {
-                            onProgress(progress)
-                        }
+                        return true
+                    } else {
+                        let err: Error? = (self.reader.status == .failed)
+                            ? (self.reader.error ?? VideoCompressionError.transcodingFailed("Video reader failed."))
+                            : nil
+                        self.finishVideoTrack(group: group, error: err)
+                        return false
                     }
-
-                    if !videoInput.append(sampleBuffer) {
-                        let err = writer.error ?? VideoCompressionError.transcodingFailed("Video encoder rejected frame.")
-                        finishVideoTrack(group: group, error: err)
-                        return
-                    }
-                } else {
-                    let err: Error? = (reader.status == .failed)
-                        ? (reader.error ?? VideoCompressionError.transcodingFailed("Video reader failed."))
-                        : nil
-                    finishVideoTrack(group: group, error: err)
-                    return
                 }
+                if !continueLoop { return }
             }
         }
 
-        if let audioInput, let audioOutput {
+        if audioInput != nil && audioOutput != nil {
             group.enter()
-            audioInput.requestMediaDataWhenReady(on: audioQueue) { [self] in
-                // Wait until the first video sample establishes `startSession(atSourceTime:)`.
-                if stateLock.withLock({ $0.sessionStartTime == nil && !$0.videoFinished }) {
-                    _ = sessionStartSemaphore.wait(timeout: .now() + 3.0)
-                }
-
-                let startTime = stateLock.withLock { $0.sessionStartTime }
-                guard let startTime else {
-                    finishAudioTrack(group: group, error: nil)
+            audioInput?.requestMediaDataWhenReady(on: audioQueue) { [self] in
+                guard let aInput = self.audioInput, let aOutput = self.audioOutput else {
+                    self.finishAudioTrack(group: group, error: nil)
                     return
                 }
 
-                while audioInput.isReadyForMoreMediaData {
-                    if cancellation.isCancelled {
-                        finishAudioTrack(group: group, error: CancellationError())
+                // Wait until the first video sample establishes `startSession(atSourceTime:)`.
+                if self.stateLock.withLock({ $0.sessionStartTime == nil && !$0.videoFinished }) {
+                    _ = self.sessionStartSemaphore.wait(timeout: .now() + 3.0)
+                }
+
+                let startTime = self.stateLock.withLock { $0.sessionStartTime }
+                guard let startTime else {
+                    self.finishAudioTrack(group: group, error: nil)
+                    return
+                }
+
+                while aInput.isReadyForMoreMediaData {
+                    if self.cancellation.isCancelled {
+                        self.finishAudioTrack(group: group, error: CancellationError())
                         return
                     }
 
-                    if reader.status == .reading, let sampleBuffer = audioOutput.copyNextSampleBuffer() {
-                        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-                        // Skip pre-roll audio buffers prior to the first video frame PTS.
-                        if pts < startTime {
-                            continue
+                    let continueLoop: Bool = autoreleasepool {
+                        if self.reader.status == .reading, let sampleBuffer = aOutput.copyNextSampleBuffer() {
+                            let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                            // Skip pre-roll audio buffers prior to the first video frame PTS.
+                            if pts < startTime {
+                                return true
+                            }
+                            if !aInput.append(sampleBuffer) {
+                                let err = self.writer.error ?? VideoCompressionError.transcodingFailed("Audio encoder rejected buffer.")
+                                self.finishAudioTrack(group: group, error: err)
+                                return false
+                            }
+                            return true
+                        } else {
+                            let err: Error? = (self.reader.status == .failed)
+                                ? (self.reader.error ?? VideoCompressionError.transcodingFailed("Audio reader failed."))
+                                : nil
+                            self.finishAudioTrack(group: group, error: err)
+                            return false
                         }
-                        if !audioInput.append(sampleBuffer) {
-                            let err = writer.error ?? VideoCompressionError.transcodingFailed("Audio encoder rejected buffer.")
-                            finishAudioTrack(group: group, error: err)
-                            return
-                        }
-                    } else {
-                        let err: Error? = (reader.status == .failed)
-                            ? (reader.error ?? VideoCompressionError.transcodingFailed("Audio reader failed."))
-                            : nil
-                        finishAudioTrack(group: group, error: err)
-                        return
                     }
+                    if !continueLoop { return }
                 }
             }
         }

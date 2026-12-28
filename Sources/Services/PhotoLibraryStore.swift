@@ -6,10 +6,14 @@ import UIKit
 
 /// Result of attempting a single native PhotoKit batch deletion.
 enum BatchDeletionOutcome: Sendable {
-    case deleted(count: Int, bytesFreed: Int64)
+    case deleted(count: Int, bytesFreed: Int64, netAddedBytes: Int64, shrunkOriginalsCleared: Int)
     case cancelled
     case nothingToDelete
     case failed(String)
+}
+
+private struct SendableAVAssetFPSBox: @unchecked Sendable {
+    let avAsset: AVAsset
 }
 
 private struct SendableFetchBox: @unchecked Sendable {
@@ -67,10 +71,15 @@ final class PhotoLibraryStore {
     // Persistent sticky video audio preference (false = Unmuted by default)
     private(set) var isVideoMuted: Bool = false
 
-    // Lifetime Storage Reclaimed Stats
-    private(set) var totalBytesFreed: Int64 = 0
-    private(set) var totalItemsCleaned: Int = 0
+    // Lifetime Storage Reclaimed Stats (net accurate — zero double-counting between Shrink and Trash)
+    private(set) var deletedBytes: Int64 = 0
     private(set) var totalCompressionBytesSaved: Int64 = 0
+    private(set) var totalItemsCleaned: Int = 0
+
+    /// Total net storage reclaimed (`deletedBytes + totalCompressionBytesSaved`).
+    var totalBytesFreed: Int64 {
+        deletedBytes + totalCompressionBytesSaved
+    }
 
     // Files Cleaner Saved Folder Bookmarks
     private(set) var savedFolderBookmarks: [SavedFolderBookmark] = []
@@ -80,6 +89,7 @@ final class PhotoLibraryStore {
 
     // MARK: - Non-Observed Caches (Prevent 120Hz View Re-Evaluation Churn)
 
+    @ObservationIgnored private var shrunkOriginalAssetIDs: Set<String> = []
     @ObservationIgnored private var fileSizeMemoryCache: [String: Int64] = [:]
     @ObservationIgnored private var videoFPSMemoryCache: [String: Double] = [:]
     @ObservationIgnored private var placeAssetIDsByCity: [String: [String]] = [:]
@@ -672,9 +682,10 @@ final class PhotoLibraryStore {
                     continuation.resume(returning: nil)
                     return
                 }
+                let avBox = SendableAVAssetFPSBox(avAsset: avAsset)
                 Task {
                     do {
-                        let tracks = try await avAsset.loadTracks(withMediaType: .video)
+                        let tracks = try await avBox.avAsset.loadTracks(withMediaType: .video)
                         if let track = tracks.first {
                             let nominal = try await track.load(.nominalFrameRate)
                             continuation.resume(returning: nominal > 0 ? Double(nominal) : nil)
@@ -897,17 +908,28 @@ final class PhotoLibraryStore {
         }
 
         let knownCache = fileSizeMemoryCache
+        let shrunkIDsSnapshot = shrunkOriginalAssetIDs
         let box = SendableFetchBox(fetchResult: assetsToDelete)
-        let bytesToFree: Int64 = await Task.detached(priority: .userInitiated) {
-            var sum: Int64 = 0
+        let sizeBreakdown: (totalDiskBytes: Int64, nonShrunkBytes: Int64, shrunkCount: Int) = await Task.detached(priority: .userInitiated) {
+            var totalDisk: Int64 = 0
+            var nonShrunk: Int64 = 0
+            var shrunkOriginals = 0
             box.fetchResult.enumerateObjects { asset, _, _ in
-                if let cached = knownCache[asset.localIdentifier], cached > 0 {
-                    sum += cached
+                let id = asset.localIdentifier
+                let itemBytes: Int64
+                if let cached = knownCache[id], cached > 0 {
+                    itemBytes = cached
                 } else {
-                    sum += FileSizeCacheStore.computeAssetByteSize(asset)
+                    itemBytes = FileSizeCacheStore.computeAssetByteSize(asset)
+                }
+                totalDisk += max(0, itemBytes)
+                if shrunkIDsSnapshot.contains(id) {
+                    shrunkOriginals += 1
+                } else {
+                    nonShrunk += max(0, itemBytes)
                 }
             }
-            return sum
+            return (totalDisk, nonShrunk, shrunkOriginals)
         }.value
 
         isPerformingDeletion = true
@@ -920,6 +942,7 @@ final class PhotoLibraryStore {
 
             let deletedSet = Set(targetIDs)
             recentlyDeletedAssetIDs.formUnion(deletedSet)
+            shrunkOriginalAssetIDs.subtract(deletedSet)
             purgeIDsFromAllState(deletedSet)
             for id in deletedSet {
                 fileSizeMemoryCache.removeValue(forKey: id)
@@ -928,20 +951,27 @@ final class PhotoLibraryStore {
                 await fileSizeCacheStore.removeSizes(for: deletedSet)
             }
 
-            totalBytesFreed += max(0, bytesToFree)
-            totalItemsCleaned += deletableCount
+            // Add ONLY non-shrunk items to `deletedBytes` & `totalItemsCleaned` so shrinking + deleting
+            // the original NEVER double-counts storage freed.
+            deletedBytes += max(0, sizeBreakdown.nonShrunkBytes)
+            totalItemsCleaned += max(0, deletableCount - sizeBreakdown.shrunkCount)
 
             await flushPersistenceImmediately()
             refreshSectionCounts()
             libraryChangeRevision += 1
 
             let noun = deletableCount == 1 ? "item" : "items"
-            let sizeDetail = bytesToFree > 0 ? " (\(ByteSizeFormatter.format(bytesToFree)))" : ""
+            let sizeDetail = sizeBreakdown.totalDiskBytes > 0 ? " (\(ByteSizeFormatter.format(sizeBreakdown.totalDiskBytes)))" : ""
             showDeletionBanner(
                 "Deleted \(deletableCount) \(noun)\(sizeDetail) — Moved to Recently Deleted. Empty Recently Deleted in Apple Photos to reclaim storage immediately."
             )
             HapticsManager.shared.deletionSucceeded()
-            return .deleted(count: deletableCount, bytesFreed: bytesToFree)
+            return .deleted(
+                count: deletableCount,
+                bytesFreed: sizeBreakdown.totalDiskBytes,
+                netAddedBytes: sizeBreakdown.nonShrunkBytes,
+                shrunkOriginalsCleared: sizeBreakdown.shrunkCount
+            )
         } catch {
             if isUserCancelledError(error) {
                 return .cancelled
@@ -962,9 +992,18 @@ final class PhotoLibraryStore {
 
     // MARK: - Lifetime Storage Reclaimed Mutations
 
+    /// Records net bytes saved from shrinking a photo or video and tracks `originalAssetID`
+    /// so later deleting that original in Trash Queue adds `0` to `deletedBytes` (zero double-counting).
+    func recordCompressionSaved(originalAssetID: String, bytesSaved: Int64) {
+        guard bytesSaved > 0 else { return }
+        totalCompressionBytesSaved += bytesSaved
+        totalItemsCleaned += 1
+        shrunkOriginalAssetIDs.insert(originalAssetID)
+        schedulePersistence()
+    }
+
     func recordVideoCompressionSaved(bytesSaved: Int64) {
         guard bytesSaved > 0 else { return }
-        totalBytesFreed += bytesSaved
         totalCompressionBytesSaved += bytesSaved
         totalItemsCleaned += 1
         schedulePersistence()
@@ -972,9 +1011,24 @@ final class PhotoLibraryStore {
 
     func recordFilesCleanerDeletion(count: Int, bytesFreed: Int64) {
         guard count > 0 else { return }
-        totalBytesFreed += max(0, bytesFreed)
+        deletedBytes += max(0, bytesFreed)
         totalItemsCleaned += count
         schedulePersistence()
+    }
+
+    /// Resets ONLY the lifetime storage statistics counters (`deletedBytes`, `totalCompressionBytesSaved`,
+    /// `totalItemsCleaned`) without touching reviewed history, Trash Queue, or metadata caches.
+    func resetStorageStats() {
+        deletedBytes = 0
+        totalCompressionBytesSaved = 0
+        totalItemsCleaned = 0
+        Task {
+            await flushPersistenceImmediately()
+        }
+    }
+
+    func isTrackedShrunkOriginal(_ assetID: String) -> Bool {
+        shrunkOriginalAssetIDs.contains(assetID)
     }
 
     // MARK: - Saved Folder Bookmarks (Files Cleaner)
@@ -1044,9 +1098,10 @@ final class PhotoLibraryStore {
             reviewedBySection: reviewedDict,
             trashQueue: trashQueueOrder,
             sortOrderBySection: sortOrderByKey,
-            totalBytesFreed: totalBytesFreed,
+            deletedBytes: deletedBytes,
             totalItemsCleaned: totalItemsCleaned,
             totalCompressionBytesSaved: totalCompressionBytesSaved,
+            shrunkOriginalAssetIDs: Array(shrunkOriginalAssetIDs),
             savedFolderBookmarks: savedFolderBookmarks,
             isVideoMuted: isVideoMuted
         )
@@ -1076,9 +1131,10 @@ final class PhotoLibraryStore {
         trashQueueOrder = ordered
         trashQueueSet = seen
 
-        totalBytesFreed = state.totalBytesFreed
+        deletedBytes = state.deletedBytes
         totalItemsCleaned = state.totalItemsCleaned
         totalCompressionBytesSaved = state.totalCompressionBytesSaved
+        shrunkOriginalAssetIDs = Set(state.shrunkOriginalAssetIDs)
         savedFolderBookmarks = state.savedFolderBookmarks
 
         isVideoMuted = state.isVideoMuted
@@ -1090,6 +1146,7 @@ final class PhotoLibraryStore {
 
         trashQueueSet.subtract(removedIDs)
         trashQueueOrder.removeAll { removedIDs.contains($0) }
+        shrunkOriginalAssetIDs.subtract(removedIDs)
         recomputeTrashQueueBytes()
 
         for key in Array(reviewedIDsByKey.keys) {

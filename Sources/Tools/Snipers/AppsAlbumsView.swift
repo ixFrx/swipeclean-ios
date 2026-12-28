@@ -25,6 +25,8 @@ struct AppsAlbumsView: View {
     @State private var appAlbums: [AlbumBucketItem] = []
     @State private var otherAlbums: [AlbumBucketItem] = []
     @State private var isLoading = true
+    @State private var contextShrinkAlbum: AlbumBucketItem?
+    @State private var contextDeckAlbum: AlbumBucketItem?
 
     var body: some View {
         ZStack {
@@ -111,6 +113,18 @@ struct AppsAlbumsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
+        .navigationDestination(item: $contextShrinkAlbum) { album in
+            BatchMediaShrinkView(
+                scope: .album(localIdentifier: album.id, title: album.title),
+                libraryStore: libraryStore
+            )
+        }
+        .navigationDestination(item: $contextDeckAlbum) { album in
+            SwipeSectionView(
+                source: .album(localIdentifier: album.id, title: album.title),
+                libraryStore: libraryStore
+            )
+        }
         .task {
             await loadAlbums()
         }
@@ -129,44 +143,75 @@ struct AppsAlbumsView: View {
 
             VStack(spacing: 0) {
                 ForEach(Array(albums.enumerated()), id: \.element.id) { index, album in
-                    NavigationLink(
-                        value: SwipeDeckSource.album(localIdentifier: album.id, title: album.title)
-                    ) {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .fill(album.accentColor.opacity(0.18))
-                                    .frame(width: 40, height: 40)
-                                Image(systemName: album.symbolName)
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(album.accentColor)
+                    HStack(spacing: 8) {
+                        NavigationLink(
+                            value: SwipeDeckSource.album(localIdentifier: album.id, title: album.title)
+                        ) {
+                            HStack(spacing: 12) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .fill(album.accentColor.opacity(0.18))
+                                        .frame(width: 40, height: 40)
+                                    Image(systemName: album.symbolName)
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(album.accentColor)
+                                }
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(album.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                    Text("\(album.count.formatted()) \(album.count == 1 ? "item" : "items")")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.white.opacity(0.55))
+                                }
+
+                                Spacer(minLength: 6)
+
+                                if let coverID = album.coverAssetID {
+                                    SniperMiniThumbnail(assetID: coverID, side: 38, cornerRadius: 8)
+                                }
                             }
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(album.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
-                                Text("\(album.count.formatted()) \(album.count == 1 ? "item" : "items")")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.55))
-                            }
-
-                            Spacer(minLength: 8)
-
-                            if let coverID = album.coverAssetID {
-                                SniperMiniThumbnail(assetID: coverID, side: 38, cornerRadius: 8)
-                            }
-
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.white.opacity(0.30))
+                            .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+
+                        // Quick per-album Batch Shrink shortcut (Photos + Videos)
+                        NavigationLink(
+                            value: BatchShrinkScope.album(localIdentifier: album.id, title: album.title)
+                        ) {
+                            Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(Color(red: 0.34, green: 0.86, blue: 1.0))
+                                .frame(width: 32, height: 32)
+                                .background(Color(red: 0.14, green: 0.78, blue: 0.96).opacity(0.16), in: Circle())
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Color(red: 0.34, green: 0.86, blue: 1.0).opacity(0.32), lineWidth: 0.75)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Batch Shrink \(album.title)")
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white.opacity(0.28))
                     }
-                    .buttonStyle(.plain)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .contextMenu {
+                        Button {
+                            contextShrinkAlbum = album
+                        } label: {
+                            Label("Batch Shrink \(album.title)", systemImage: "square.stack.3d.down.right.fill")
+                        }
+                        Button {
+                            contextDeckAlbum = album
+                        } label: {
+                            Label("Open Swipe Deck", systemImage: "rectangle.stack.fill")
+                        }
+                    }
 
                     if index < albums.count - 1 {
                         Divider()

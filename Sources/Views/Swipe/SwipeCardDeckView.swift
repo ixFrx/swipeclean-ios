@@ -13,12 +13,15 @@ struct SwipeCardDeckView: View {
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var dragOffset: CGSize = .zero
     @State private var isDragging: Bool = false
     @State private var isCommittingSwipe: Bool = false
     @State private var hasCrossedThreshold: Bool = false
     @State private var isActiveCardZoomed: Bool = false
+    @State private var edgeShimmerDecision: SwipeDecision?
+    @State private var edgeShimmerOpacity: Double = 0
 
     private let swipeThreshold: CGFloat = 108
 
@@ -81,6 +84,14 @@ struct SwipeCardDeckView: View {
                         swipeDragGesture(containerWidth: cardSize.width),
                         including: (isTopCard && !isActiveCardZoomed && !isCommittingSwipe) ? .all : .none
                     )
+                }
+
+                // Subtle, lag-free GPU edge glow shimmer when a card commits to Trash or Keep
+                if let shimmerDecision = edgeShimmerDecision, edgeShimmerOpacity > 0.001 {
+                    swipeCommitEdgeGlow(for: shimmerDecision)
+                        .opacity(edgeShimmerOpacity)
+                        .allowsHitTesting(false)
+                        .zIndex(99)
                 }
             }
             .frame(width: cardSize.width, height: cardSize.height)
@@ -293,12 +304,53 @@ struct SwipeCardDeckView: View {
         completeSwipeAnimation(decision, containerWidth: containerWidth)
     }
 
+    private func swipeCommitEdgeGlow(for decision: SwipeDecision) -> some View {
+        let isTrash = (decision == .trash)
+        let primary = isTrash
+            ? Color(red: 1.0, green: 0.28, blue: 0.34)
+            : Color(red: 0.20, green: 0.90, blue: 0.54)
+        let secondary = isTrash
+            ? Color(red: 1.0, green: 0.58, blue: 0.22)
+            : Color(red: 0.28, green: 0.86, blue: 1.0)
+
+        return RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .strokeBorder(
+                LinearGradient(
+                    colors: [primary.opacity(0.9), secondary.opacity(0.45), .clear],
+                    startPoint: isTrash ? .leading : .trailing,
+                    endPoint: isTrash ? .trailing : .leading
+                ),
+                lineWidth: 3.5
+            )
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [primary.opacity(0.24), .clear],
+                            startPoint: isTrash ? .leading : .trailing,
+                            endPoint: .center
+                        )
+                    )
+            )
+    }
+
+    private func triggerCommitEdgeShimmer(_ decision: SwipeDecision) {
+        HapticsManager.shared.swipeCommitted(decision)
+        guard !reduceMotion else { return }
+        edgeShimmerDecision = decision
+        edgeShimmerOpacity = 1.0
+        withAnimation(.easeOut(duration: 0.26)) {
+            edgeShimmerOpacity = 0.0
+        }
+    }
+
     private func completeSwipeAnimation(_ decision: SwipeDecision, containerWidth: CGFloat) {
         guard !isCommittingSwipe, let swipingAssetID = visibleAssets.first?.localIdentifier else {
             return
         }
         isCommittingSwipe = true
         hasCrossedThreshold = false
+        triggerCommitEdgeShimmer(decision)
 
         let exitDirection: CGFloat = (decision == .trash) ? -1 : 1
         let targetX = exitDirection * max(containerWidth * 1.45, 520)

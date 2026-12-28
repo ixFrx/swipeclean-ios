@@ -31,6 +31,7 @@ private struct TrimPreviewPlayerView: UIViewRepresentable {
 struct VideoCompressSheet: View {
     let asset: PHAsset
     let libraryStore: PhotoLibraryStore
+    let targetAlbumID: String?
     let onOriginalQueued: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
@@ -82,10 +83,12 @@ struct VideoCompressSheet: View {
     init(
         asset: PHAsset,
         libraryStore: PhotoLibraryStore,
+        targetAlbumID: String? = nil,
         onOriginalQueued: (() -> Void)? = nil
     ) {
         self.asset = asset
         self.libraryStore = libraryStore
+        self.targetAlbumID = targetAlbumID
         self.onOriginalQueued = onOriginalQueued
         let initialDuration = max(asset.duration, 0.5)
         _totalDuration = State(initialValue: initialDuration)
@@ -770,6 +773,7 @@ struct VideoCompressSheet: View {
                     phAsset: asset,
                     preset: preset,
                     trimRange: activeTrimRange,
+                    targetAlbumID: targetAlbumID,
                     knownOriginalBytes: knownBytes,
                     cancellation: handle
                 ) { progress in
@@ -788,7 +792,10 @@ struct VideoCompressSheet: View {
                 switch result {
                 case .saved(let origBytes, let compBytes, let fps, let origDur, let outDur):
                     let saved = max(0, origBytes - compBytes)
-                    libraryStore.recordVideoCompressionSaved(bytesSaved: saved)
+                    libraryStore.recordCompressionSaved(
+                        originalAssetID: asset.localIdentifier,
+                        bytesSaved: saved
+                    )
                     HapticsManager.shared.deletionSucceeded()
                     phase = .completed(
                         originalBytes: origBytes,

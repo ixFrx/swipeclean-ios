@@ -96,7 +96,7 @@ final class BatchBackgroundManager {
                 ? " • \(ByteSizeFormatter.format(lastKnownSavedBytes)) saved"
                 : ""
             continuedTask.updateTitle(
-                "Shrinking Videos",
+                "Shrinking Media",
                 subtitle: "\(lastKnownCompletedCount) of \(lastKnownTotalCount)\(savedLabel)"
             )
         }
@@ -267,7 +267,7 @@ final class BatchBackgroundManager {
 
         let request = BGContinuedProcessingTaskRequest(
             identifier: identifier,
-            title: "Shrinking Videos",
+            title: "Shrinking Media",
             subtitle: "\(completedCount) of \(totalCount) completed"
         )
         request.strategy = .fail
@@ -341,7 +341,7 @@ final class BatchBackgroundManager {
 
         let content = UNMutableNotificationContent()
         content.title = "Batch Shrink Complete"
-        let noun = shrunkCount == 1 ? "video" : "videos"
+        let noun = shrunkCount == 1 ? "item" : "items"
         content.body = "Shrunk \(shrunkCount) \(noun) • Saved \(ByteSizeFormatter.format(savedBytes)) (review originals in Trash Queue)"
         content.sound = .default
 
@@ -357,7 +357,7 @@ final class BatchBackgroundManager {
     func notifyBatchPausedByIOS(remainingCount: Int) {
         let content = UNMutableNotificationContent()
         content.title = "Batch Shrink Paused by iOS"
-        let noun = remainingCount == 1 ? "video" : "videos"
+        let noun = remainingCount == 1 ? "item" : "items"
         content.body = "Open SwipeClean to automatically resume the remaining \(remainingCount) \(noun)."
         content.sound = .default
 

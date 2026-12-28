@@ -21,6 +21,9 @@ struct SwipeSectionView: View {
     @State private var showResetConfirmation = false
     @State private var showLimitedPicker = false
     @State private var videoAssetToCompress: PHAsset?
+    @State private var photoAssetToCompress: PHAsset?
+    @State private var activePhotoIsRAW: Bool = false
+    @State private var activePhotoByteSize: Int64 = 0
 
     init(source: SwipeDeckSource, libraryStore: PhotoLibraryStore) {
         self.source = source
@@ -36,6 +39,11 @@ struct SwipeSectionView: View {
 
     private var activeVideoAsset: PHAsset? {
         guard let asset = viewModel.activeAsset, asset.mediaType == .video else { return nil }
+        return asset
+    }
+
+    private var activePhotoAsset: PHAsset? {
+        guard let asset = viewModel.activeAsset, asset.mediaType == .image else { return nil }
         return asset
     }
 
@@ -66,9 +74,14 @@ struct SwipeSectionView: View {
                     .padding(.top, 10)
                     .padding(.bottom, 10)
 
-                // Prominent, unmistakable Shrink button whenever the active card is a video
+                // Prominent Shrink button for both Videos (Trim + 60fps HEVC) and Photos (ProRAW / HEIC)
                 if let videoAsset = activeVideoAsset {
-                    prominentShrinkButton(for: videoAsset)
+                    prominentVideoShrinkButton(for: videoAsset)
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 10)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else if let photoAsset = activePhotoAsset {
+                    prominentPhotoShrinkButton(for: photoAsset)
                         .padding(.horizontal, 18)
                         .padding(.bottom, 10)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -80,10 +93,13 @@ struct SwipeSectionView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: viewModel.isRunningBackgroundIndexScan)
-        .animation(.spring(response: 0.26, dampingFraction: 0.84), value: activeVideoAsset?.localIdentifier)
+        .animation(.spring(response: 0.26, dampingFraction: 0.84), value: viewModel.activeAsset?.localIdentifier)
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             viewModel.loadIfNeeded()
+        }
+        .task(id: viewModel.activeAsset?.localIdentifier) {
+            await refreshActivePhotoShrinkBadge()
         }
         .onChange(of: libraryStore.libraryChangeRevision) { _, _ in
             viewModel.syncWithLibraryRevisionIfNeeded()
@@ -105,17 +121,19 @@ struct SwipeSectionView: View {
             }
         }
         .sheet(isPresented: $showBatchShrinkSheet) {
-            NavigationStack {
-                BatchVideoShrinkView(libraryStore: libraryStore)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Done") { showBatchShrinkSheet = false }
-                                .fontWeight(.semibold)
-                                .foregroundStyle(.white)
+            if let batchScope = source.batchShrinkScope {
+                NavigationStack {
+                    BatchMediaShrinkView(scope: batchScope, libraryStore: libraryStore)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("Done") { showBatchShrinkSheet = false }
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(.white)
+                            }
                         }
-                    }
+                }
+                .preferredColorScheme(.dark)
             }
-            .preferredColorScheme(.dark)
         }
         .sheet(
             isPresented: Binding(
@@ -126,9 +144,28 @@ struct SwipeSectionView: View {
             if let videoAsset = videoAssetToCompress {
                 VideoCompressSheet(
                     asset: videoAsset,
-                    libraryStore: libraryStore
+                    libraryStore: libraryStore,
+                    targetAlbumID: source.albumIdentifier
                 ) {
                     if viewModel.activeAsset?.localIdentifier == videoAsset.localIdentifier {
+                        viewModel.commitSwipe(.trash)
+                    }
+                }
+            }
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { photoAssetToCompress != nil },
+                set: { if !$0 { photoAssetToCompress = nil } }
+            )
+        ) {
+            if let photoAsset = photoAssetToCompress {
+                PhotoCompressSheet(
+                    asset: photoAsset,
+                    libraryStore: libraryStore,
+                    targetAlbumID: source.albumIdentifier
+                ) {
+                    if viewModel.activeAsset?.localIdentifier == photoAsset.localIdentifier {
                         viewModel.commitSwipe(.trash)
                     }
                 }
@@ -179,8 +216,8 @@ struct SwipeSectionView: View {
 
             Spacer(minLength: 4)
 
-            // Batch Shrink toolbar shortcut inside the Videos section
-            if source.isVideosSection {
+            // Batch Shrink toolbar shortcut inside Videos, Albums, and RAW Space Hogs
+            if source.batchShrinkScope != nil {
                 Button {
                     HapticsManager.shared.buttonTap()
                     showBatchShrinkSheet = true
@@ -201,7 +238,7 @@ struct SwipeSectionView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Batch 60fps Video Shrink")
+                .accessibilityLabel("Batch Shrink \(source.title)")
             }
 
             // Time-Machine Jump Pill
@@ -296,11 +333,11 @@ struct SwipeSectionView: View {
 
             // Options menu
             Menu {
-                if source.isVideosSection {
+                if source.batchShrinkScope != nil {
                     Button {
                         showBatchShrinkSheet = true
                     } label: {
-                        Label("Batch 60fps Shrink…", systemImage: "square.stack.3d.down.right.fill")
+                        Label("Batch Shrink \(source.title)…", systemImage: "square.stack.3d.down.right.fill")
                     }
                 }
 
@@ -432,9 +469,9 @@ struct SwipeSectionView: View {
         )
     }
 
-    // MARK: - Prominent 46pt+ Shrink Video Button (Primary Bottom Controls)
+    // MARK: - Prominent Shrink Buttons (Video Trim+FPS & Photo/ProRAW HEIC)
 
-    private func prominentShrinkButton(for videoAsset: PHAsset) -> some View {
+    private func prominentVideoShrinkButton(for videoAsset: PHAsset) -> some View {
         Button {
             HapticsManager.shared.buttonTap()
             videoAssetToCompress = videoAsset
@@ -470,6 +507,117 @@ struct SwipeSectionView: View {
         }
         .buttonStyle(ActionCircleButtonStyle())
         .accessibilityLabel("Shrink video, trim clip and preserve original frame rate")
+    }
+
+    private func prominentPhotoShrinkButton(for photoAsset: PHAsset) -> some View {
+        let isRAW = activePhotoIsRAW
+        let isLarge = activePhotoByteSize > 3_000_000
+
+        return Button {
+            HapticsManager.shared.buttonTap()
+            photoAssetToCompress = photoAsset
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: isRAW ? "camera.aperture" : "arrow.down.right.and.arrow.up.left")
+                    .font(.system(size: 15, weight: .bold))
+
+                if isRAW {
+                    Text("RAW")
+                        .font(.system(size: 10, weight: .black))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color(red: 1.0, green: 0.82, blue: 0.32), in: Capsule())
+                }
+
+                Text(isRAW ? "Shrink ProRAW" : "Shrink Photo")
+                    .font(.subheadline.weight(.heavy))
+
+                if isRAW {
+                    Text("• HEIC P3")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.86))
+                } else if isLarge {
+                    Text("• \(ByteSizeFormatter.format(activePhotoByteSize))")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.86))
+                } else {
+                    Text("• HEIC")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.70))
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 20)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(photoShrinkBackground(isRAW: isRAW, isLarge: isLarge), in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        isRAW
+                            ? Color(red: 1.0, green: 0.80, blue: 0.34).opacity(0.75)
+                            : (isLarge ? Color(red: 0.30, green: 0.90, blue: 0.78).opacity(0.55) : Color.white.opacity(0.16)),
+                        lineWidth: isRAW ? 1.3 : 1.0
+                    )
+            )
+            .shadow(
+                color: isRAW
+                    ? Color(red: 1.0, green: 0.64, blue: 0.16).opacity(0.35)
+                    : (isLarge ? Color(red: 0.14, green: 0.72, blue: 0.64).opacity(0.26) : .clear),
+                radius: 8,
+                y: 3
+            )
+        }
+        .buttonStyle(ActionCircleButtonStyle())
+        .accessibilityLabel(isRAW ? "Shrink ProRAW photo to HEIC" : "Shrink photo to HEIC")
+    }
+
+    private func photoShrinkBackground(isRAW: Bool, isLarge: Bool) -> LinearGradient {
+        if isRAW {
+            return LinearGradient(
+                colors: [
+                    Color(red: 0.86, green: 0.46, blue: 0.08),
+                    Color(red: 0.68, green: 0.28, blue: 0.08)
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        } else if isLarge {
+            return LinearGradient(
+                colors: [
+                    Color(red: 0.08, green: 0.56, blue: 0.54),
+                    Color(red: 0.10, green: 0.42, blue: 0.66)
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        } else {
+            return LinearGradient(
+                colors: [
+                    Color(red: 0.13, green: 0.14, blue: 0.16),
+                    Color(red: 0.10, green: 0.11, blue: 0.13)
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        }
+    }
+
+    private func refreshActivePhotoShrinkBadge() async {
+        guard let photo = activePhotoAsset else {
+            activePhotoIsRAW = false
+            activePhotoByteSize = 0
+            return
+        }
+        let targetID = photo.localIdentifier
+        activePhotoByteSize = libraryStore.cachedFileSize(for: targetID) ?? 0
+        activePhotoIsRAW = false
+
+        let resolvedSize = await libraryStore.resolveFileSize(for: photo)
+        let specs = await PhotoCompressorService.inspectSpecs(for: photo, knownByteSize: resolvedSize)
+        guard !Task.isCancelled, viewModel.activeAsset?.localIdentifier == targetID else { return }
+        activePhotoByteSize = specs.fileSizeBytes
+        activePhotoIsRAW = specs.isRAW
     }
 
     // MARK: - Main Card Deck / Empty States
@@ -514,7 +662,8 @@ struct SwipeSectionView: View {
                     || showBatchShrinkSheet
                     || showResetConfirmation
                     || showLimitedPicker
-                    || videoAssetToCompress != nil,
+                    || videoAssetToCompress != nil
+                    || photoAssetToCompress != nil,
                 programmaticDecision: $programmaticDecision,
                 onCardSizeChange: { size, scale in
                     viewModel.updateCardPointSize(size, displayScale: scale)
