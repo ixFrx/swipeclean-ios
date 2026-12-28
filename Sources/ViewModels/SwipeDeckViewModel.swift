@@ -113,11 +113,11 @@ final class SwipeDeckViewModel {
     init(
         source: SwipeDeckSource,
         libraryStore: PhotoLibraryStore,
-        mediaCache: MediaCacheManager = .shared
+        mediaCache: MediaCacheManager? = nil
     ) {
         self.source = source
         self.libraryStore = libraryStore
-        self.mediaCache = mediaCache
+        self.mediaCache = mediaCache ?? .shared
         self.sortOrder = libraryStore.sortOrder(for: source)
     }
 

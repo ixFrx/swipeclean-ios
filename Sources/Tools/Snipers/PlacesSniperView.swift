@@ -142,7 +142,7 @@ struct PlacesSniperView: View {
         let box = SendablePlacesFetchBox(fetchResult: allResult)
         let cacheStore = libraryStore.placesCacheStore
 
-        scanTask = Task {
+        scanTask = Task { @MainActor in
             // Step 1: Fast coarse spatial bucketing (~0.05° grid ≈ ~5 km) off the main thread.
             let coarseClusters: [CoarseSpatialCluster] = await Task.detached(priority: .userInitiated) {
                 struct Accumulator {
@@ -214,6 +214,7 @@ struct PlacesSniperView: View {
             // Track city -> merged (coverAssetID, assetIDs)
             var mergedByCity: [String: (cover: String, ids: [String])] = [:]
 
+            @MainActor
             func publishMergedPlaces() {
                 var cityIDMap: [String: [String]] = [:]
                 let list = mergedByCity.map { city, payload -> ResolvedPlaceCity in
