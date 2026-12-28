@@ -22,18 +22,23 @@ private struct SendableAssetBox: @unchecked Sendable {
     let asset: PHAsset
 }
 
+/// One-way Sendable handoff wrapper for `PHChange` notifications delivered on PhotoKit's callback queue.
+private struct SendableChangeBox: @unchecked Sendable {
+    let change: PHChange
+}
+
 /// Bridge object conforming to `PHPhotoLibraryChangeObserver` without requiring
 /// `PhotoLibraryStore` itself to inherit from `NSObject`.
 private final class LibraryChangeObserverBridge: NSObject, PHPhotoLibraryChangeObserver {
-    private let onLibraryChange: @Sendable () -> Void
+    private let onLibraryChange: @Sendable (SendableChangeBox) -> Void
 
-    init(onLibraryChange: @escaping @Sendable () -> Void) {
+    init(onLibraryChange: @escaping @Sendable (SendableChangeBox) -> Void) {
         self.onLibraryChange = onLibraryChange
         super.init()
     }
 
     func photoLibraryDidChange(_ changeInstance: PHChange) {
-        onLibraryChange()
+        onLibraryChange(SendableChangeBox(change: changeInstance))
     }
 
     deinit {
@@ -75,6 +80,8 @@ final class PhotoLibraryStore {
 
     @ObservationIgnored private var fileSizeMemoryCache: [String: Int64] = [:]
     @ObservationIgnored private var videoFPSMemoryCache: [String: Double] = [:]
+    @ObservationIgnored private var baselineAllMediaFetch: PHFetchResult<PHAsset>?
+    @ObservationIgnored private(set) var recentlyDeletedAssetIDs: Set<String> = []
     @ObservationIgnored private let persistenceStore: PersistenceStore
     @ObservationIgnored private let fileSizeCacheStore: FileSizeCacheStore
     @ObservationIgnored private var changeObserver: LibraryChangeObserverBridge?
@@ -175,9 +182,12 @@ final class PhotoLibraryStore {
 
     private func registerChangeObserverIfNeeded() {
         guard !isRegisteredObserver else { return }
-        let observer = LibraryChangeObserverBridge { [weak self] in
+        if baselineAllMediaFetch == nil && hasPhotoAccess {
+            baselineAllMediaFetch = fetchAssets(for: .allMedia, sortOrder: .newestFirst, timeFilter: .allTime)
+        }
+        let observer = LibraryChangeObserverBridge { [weak self] changeBox in
             Task { @MainActor [weak self] in
-                self?.handleExternalLibraryChange()
+                self?.handleExternalLibraryChange(changeBox.change)
             }
         }
         PHPhotoLibrary.shared().register(observer)
@@ -185,9 +195,43 @@ final class PhotoLibraryStore {
         self.isRegisteredObserver = true
     }
 
-    private func handleExternalLibraryChange() {
+    /// Filters `PHChange` notifications so routine iCloud download/caching completions
+    /// (`changedIndexes` only, zero insertions or removals) NEVER trigger a deck reload or re-shuffle.
+    private func handleExternalLibraryChange(_ change: PHChange) {
+        let previousStatus = authorizationStatus
         refreshAuthorizationStatus()
         guard hasPhotoAccess else { return }
+
+        if previousStatus != authorizationStatus {
+            baselineAllMediaFetch = fetchAssets(for: .allMedia, sortOrder: .newestFirst, timeFilter: .allTime)
+            refreshSectionCounts()
+            libraryChangeRevision += 1
+            return
+        }
+
+        if let baseline = baselineAllMediaFetch {
+            guard let details = change.changeDetails(for: baseline) else {
+                // Unrelated album/metadata update (e.g. iCloud local cache download).
+                return
+            }
+            baselineAllMediaFetch = details.fetchResultAfterChanges
+
+            let hasInsertions = (details.insertedIndexes?.isEmpty == false)
+            let hasRemovals = (details.removedIndexes?.isEmpty == false)
+            let isNonIncrementalReset = !details.hasIncrementalChanges
+
+            guard hasInsertions || hasRemovals || isNonIncrementalReset else {
+                // Pure metadata / iCloud asset availability updates must not disrupt active swipe decks.
+                return
+            }
+
+            if !details.removedObjects.isEmpty {
+                recentlyDeletedAssetIDs.formUnion(details.removedObjects.map(\.localIdentifier))
+            }
+        } else {
+            baselineAllMediaFetch = fetchAssets(for: .allMedia, sortOrder: .newestFirst, timeFilter: .allTime)
+        }
+
         refreshSectionCounts()
         libraryChangeRevision += 1
         Task {
@@ -284,6 +328,9 @@ final class PhotoLibraryStore {
         for section in MediaSection.allCases {
             let result = fetchAssets(for: section, sortOrder: .newestFirst, timeFilter: .allTime)
             sectionCounts[section] = result.count
+            if section == .allMedia {
+                baselineAllMediaFetch = result
+            }
         }
     }
 
@@ -671,6 +718,7 @@ final class PhotoLibraryStore {
             }
 
             let deletedSet = Set(targetIDs)
+            recentlyDeletedAssetIDs.formUnion(deletedSet)
             purgeIDsFromAllState(deletedSet)
             for id in deletedSet {
                 fileSizeMemoryCache.removeValue(forKey: id)

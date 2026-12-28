@@ -29,6 +29,21 @@ struct DuplicateFinderView: View {
         return Array(((current - 14)...current).reversed())
     }
 
+    private var allDuplicateIDs: Set<String> {
+        var ids = Set<String>()
+        for cluster in clusters {
+            for item in cluster.duplicateItems {
+                ids.insert(item.id)
+            }
+        }
+        return ids
+    }
+
+    private var areAllDuplicatesSelected: Bool {
+        let allDupes = allDuplicateIDs
+        return !allDupes.isEmpty && allDupes.isSubset(of: selectedIDs)
+    }
+
     private var selectedTotalBytes: Int64 {
         var bytes: Int64 = 0
         for cluster in clusters {
@@ -57,15 +72,59 @@ struct DuplicateFinderView: View {
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             if hasCompletedScan && !isScanning {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("New Scan") {
-                        HapticsManager.shared.buttonTap()
-                        hasCompletedScan = false
-                        clusters = []
-                        selectedIDs = []
-                        updateScopePreviewCount()
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !clusters.isEmpty {
+                        Button(selectedIDs.isEmpty ? "Select All Duplicates" : "Clear All") {
+                            HapticsManager.shared.buttonTap()
+                            if selectedIDs.isEmpty {
+                                selectedIDs = allDuplicateIDs
+                            } else {
+                                selectedIDs.removeAll()
+                            }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(
+                            selectedIDs.isEmpty
+                                ? Color(red: 0.22, green: 0.82, blue: 0.76)
+                                : Color(red: 1.0, green: 0.42, blue: 0.46)
+                        )
                     }
-                    .foregroundStyle(Color(red: 0.35, green: 0.62, blue: 1.0))
+
+                    Menu {
+                        if !clusters.isEmpty {
+                            Button {
+                                HapticsManager.shared.buttonTap()
+                                selectedIDs = allDuplicateIDs
+                            } label: {
+                                Label("Select All Duplicates", systemImage: "checkmark.circle")
+                            }
+                            .disabled(areAllDuplicatesSelected)
+
+                            Button {
+                                HapticsManager.shared.buttonTap()
+                                selectedIDs.removeAll()
+                            } label: {
+                                Label("Clear All", systemImage: "xmark.circle")
+                            }
+                            .disabled(selectedIDs.isEmpty)
+
+                            Divider()
+                        }
+
+                        Button {
+                            HapticsManager.shared.buttonTap()
+                            hasCompletedScan = false
+                            clusters = []
+                            selectedIDs = []
+                            updateScopePreviewCount()
+                        } label: {
+                            Label("New Scan", systemImage: "slider.horizontal.3")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .foregroundStyle(.white)
+                    }
+                    .accessibilityLabel("Duplicate Scan Options")
                 }
             }
         }
@@ -364,12 +423,12 @@ struct DuplicateFinderView: View {
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 16) {
                         // Summary pill
-                        HStack {
+                        HStack(alignment: .center) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("\(clusters.count) Duplicate Groups Found")
-                                    .font(.headline)
+                                Text("\(clusters.count) Duplicate Groups • \(selectedIDs.count) Selected")
+                                    .font(.headline.monospacedDigit())
                                     .foregroundStyle(.white)
-                                Text("Best sharp shots are kept; tap any photo to inspect full screen.")
+                                Text("Nothing is pre-selected. Tap any photo to inspect, or select duplicates per group.")
                                     .font(.caption)
                                     .foregroundStyle(.white.opacity(0.58))
                             }
@@ -392,17 +451,51 @@ struct DuplicateFinderView: View {
     }
 
     private func clusterCard(_ cluster: DuplicateCluster) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("\(cluster.items.count) Similar Shots")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.white)
-                Spacer()
-                if cluster.potentialReclaimBytes > 0 {
-                    Text("Save up to \(ByteSizeFormatter.format(cluster.potentialReclaimBytes))")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(Color(red: 0.20, green: 0.86, blue: 0.48))
+        let clusterDuplicateIDs = Set(cluster.duplicateItems.map(\.id))
+        let allClusterDuplicatesSelected = !clusterDuplicateIDs.isEmpty
+            && clusterDuplicateIDs.isSubset(of: selectedIDs)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(cluster.items.count) Similar Shots")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+
+                    if cluster.potentialReclaimBytes > 0 {
+                        Text("Up to \(ByteSizeFormatter.format(cluster.potentialReclaimBytes)) reclaimable")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(Color(red: 0.20, green: 0.86, blue: 0.48))
+                    }
                 }
+
+                Spacer(minLength: 6)
+
+                Button {
+                    HapticsManager.shared.buttonTap()
+                    if allClusterDuplicatesSelected {
+                        selectedIDs.subtract(clusterDuplicateIDs)
+                    } else {
+                        selectedIDs.formUnion(clusterDuplicateIDs)
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: allClusterDuplicatesSelected ? "checkmark.circle.fill" : "checkmark.circle")
+                            .font(.caption2.weight(.bold))
+                        Text(allClusterDuplicatesSelected ? "Duplicates Selected" : "Select Duplicates")
+                            .font(.caption.weight(.bold))
+                    }
+                    .foregroundStyle(allClusterDuplicatesSelected ? .white : .black)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(
+                        allClusterDuplicatesSelected
+                            ? Color(red: 0.92, green: 0.22, blue: 0.28)
+                            : Color.white,
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -547,16 +640,9 @@ struct DuplicateFinderView: View {
                     libraryStore.mergeComputedFileSizes(output.newlyComputedSizes)
                 }
 
-                // Pre-check all non-Best-Shot duplicates across every cluster.
-                var initialSelected = Set<String>()
-                for cluster in output.clusters {
-                    for item in cluster.duplicateItems {
-                        initialSelected.insert(item.id)
-                    }
-                }
-
+                // Zero pre-selection by default so the user stays in full control.
                 clusters = output.clusters
-                selectedIDs = initialSelected
+                selectedIDs = []
                 isScanning = false
                 hasCompletedScan = true
             } catch is CancellationError {

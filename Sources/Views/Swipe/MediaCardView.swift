@@ -17,6 +17,7 @@ struct MediaCardView: View {
 
     @State private var image: UIImage?
     @State private var hasFullQualityImage: Bool = false
+    @State private var imageLoadFailed: Bool = false
     @State private var imageRequestID: PHImageRequestID = PHInvalidImageRequestID
     @State private var loadedKey: String = ""
     @State private var isImageDownloadingFromCloud: Bool = false
@@ -69,9 +70,31 @@ struct MediaCardView: View {
             }
 
             if image == nil && !showCloudSpinner {
-                ProgressView()
-                    .tint(.white.opacity(0.6))
+                if imageLoadFailed {
+                    VStack(spacing: 10) {
+                        Image(systemName: "icloud.slash")
+                            .font(.system(size: 30))
+                            .foregroundStyle(.white.opacity(0.55))
+                        Text("Unable to load from iCloud")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.6))
+                        Button("Retry") {
+                            loadedKey = ""
+                            loadImageIfNeeded()
+                        }
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(Color.white, in: Capsule())
+                        .buttonStyle(.plain)
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ProgressView()
+                        .tint(.white.opacity(0.6))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
 
             // Top-left Shrink video shortcut pill on active video cards
@@ -180,11 +203,14 @@ struct MediaCardView: View {
 
     private func loadImageIfNeeded() {
         let signature = requestSignature
-        guard signature != loadedKey else { return }
+        guard signature != loadedKey || (image == nil && !imageLoadFailed && imageRequestID == PHInvalidImageRequestID) else {
+            return
+        }
         guard targetPixelSize.width > 1, targetPixelSize.height > 1 else { return }
 
         cancelImageRequest()
         loadedKey = signature
+        imageLoadFailed = false
         isImageDownloadingFromCloud = false
         imageCloudProgress = 0
 
@@ -213,6 +239,7 @@ struct MediaCardView: View {
                 guard loadedKey == requestedSignature else { return }
 
                 if let fetchedImage {
+                    imageLoadFailed = false
                     if !isDegraded || !hasFullQualityImage {
                         image = fetchedImage
                     }
@@ -224,6 +251,9 @@ struct MediaCardView: View {
                     }
                 } else if !isDegraded {
                     isImageDownloadingFromCloud = false
+                    if image == nil {
+                        imageLoadFailed = true
+                    }
                     imageRequestID = PHInvalidImageRequestID
                 }
             }

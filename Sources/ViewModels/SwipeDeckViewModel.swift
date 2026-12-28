@@ -49,7 +49,11 @@ final class SwipeDeckViewModel {
     // MARK: - Lazy Cursor State
 
     private var fetchResult: PHFetchResult<PHAsset>?
-    private var customIndexOrder: [Int]?
+    /// Dedicated stored index order for Shuffle and Size-Sorted modes.
+    /// Generated ONLY on explicit sort-mode entry, Time-Machine filter change, or Re-Shuffle tap —
+    /// NEVER inside computed properties, view `body`, or background cache/library updates.
+    private var shuffledIndexOrder: [Int] = []
+    private var sizeSortedIndexOrder: [Int] = []
     private var scanCursor: Int = 0
     private var upcomingIndices: [Int] = []
     private var targetPixelSize: CGSize = .zero
@@ -127,10 +131,58 @@ final class SwipeDeckViewModel {
         }
     }
 
+    /// Reconciles structural Photo Library changes (e.g., batch deletions in Trash Review) WITHOUT
+    /// regenerating `shuffledIndexOrder`, resetting `scanCursor`, or changing the active locked card
+    /// unless that exact active card itself was deleted.
     func syncWithLibraryRevisionIfNeeded() {
         let currentRevision = libraryStore.libraryChangeRevision
         guard currentRevision != lastSyncedRevision else { return }
-        reloadDeck(clearUndo: true)
+        lastSyncedRevision = currentRevision
+
+        guard let existingFetch = fetchResult else {
+            reloadDeck(clearUndo: true)
+            return
+        }
+
+        // Update total count cleanly for the header counter without disrupting the active deck.
+        let latestCount = libraryStore.fetchAssets(
+            for: section,
+            sortOrder: sortOrder,
+            timeFilter: timeFilter
+        ).count
+        totalCount = latestCount
+
+        // If the deck had no visible card (e.g., empty section or all caught up) and new assets appeared,
+        // perform a fresh load so newly granted/added media becomes available.
+        if visibleAssets.isEmpty && latestCount > 0 && !isLoadingDeck && !isScanningFileSizes {
+            reloadDeck(clearUndo: true)
+            return
+        }
+
+        // Prune only items that were actually deleted or queued into Trash, keeping the active card locked.
+        let deletedIDs = libraryStore.recentlyDeletedAssetIDs
+        let trashedIDs = libraryStore.trashQueueSet
+        var removedAnyUpcoming = false
+
+        upcomingIndices.removeAll { idx in
+            guard idx < existingFetch.count else {
+                removedAnyUpcoming = true
+                return true
+            }
+            let id = existingFetch.object(at: idx).localIdentifier
+            if deletedIDs.contains(id) || trashedIDs.contains(id) {
+                removedAnyUpcoming = true
+                return true
+            }
+            return false
+        }
+
+        undoStack.removeAll { deletedIDs.contains($0.assetID) }
+
+        if removedAnyUpcoming {
+            updateVisibleAssets()
+            refillBuffer()
+        }
     }
 
     func reloadDeck(clearUndo: Bool) {
@@ -147,7 +199,8 @@ final class SwipeDeckViewModel {
         fetchResult = result
         totalCount = result.count
         scanCursor = 0
-        customIndexOrder = nil
+        shuffledIndexOrder = []
+        sizeSortedIndexOrder = []
         upcomingIndices.removeAll()
         visibleAssets = []
         lastSyncedRevision = libraryStore.libraryChangeRevision
@@ -170,10 +223,10 @@ final class SwipeDeckViewModel {
             refillBuffer()
 
         case .randomized:
-            // Shuffle integer indices only (~400 KB for 50k items; zero PHAsset array allocation).
+            // Generate shuffled integer indices ONCE here (~400 KB for 50k items; zero PHAsset array).
             var shuffled = Array(0 ..< result.count)
             shuffled.shuffle()
-            customIndexOrder = shuffled
+            shuffledIndexOrder = shuffled
             refillBuffer()
 
         case .largestFirst, .smallestFirst:
@@ -385,7 +438,7 @@ final class SwipeDeckViewModel {
                 if !discoveredMap.isEmpty {
                     self.libraryStore.mergeComputedFileSizes(discoveredMap)
                 }
-                self.customIndexOrder = sortedIndices
+                self.sizeSortedIndexOrder = sortedIndices
                 self.scanCursor = 0
                 self.isScanningFileSizes = false
                 self.refillBuffer()
@@ -431,13 +484,24 @@ final class SwipeDeckViewModel {
 
     // MARK: - Lazy Rolling Index Buffer
 
+    private var activeCustomIndexOrder: [Int]? {
+        switch sortOrder {
+        case .randomized:
+            return shuffledIndexOrder.isEmpty ? nil : shuffledIndexOrder
+        case .largestFirst, .smallestFirst:
+            return sizeSortedIndexOrder.isEmpty ? nil : sizeSortedIndexOrder
+        case .newestFirst, .oldestFirst:
+            return nil
+        }
+    }
+
     private func effectiveCursorLimit(for result: PHFetchResult<PHAsset>) -> Int {
-        customIndexOrder?.count ?? result.count
+        activeCustomIndexOrder?.count ?? result.count
     }
 
     private func resolveFetchIndex(at cursor: Int) -> Int {
-        if let customIndexOrder, cursor < customIndexOrder.count {
-            return customIndexOrder[cursor]
+        if let indexOrder = activeCustomIndexOrder, cursor < indexOrder.count {
+            return indexOrder[cursor]
         }
         return cursor
     }
@@ -449,6 +513,7 @@ final class SwipeDeckViewModel {
         }
 
         let cursorLimit = effectiveCursorLimit(for: result)
+        let deletedIDs = libraryStore.recentlyDeletedAssetIDs
 
         var scannedSteps = 0
         while upcomingIndices.count < indexBufferCapacity
@@ -458,7 +523,8 @@ final class SwipeDeckViewModel {
             let fetchIdx = resolveFetchIndex(at: scanCursor)
             if fetchIdx < result.count {
                 let asset = result.object(at: fetchIdx)
-                if !libraryStore.isExcludedFromDeck(assetID: asset.localIdentifier, section: section) {
+                let id = asset.localIdentifier
+                if !deletedIDs.contains(id) && !libraryStore.isExcludedFromDeck(assetID: id, section: section) {
                     upcomingIndices.append(fetchIdx)
                 }
             }
@@ -482,8 +548,10 @@ final class SwipeDeckViewModel {
         let startCursor = scanCursor
         let generation = loadGeneration
         let snapshot = SendableFetchSnapshot(fetchResult: result)
-        let indexOrderSnapshot = customIndexOrder
-        let excludedIDs = libraryStore.reviewedIDs(for: section).union(libraryStore.trashQueueSet)
+        let indexOrderSnapshot = activeCustomIndexOrder
+        let excludedIDs = libraryStore.reviewedIDs(for: section)
+            .union(libraryStore.trashQueueSet)
+            .union(deletedIDs)
 
         backgroundScanTask?.cancel()
         backgroundScanTask = Task.detached(priority: .userInitiated) {
