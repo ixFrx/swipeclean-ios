@@ -33,7 +33,7 @@ private struct BatchVideoRowItem: Identifiable, Hashable, Sendable {
 
 private enum BatchItemOutcome: Sendable {
     case saved(originalBytes: Int64, compressedBytes: Int64, fps: Double)
-    case skippedOptimal
+    case skipped(reason: String)
     case failed(String)
 }
 
@@ -91,7 +91,7 @@ struct BatchVideoShrinkView: View {
 
     private var skippedCount: Int {
         processedRecords.filter {
-            if case .skippedOptimal = $0.outcome { return true }
+            if case .skipped = $0.outcome { return true }
             return false
         }.count
     }
@@ -536,31 +536,33 @@ struct BatchVideoShrinkView: View {
         HStack(spacing: 10) {
             switch record.outcome {
             case .saved(let orig, let comp, let fps):
+                let savedBytes = max(0, orig - comp)
+                let savedPct = orig > 0 ? Int((Double(savedBytes) / Double(orig) * 100.0).rounded()) : 0
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(Color(red: 0.20, green: 0.86, blue: 0.48))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(record.resolutionTag) • \(AssetMetadataOverlay.formattedDuration(record.duration)) • \(Int(fps.rounded())) fps")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
-                    Text("\(ByteSizeFormatter.format(orig)) → \(ByteSizeFormatter.format(comp)) • Original queued to Trash")
+                    Text("\(ByteSizeFormatter.format(orig)) → \(ByteSizeFormatter.format(comp)) (-\(savedPct)%) • Original queued")
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(.white.opacity(0.62))
                 }
                 Spacer()
-                Text("-\(ByteSizeFormatter.format(max(0, orig - comp)))")
+                Text("-\(ByteSizeFormatter.format(savedBytes))")
                     .font(.caption.weight(.bold).monospacedDigit())
                     .foregroundStyle(Color(red: 0.20, green: 0.86, blue: 0.48))
 
-            case .skippedOptimal:
+            case .skipped(let reason):
                 Image(systemName: "minus.circle.fill")
                     .foregroundStyle(.white.opacity(0.45))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(record.resolutionTag) • \(AssetMetadataOverlay.formattedDuration(record.duration))")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.75))
-                    Text("Skipped (Already Optimal)")
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.5))
+                    Text("Skipped • \(reason)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.55))
                 }
                 Spacer()
 
@@ -744,13 +746,13 @@ struct BatchVideoShrinkView: View {
                             )
                         )
 
-                    case .alreadyOptimized:
+                    case .skipped(let reason, _, _):
                         processedRecords.append(
                             BatchProcessedRecord(
                                 id: row.id,
                                 resolutionTag: row.resolutionTag,
                                 duration: row.duration,
-                                outcome: .skippedOptimal
+                                outcome: .skipped(reason: reason)
                             )
                         )
                     }

@@ -35,29 +35,52 @@ enum VideoCompressionPreset: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Target HEVC bitrate (bits/sec) calculated for actual output short edge and native FPS.
-    static func targetBitrate(forOutputShortEdge shortEdge: CGFloat, fps: Double) -> Int {
+    /// Exact HEVC bitrate ceiling & quality floor (bits/sec) based strictly on ACTUAL output short edge and native FPS.
+    static func bitrateBounds(
+        forOutputShortEdge targetShortEdge: CGFloat,
+        fps: Double
+    ) -> (ceilingBps: Double, floorBps: Double) {
         let isHighFPS = fps >= 45.0
-        if shortEdge >= 1350 {
-            return isHighFPS ? 14_000_000 : 9_000_000
-        } else if shortEdge >= 950 {
-            return isHighFPS ? 9_000_000 : 5_500_000
-        } else if shortEdge >= 650 {
-            return isHighFPS ? 4_500_000 : 2_800_000
+        if targetShortEdge >= 1400 {
+            return isHighFPS ? (10_000_000, 5_000_000) : (6_500_000, 3_500_000)
+        } else if targetShortEdge >= 1000 {
+            return isHighFPS ? (6_500_000, 3_500_000) : (4_000_000, 2_200_000)
+        } else if targetShortEdge >= 700 {
+            return isHighFPS ? (3_200_000, 1_800_000) : (2_000_000, 1_100_000)
         } else {
-            return isHighFPS ? 2_600_000 : 1_700_000
+            let pixelRatio = max(0.4, Double(targetShortEdge * targetShortEdge) / Double(720 * 720))
+            let base720Ceiling: Double = isHighFPS ? 3_200_000 : 2_000_000
+            let base720Floor: Double = isHighFPS ? 1_800_000 : 1_100_000
+            let minFloor: Double = isHighFPS ? 1_200_000 : 800_000
+            let scaledFloor = max(minFloor, base720Floor * pixelRatio)
+            let scaledCeiling = max(scaledFloor, base720Ceiling * pixelRatio)
+            return (scaledCeiling, scaledFloor)
         }
     }
 
-    func targetBitrate(forFPS fps: Double) -> Int {
-        Self.targetBitrate(forOutputShortEdge: targetShortEdge, fps: fps)
+    /// Computes final relative HEVC target bitrate clamped cleanly between quality floor and ceiling.
+    static func smartTargetBitrate(
+        outputShortEdge: CGFloat,
+        fps: Double,
+        sourceBitrateBps: Double,
+        isSourceHEVC: Bool
+    ) -> (targetBps: Int, ceilingBps: Double, floorBps: Double) {
+        let bounds = bitrateBounds(forOutputShortEdge: outputShortEdge, fps: fps)
+        let relativeMultiplier: Double = isSourceHEVC ? 0.65 : 0.55
+        let relativeTarget = sourceBitrateBps > 0 ? (sourceBitrateBps * relativeMultiplier) : bounds.ceilingBps
+        let finalTargetBps = max(bounds.floorBps, min(bounds.ceilingBps, relativeTarget))
+        return (Int(finalTargetBps.rounded()), bounds.ceilingBps, bounds.floorBps)
     }
 
-    func bitrateLabel(forFPS fps: Double) -> String {
-        let mbps = Double(targetBitrate(forFPS: fps)) / 1_000_000.0
-        if mbps.truncatingRemainder(dividingBy: 1) == 0 {
-            return String(format: "~%.0f Mbps HEVC", mbps)
-        }
+    func bitrateLabel(for specs: VideoSourceSpecs) -> String {
+        let outputShortEdge = min(specs.shortEdge, targetShortEdge)
+        let plan = Self.smartTargetBitrate(
+            outputShortEdge: outputShortEdge,
+            fps: specs.nominalFPS,
+            sourceBitrateBps: specs.estimatedBitrate,
+            isSourceHEVC: specs.isSourceHEVC
+        )
+        let mbps = Double(plan.targetBps) / 1_000_000.0
         return String(format: "~%.1f Mbps HEVC", mbps)
     }
 
@@ -65,12 +88,21 @@ enum VideoCompressionPreset: String, CaseIterable, Identifiable, Sendable {
         let shortEdge = specs.shortEdge
         switch self {
         case .qhd1440p:
-            return shortEdge > 1440
+            if shortEdge > 1440 { return true }
+            if shortEdge >= 1400 {
+                if isTrimmed { return true }
+                let floor = Self.bitrateBounds(forOutputShortEdge: shortEdge, fps: specs.nominalFPS).floorBps
+                return !specs.isSourceHEVC || specs.estimatedBitrate > floor * 1.12
+            }
+            return false
         case .fullHD1080p:
             if shortEdge > 1080 { return true }
-            if isTrimmed && shortEdge >= 1000 { return true }
-            let target = Double(targetBitrate(forFPS: specs.nominalFPS))
-            return specs.estimatedBitrate > target * 1.25
+            if shortEdge >= 1000 {
+                if isTrimmed { return true }
+                let floor = Self.bitrateBounds(forOutputShortEdge: shortEdge, fps: specs.nominalFPS).floorBps
+                return !specs.isSourceHEVC || specs.estimatedBitrate > floor * 1.12
+            }
+            return false
         case .hd720p:
             return true
         }
@@ -139,6 +171,7 @@ struct VideoSourceSpecs: Sendable {
     let duration: TimeInterval
     let fileSizeBytes: Int64
     let estimatedBitrate: Double
+    let isSourceHEVC: Bool
 
     var shortEdge: CGFloat {
         min(CGFloat(displayWidth), CGFloat(displayHeight))
@@ -176,7 +209,7 @@ enum VideoCompressionProgress: Sendable {
     case savingToLibrary
 }
 
-/// Final outcome after transcoding and size comparison.
+/// Final outcome after pre-encode screening or hardware transcoding + size verification.
 enum VideoCompressionResult: Sendable {
     case saved(
         originalBytes: Int64,
@@ -185,7 +218,11 @@ enum VideoCompressionResult: Sendable {
         originalDuration: TimeInterval,
         outputDuration: TimeInterval
     )
-    case alreadyOptimized(originalBytes: Int64, attemptedBytes: Int64)
+    case skipped(
+        reason: String,
+        originalBytes: Int64,
+        attemptedBytes: Int64?
+    )
 }
 
 enum VideoCompressionError: LocalizedError, Sendable {
@@ -306,10 +343,13 @@ enum VideoCompressorService {
             let preferredTransform = (try? await videoTrack.load(.preferredTransform)) ?? .identity
             let nominalFPS = Double((try? await videoTrack.load(.nominalFrameRate)) ?? 30)
             let dataRate = Double((try? await videoTrack.load(.estimatedDataRate)) ?? 0)
+            let isHEVC = await isHEVCVideoTrack(videoTrack)
             let transformed = naturalSize.applying(preferredTransform)
             let displayW = max(1, Int(abs(transformed.width).rounded()))
             let displayH = max(1, Int(abs(transformed.height).rounded()))
-            let fallbackBitrate = phAsset.duration > 0 ? (Double(byteSize) * 8.0 / phAsset.duration) : 0
+            let fallbackBitrate = phAsset.duration > 0
+                ? max(0, (Double(byteSize) * 8.0 / phAsset.duration) - 128_000.0)
+                : 0
 
             return VideoSourceSpecs(
                 displayWidth: displayW,
@@ -318,12 +358,13 @@ enum VideoCompressorService {
                 nominalFPS: nominalFPS > 0 ? nominalFPS : 30.0,
                 duration: phAsset.duration,
                 fileSizeBytes: byteSize,
-                estimatedBitrate: dataRate > 0 ? dataRate : fallbackBitrate
+                estimatedBitrate: dataRate > 0 ? dataRate : fallbackBitrate,
+                isSourceHEVC: isHEVC
             )
         }
 
         let fallbackBitrate = (phAsset.duration > 0 && byteSize > 0)
-            ? (Double(byteSize) * 8.0 / phAsset.duration)
+            ? max(0, (Double(byteSize) * 8.0 / phAsset.duration) - 128_000.0)
             : 25_000_000.0
         return VideoSourceSpecs(
             displayWidth: phAsset.pixelWidth,
@@ -332,7 +373,8 @@ enum VideoCompressorService {
             nominalFPS: 30.0,
             duration: phAsset.duration,
             fileSizeBytes: byteSize,
-            estimatedBitrate: fallbackBitrate
+            estimatedBitrate: fallbackBitrate,
+            isSourceHEVC: false
         )
     }
 
@@ -399,7 +441,7 @@ enum VideoCompressorService {
             capShortEdge: preset.targetShortEdge,
             trimRange: trimRange,
             knownOriginalBytes: knownOriginalBytes,
-            minimumSavingsFraction: trimRange == nil ? 0.001 : 0.0,
+            minimumSavingsFraction: trimRange == nil ? 0.05 : 0.0,
             allowSaveEvenIfNotSmaller: trimRange != nil,
             cancellation: cancellation,
             onProgress: onProgress
@@ -497,19 +539,52 @@ enum VideoCompressorService {
             }
         }
 
-        let audioTracks = (try? await avAsset.loadTracks(withMediaType: .audio)) ?? []
-        let audioTrack = audioTracks.first
+        // Measure actual source bitrate and detect source codec (HEVC vs H.264/non-HEVC).
+        let rawEstimatedDataRate = Double((try? await videoTrack.load(.estimatedDataRate)) ?? 0)
+        let sourceBitrateBps: Double
+        if rawEstimatedDataRate > 0 {
+            sourceBitrateBps = rawEstimatedDataRate
+        } else if originalBytes > 0 && originalDuration > 0 {
+            sourceBitrateBps = max(0, (Double(originalBytes) * 8.0 / originalDuration) - 128_000.0)
+        } else {
+            sourceBitrateBps = 0
+        }
+        let isSourceHEVC = await isHEVCVideoTrack(videoTrack)
 
         // Strict NO-UPSCALE math: targetShortEdge = min(sourceShortEdge, capShortEdge), even pixels (& ~1).
+        let sourceShortEdge = min(max(2, abs(naturalSize.width)), max(2, abs(naturalSize.height)))
         let outputDimensions = computeNoUpscaleDimensions(
             naturalSize: naturalSize,
             capShortEdge: capShortEdge
         )
         let actualOutputShortEdge = CGFloat(min(outputDimensions.width, outputDimensions.height))
-        let targetBitrate = VideoCompressionPreset.targetBitrate(
-            forOutputShortEdge: actualOutputShortEdge,
-            fps: effectiveFPS
+        let isSameResolution = abs(actualOutputShortEdge - sourceShortEdge) <= 1.0
+
+        let bitratePlan = VideoCompressionPreset.smartTargetBitrate(
+            outputShortEdge: actualOutputShortEdge,
+            fps: effectiveFPS,
+            sourceBitrateBps: sourceBitrateBps,
+            isSourceHEVC: isSourceHEVC
         )
+
+        // Fast pre-encode skip: when not trimming and not downscaling resolution, skip already-lean HEVC clips
+        // before spinning up AVAssetReader / AVAssetWriter to save time and battery.
+        if validatedTrimRange == nil
+            && isSameResolution
+            && isSourceHEVC
+            && sourceBitrateBps > 0
+            && sourceBitrateBps <= bitratePlan.floorBps * 1.12
+        {
+            let mbpsString = String(format: "%.1f", sourceBitrateBps / 1_000_000.0)
+            return .skipped(
+                reason: "Already Lean (\(mbpsString) Mbps HEVC)",
+                originalBytes: originalBytes,
+                attemptedBytes: nil
+            )
+        }
+
+        let audioTracks = (try? await avAsset.loadTracks(withMediaType: .audio)) ?? []
+        let audioTrack = audioTracks.first
 
         let tempOutputURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("swipeclean_hevc_\(UUID().uuidString).mov")
@@ -525,7 +600,7 @@ enum VideoCompressorService {
             outputDimensions: outputDimensions,
             preferredTransform: preferredTransform,
             effectiveFPS: effectiveFPS,
-            targetBitrate: targetBitrate,
+            targetBitrate: bitratePlan.targetBps,
             trimRange: validatedTrimRange,
             expectedDurationSeconds: expectedOutputDuration,
             cancellation: cancellation,
@@ -539,11 +614,15 @@ enum VideoCompressorService {
         let outputValues = try tempOutputURL.resourceValues(forKeys: [.fileSizeKey])
         let compressedBytes = Int64(outputValues.fileSize ?? 0)
 
-        // Skip-if-optimal guard (e.g., must be at least 5% smaller for Batch Smart Cap).
+        // Post-encode 5% safety guard fallback: never save a duplicate or trash original unless genuinely smaller.
         if !allowSaveEvenIfNotSmaller && originalBytes > 0 {
             let maxAcceptableBytes = Double(originalBytes) * (1.0 - minimumSavingsFraction)
             if Double(compressedBytes) >= maxAcceptableBytes {
-                return .alreadyOptimized(originalBytes: originalBytes, attemptedBytes: compressedBytes)
+                return .skipped(
+                    reason: "Already Optimal",
+                    originalBytes: originalBytes,
+                    attemptedBytes: compressedBytes
+                )
             }
         }
 
@@ -569,6 +648,16 @@ enum VideoCompressorService {
     }
 
     // MARK: - Private Pipeline Helpers
+
+    /// Detects whether the source video track is already encoded in HEVC (`kCMVideoCodecType_HEVC`).
+    private static func isHEVCVideoTrack(_ videoTrack: AVAssetTrack) async -> Bool {
+        guard let descriptions = try? await videoTrack.load(.formatDescriptions),
+              let firstDesc = descriptions.first
+        else {
+            return false
+        }
+        return CMFormatDescriptionGetMediaSubType(firstDesc) == kCMVideoCodecType_HEVC
+    }
 
     private static func requestAVAsset(
         for phAsset: PHAsset,

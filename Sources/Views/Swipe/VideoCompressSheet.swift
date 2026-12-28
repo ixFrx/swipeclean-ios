@@ -66,7 +66,7 @@ struct VideoCompressSheet: View {
             originalDuration: TimeInterval,
             outputDuration: TimeInterval
         )
-        case alreadyOptimized(originalBytes: Int64, attemptedBytes: Int64)
+        case skipped(reason: String, originalBytes: Int64, attemptedBytes: Int64?)
         case failed(String)
 
         var isRunning: Bool {
@@ -155,8 +155,9 @@ struct VideoCompressSheet: View {
                                 outputDuration: outDur
                             )
 
-                        case .alreadyOptimized(let originalBytes, let attemptedBytes):
-                            alreadyOptimizedSection(
+                        case .skipped(let reason, let originalBytes, let attemptedBytes):
+                            skippedSection(
+                                reason: reason,
                                 originalBytes: originalBytes,
                                 attemptedBytes: attemptedBytes
                             )
@@ -386,7 +387,7 @@ struct VideoCompressSheet: View {
 
                                 Text(
                                     enabled
-                                        ? "\(preset.bitrateLabel(forFPS: specs.nominalFPS)) • Keeps \(specs.formattedFPS)"
+                                        ? "\(preset.bitrateLabel(for: specs)) • Keeps \(specs.formattedFPS)"
                                         : "Source is already at or below \(preset.title)"
                                 )
                                 .font(.caption)
@@ -572,20 +573,28 @@ struct VideoCompressSheet: View {
         }
     }
 
-    private func alreadyOptimizedSection(originalBytes: Int64, attemptedBytes: Int64) -> some View {
+    private func skippedSection(reason: String, originalBytes: Int64, attemptedBytes: Int64?) -> some View {
         VStack(spacing: 14) {
             Image(systemName: "checkmark.seal.fill")
                 .font(.system(size: 36))
                 .foregroundStyle(Color(red: 0.35, green: 0.62, blue: 1.0))
 
-            Text("Already Well Compressed")
+            Text(reason)
                 .font(.headline)
                 .foregroundStyle(.white)
-
-            Text("The \(selectedPreset.title) output (\(ByteSizeFormatter.format(attemptedBytes))) was not smaller than the original (\(ByteSizeFormatter.format(originalBytes))), so nothing was saved.")
-                .font(.footnote)
-                .foregroundStyle(.white.opacity(0.68))
                 .multilineTextAlignment(.center)
+
+            if let attemptedBytes, attemptedBytes > 0 {
+                Text("The \(selectedPreset.title) output (\(ByteSizeFormatter.format(attemptedBytes))) did not save at least 5% over the original (\(ByteSizeFormatter.format(originalBytes))), so nothing was saved.")
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.68))
+                    .multilineTextAlignment(.center)
+            } else {
+                Text("This video is already efficiently encoded at a lean HEVC bitrate without needing recompression.")
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.68))
+                    .multilineTextAlignment(.center)
+            }
 
             Button {
                 phase = .ready
@@ -789,8 +798,12 @@ struct VideoCompressSheet: View {
                         outputDuration: outDur
                     )
 
-                case .alreadyOptimized(let originalBytes, let attemptedBytes):
-                    phase = .alreadyOptimized(originalBytes: originalBytes, attemptedBytes: attemptedBytes)
+                case .skipped(let reason, let originalBytes, let attemptedBytes):
+                    phase = .skipped(
+                        reason: reason,
+                        originalBytes: originalBytes,
+                        attemptedBytes: attemptedBytes
+                    )
                 }
             } catch is CancellationError {
                 phase = .ready
