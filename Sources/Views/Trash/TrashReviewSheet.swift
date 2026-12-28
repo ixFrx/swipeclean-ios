@@ -1,8 +1,8 @@
 import Photos
 import SwiftUI
 
-/// Review grid displaying all items queued for deletion, allowing accidental left-swipes
-/// to be un-queued individually or batch-deleted in a single native PhotoKit operation.
+/// Review grid displaying all items queued for deletion with live total reclaimed size,
+/// tap-to-keep restore, video Shrink shortcut, and single native PhotoKit batch deletion.
 struct TrashReviewSheet: View {
     let libraryStore: PhotoLibraryStore
 
@@ -10,6 +10,7 @@ struct TrashReviewSheet: View {
 
     @State private var queuedAssets: [PHAsset] = []
     @State private var showClearQueueConfirmation = false
+    @State private var videoToShrink: PHAsset?
     @State private var errorMessage: String?
 
     private let gridSpacing: CGFloat = 3
@@ -30,6 +31,9 @@ struct TrashReviewSheet: View {
         }
         if videoCount > 0 {
             parts.append("\(videoCount) \(videoCount == 1 ? "video" : "videos")")
+        }
+        if libraryStore.trashQueueTotalBytes > 0 {
+            parts.append(ByteSizeFormatter.format(libraryStore.trashQueueTotalBytes))
         }
         return parts.isEmpty ? "No items queued" : parts.joined(separator: " · ")
     }
@@ -52,15 +56,17 @@ struct TrashReviewSheet: View {
                             Image(systemName: "hand.tap")
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.6))
-                            Text("Tap any item to keep it and remove it from Trash.")
+                            Text("Tap item to keep • Purple icon shrinks videos")
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.62))
+                                .lineLimit(1)
                             Spacer()
                             Text(breakdownSubtitle)
-                                .font(.caption.weight(.medium).monospacedDigit())
-                                .foregroundStyle(.white.opacity(0.75))
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.82))
+                                .lineLimit(1)
                         }
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, 14)
                         .padding(.vertical, 10)
                         .background(Color(red: 0.07, green: 0.07, blue: 0.08))
 
@@ -77,10 +83,15 @@ struct TrashReviewSheet: View {
                                     ForEach(queuedAssets, id: \.localIdentifier) { asset in
                                         TrashThumbnailCell(
                                             asset: asset,
-                                            sideLength: cellSide
-                                        ) {
-                                            unqueueAsset(asset)
-                                        }
+                                            sideLength: cellSide,
+                                            fileSizeBytes: libraryStore.cachedFileSize(for: asset.localIdentifier),
+                                            onRestore: {
+                                                unqueueAsset(asset)
+                                            },
+                                            onShrinkVideo: asset.mediaType == .video ? {
+                                                videoToShrink = asset
+                                            } : nil
+                                        )
                                     }
                                 }
                                 .padding(.bottom, 16)
@@ -124,6 +135,16 @@ struct TrashReviewSheet: View {
             }
             .onChange(of: libraryStore.libraryChangeRevision) { _, _ in
                 reloadQueuedAssets()
+            }
+            .sheet(
+                isPresented: Binding(
+                    get: { videoToShrink != nil },
+                    set: { if !$0 { videoToShrink = nil } }
+                )
+            ) {
+                if let video = videoToShrink {
+                    VideoCompressSheet(asset: video, libraryStore: libraryStore)
+                }
             }
             .confirmationDialog(
                 "Remove all \(queuedAssets.count) items from Trash Queue?",
@@ -174,14 +195,9 @@ struct TrashReviewSheet: View {
                             .font(.body.weight(.bold))
                     }
 
-                    let count = queuedAssets.count
-                    Text(
-                        libraryStore.isPerformingDeletion
-                            ? "Deleting…"
-                            : "Delete \(count) \(count == 1 ? "Item" : "Items")"
-                    )
-                    .font(.headline.weight(.bold))
-                    .monospacedDigit()
+                    Text(deleteButtonTitle)
+                        .font(.headline.weight(.bold))
+                        .monospacedDigit()
                 }
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
@@ -211,6 +227,18 @@ struct TrashReviewSheet: View {
                 .fill(Color.white.opacity(0.08))
                 .frame(height: 0.75)
         }
+    }
+
+    private var deleteButtonTitle: String {
+        if libraryStore.isPerformingDeletion {
+            return "Deleting…"
+        }
+        let count = queuedAssets.count
+        let noun = count == 1 ? "Item" : "Items"
+        if libraryStore.trashQueueTotalBytes > 0 {
+            return "Delete \(count) \(noun) • Free \(ByteSizeFormatter.format(libraryStore.trashQueueTotalBytes))"
+        }
+        return "Delete \(count) \(noun)"
     }
 
     // MARK: - Actions

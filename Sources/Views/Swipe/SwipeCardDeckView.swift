@@ -5,10 +5,12 @@ import SwiftUI
 /// directional Keep/Trash overlays, threshold haptics, and zero-flash card promotion.
 struct SwipeCardDeckView: View {
     let visibleAssets: [PHAsset]
+    let libraryStore: PhotoLibraryStore
     let isOverlayActive: Bool
     @Binding var programmaticDecision: SwipeDecision?
     let onCardSizeChange: (CGSize, CGFloat) -> Void
     let onCommitSwipe: (SwipeDecision) -> Void
+    let onRequestCompressVideo: (PHAsset) -> Void
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.scenePhase) private var scenePhase
@@ -49,6 +51,8 @@ struct SwipeCardDeckView: View {
                             cardSize: cardSize,
                             isActive: isTopCard,
                             isVideoPaused: isVideoPaused,
+                            libraryStore: libraryStore,
+                            onRequestCompressVideo: isTopCard ? onRequestCompressVideo : nil,
                             isZoomed: isTopCard ? $isActiveCardZoomed : .constant(false)
                         )
 

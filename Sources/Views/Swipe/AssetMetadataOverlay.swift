@@ -1,16 +1,18 @@
 import Photos
 import SwiftUI
 
-/// Non-intrusive bottom metadata strip displaying capture date, pixel resolution,
-/// video duration, favorite status, and a subtle iCloud spinner only during active downloads.
+/// Non-intrusive bottom metadata strip displaying capture date, pixel resolution, exact file size
+/// (or clean `iCloud` badge if 0 bytes), video duration + FPS, favorite status, and active iCloud spinner.
 struct AssetMetadataOverlay: View {
     let asset: PHAsset
+    let fileSizeBytes: Int64?
+    let videoFPS: Double?
     let isDownloadingFromCloud: Bool
     let cloudProgress: Double
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     if let creationDate = asset.creationDate {
                         Text(Self.formattedDate(creationDate))
@@ -31,7 +33,7 @@ struct AssetMetadataOverlay: View {
                     }
                 }
 
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     if asset.pixelWidth > 0 && asset.pixelHeight > 0 {
                         Text("\(asset.pixelWidth) × \(asset.pixelHeight)")
                             .font(.caption.monospacedDigit())
@@ -39,9 +41,10 @@ struct AssetMetadataOverlay: View {
                     }
 
                     if asset.mediaType == .video {
-                        Label(Self.formattedDuration(asset.duration), systemImage: "video.fill")
+                        Label(videoTimingLabel, systemImage: "video.fill")
                             .font(.caption.weight(.medium).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.82))
+                            .foregroundStyle(.white.opacity(0.84))
+                            .lineLimit(1)
                     } else if asset.mediaSubtypes.contains(.photoScreenshot) {
                         Text("Screenshot")
                             .font(.caption2.weight(.semibold))
@@ -60,49 +63,90 @@ struct AssetMetadataOverlay: View {
                 }
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
-            if isDownloadingFromCloud {
-                HStack(spacing: 6) {
-                    Image(systemName: "icloud.and.arrow.down")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.9))
+            HStack(spacing: 6) {
+                if isDownloadingFromCloud {
+                    HStack(spacing: 5) {
+                        Image(systemName: "icloud.and.arrow.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
 
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(.white)
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(.white)
 
-                    if cloudProgress > 0.01 && cloudProgress < 0.99 {
-                        Text("\(Int(cloudProgress * 100))%")
-                            .font(.caption2.monospacedDigit().weight(.medium))
-                            .foregroundStyle(.white.opacity(0.85))
+                        if cloudProgress > 0.01 && cloudProgress < 0.99 {
+                            Text("\(Int(cloudProgress * 100))%")
+                                .font(.caption2.monospacedDigit().weight(.medium))
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
                     }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
+                    )
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(
-                    Capsule()
-                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
-                )
-                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+
+                fileSizeBadge
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color.black.opacity(0.58))
+                .fill(Color.black.opacity(0.60))
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.1), lineWidth: 0.75)
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75)
         )
         .animation(.easeInOut(duration: 0.2), value: isDownloadingFromCloud)
     }
 
-    // MARK: - Cached Formatters
+    // MARK: - Badges & Formatters
+
+    @ViewBuilder
+    private var fileSizeBadge: some View {
+        if let bytes = fileSizeBytes {
+            if bytes > 0 {
+                Text(ByteSizeFormatter.format(bytes))
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Color.white.opacity(0.14), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
+                    )
+            } else {
+                Label("iCloud", systemImage: "icloud")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color(red: 0.62, green: 0.80, blue: 1.0))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Color(red: 0.35, green: 0.56, blue: 1.0).opacity(0.18), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color(red: 0.55, green: 0.76, blue: 1.0).opacity(0.28), lineWidth: 0.5)
+                    )
+            }
+        }
+    }
+
+    private var videoTimingLabel: String {
+        let base = Self.formattedDuration(asset.duration)
+        if let fps = videoFPS, fps > 0 {
+            return "\(base) • \(Int(fps.rounded())) fps"
+        }
+        return base
+    }
 
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()

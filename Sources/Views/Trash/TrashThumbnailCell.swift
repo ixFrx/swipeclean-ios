@@ -1,11 +1,14 @@
 import Photos
 import SwiftUI
 
-/// Pixel-sharp square thumbnail cell in the Trash Review grid with proper `PHImageRequestID` cancellation.
+/// Pixel-sharp square thumbnail cell in the Trash Review grid with file-size badge,
+/// video Shrink shortcut, and proper `PHImageRequestID` cancellation.
 struct TrashThumbnailCell: View {
     let asset: PHAsset
     let sideLength: CGFloat
+    let fileSizeBytes: Int64?
     let onRestore: () -> Void
+    let onShrinkVideo: (() -> Void)?
 
     @Environment(\.displayScale) private var displayScale
 
@@ -25,63 +28,92 @@ struct TrashThumbnailCell: View {
     }
 
     var body: some View {
-        Button(action: onRestore) {
-            ZStack {
-                Color(red: 0.11, green: 0.11, blue: 0.13)
+        ZStack {
+            Button(action: onRestore) {
+                ZStack {
+                    Color(red: 0.11, green: 0.11, blue: 0.13)
 
-                if let thumbnail {
-                    Image(uiImage: thumbnail)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: sideLength, height: sideLength)
-                        .clipped()
-                } else {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(.white.opacity(0.45))
-                }
-
-                // Top-right un-queue badge
-                VStack {
-                    HStack {
-                        Spacer()
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 20, weight: .semibold))
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(.white, Color.black.opacity(0.68))
-                            .padding(6)
+                    if let thumbnail {
+                        Image(uiImage: thumbnail)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: sideLength, height: sideLength)
+                            .clipped()
+                    } else {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(.white.opacity(0.45))
                     }
+                }
+                .frame(width: sideLength, height: sideLength)
+                .clipped()
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove item from Trash Queue and keep it")
+
+            // Top row: Shrink button (for queued videos) + Restore indicator
+            VStack {
+                HStack(spacing: 4) {
+                    if asset.mediaType == .video, let onShrinkVideo {
+                        Button {
+                            HapticsManager.shared.buttonTap()
+                            onShrinkVideo()
+                        } label: {
+                            Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(6)
+                                .background(Color(red: 0.56, green: 0.34, blue: 0.96).opacity(0.9), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Shrink queued video")
+                    }
+
                     Spacer()
 
-                    // Bottom indicators (video duration & favorite heart)
-                    HStack(spacing: 4) {
-                        if asset.isFavorite {
-                            Image(systemName: "heart.fill")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(Color(red: 1.0, green: 0.34, blue: 0.45))
-                                .shadow(color: .black.opacity(0.8), radius: 2)
-                        }
-
-                        Spacer()
-
-                        if asset.mediaType == .video {
-                            Text(AssetMetadataOverlay.formattedDuration(asset.duration))
-                                .font(.caption2.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(Color.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        }
-                    }
-                    .padding(6)
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 19, weight: .semibold))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, Color.black.opacity(0.68))
+                        .allowsHitTesting(false)
                 }
+                .padding(5)
+
+                Spacer()
+
+                // Bottom row: file size + video duration
+                HStack(spacing: 4) {
+                    if let bytes = fileSizeBytes, bytes > 0 {
+                        Text(ByteSizeFormatter.format(bytes))
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    } else if asset.isFavorite {
+                        Image(systemName: "heart.fill")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(Color(red: 1.0, green: 0.34, blue: 0.45))
+                    }
+
+                    Spacer()
+
+                    if asset.mediaType == .video {
+                        Text(AssetMetadataOverlay.formattedDuration(asset.duration))
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    }
+                }
+                .padding(5)
+                .allowsHitTesting(false)
             }
-            .frame(width: sideLength, height: sideLength)
-            .clipped()
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Remove item from Trash Queue and keep it")
+        .frame(width: sideLength, height: sideLength)
+        .clipped()
         .onAppear {
             loadThumbnail()
         }

@@ -1,9 +1,12 @@
 import Foundation
 
-/// Controls chronological ordering inside each swipe section.
+/// Controls ordering inside each media swipe section.
 enum SortOrder: String, CaseIterable, Identifiable, Codable, Sendable {
     case newestFirst
     case oldestFirst
+    case largestFirst
+    case smallestFirst
+    case randomized
 
     var id: String { rawValue }
 
@@ -13,6 +16,12 @@ enum SortOrder: String, CaseIterable, Identifiable, Codable, Sendable {
             return "Newest First"
         case .oldestFirst:
             return "Oldest First"
+        case .largestFirst:
+            return "Largest First"
+        case .smallestFirst:
+            return "Smallest First"
+        case .randomized:
+            return "Randomize (Shuffle)"
         }
     }
 
@@ -22,14 +31,35 @@ enum SortOrder: String, CaseIterable, Identifiable, Codable, Sendable {
             return "Newest"
         case .oldestFirst:
             return "Oldest"
+        case .largestFirst:
+            return "Largest"
+        case .smallestFirst:
+            return "Smallest"
+        case .randomized:
+            return "Shuffle"
         }
     }
 
-    var isAscending: Bool {
+    var systemImage: String {
+        switch self {
+        case .newestFirst:
+            return "arrow.down"
+        case .oldestFirst:
+            return "arrow.up"
+        case .largestFirst:
+            return "arrow.up.right.square"
+        case .smallestFirst:
+            return "arrow.down.left.square"
+        case .randomized:
+            return "shuffle"
+        }
+    }
+
+    var isAscendingDate: Bool {
         self == .oldestFirst
     }
 
-    var toggled: SortOrder {
-        self == .newestFirst ? .oldestFirst : .newestFirst
+    var requiresFileSizeScan: Bool {
+        self == .largestFirst || self == .smallestFirst
     }
 }

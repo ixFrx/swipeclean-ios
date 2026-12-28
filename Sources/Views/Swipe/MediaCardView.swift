@@ -2,12 +2,15 @@ import Photos
 import SwiftUI
 
 /// Renders a single media card (still photo or inline auto-playing video) at full OLED clarity,
-/// cancelling any in-flight `PHImageRequestID` immediately when recycled or dismissed.
+/// cancelling any in-flight `PHImageRequestID` immediately when recycled or dismissed,
+/// displaying exact cached file sizes, video FPS, and a quick Shrink button on videos.
 struct MediaCardView: View {
     let asset: PHAsset
     let cardSize: CGSize
     let isActive: Bool
     let isVideoPaused: Bool
+    let libraryStore: PhotoLibraryStore
+    let onRequestCompressVideo: ((PHAsset) -> Void)?
     @Binding var isZoomed: Bool
 
     @Environment(\.displayScale) private var displayScale
@@ -20,6 +23,9 @@ struct MediaCardView: View {
     @State private var imageCloudProgress: Double = 0
     @State private var isVideoDownloadingFromCloud: Bool = false
     @State private var videoCloudProgress: Double = 0
+
+    @State private var resolvedFileSize: Int64?
+    @State private var resolvedVideoFPS: Double?
 
     private var targetPixelSize: CGSize {
         MediaCacheManager.pixelSize(for: cardSize, displayScale: displayScale)
@@ -68,20 +74,58 @@ struct MediaCardView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            // Clean metadata overlay anchored neatly at bottom (hidden while zoomed in for unobstructed inspection)
+            // Top-left Shrink video shortcut pill on active video cards
+            if isActive && asset.mediaType == .video, let onRequestCompressVideo {
+                VStack {
+                    HStack {
+                        Button {
+                            HapticsManager.shared.buttonTap()
+                            onRequestCompressVideo(asset)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                    .font(.caption.weight(.bold))
+                                Text("Shrink")
+                                    .font(.caption2.weight(.bold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .background(Color(red: 0.56, green: 0.34, blue: 0.96).opacity(0.78), in: Capsule())
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.6)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Shrink video to save space while preserving frame rate")
+
+                        Spacer()
+                    }
+                    .padding(.top, 12)
+                    .padding(.leading, 14)
+
+                    Spacer()
+                }
+            }
+
+            // Clean metadata overlay anchored neatly at bottom (hidden while zoomed in)
             if !isZoomed {
                 VStack(spacing: 0) {
                     LinearGradient(
-                        colors: [.clear, Color.black.opacity(0.65)],
+                        colors: [.clear, Color.black.opacity(0.68)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: 100)
+                    .frame(height: 104)
                     .allowsHitTesting(false)
                 }
                 .overlay(alignment: .bottom) {
                     AssetMetadataOverlay(
                         asset: asset,
+                        fileSizeBytes: resolvedFileSize,
+                        videoFPS: resolvedVideoFPS,
                         isDownloadingFromCloud: showCloudSpinner,
                         cloudProgress: activeCloudProgress
                     )
@@ -104,8 +148,31 @@ struct MediaCardView: View {
         .onChange(of: requestSignature) { _, _ in
             loadImageIfNeeded()
         }
+        .task(id: asset.localIdentifier) {
+            await loadMetadataStats()
+        }
         .onDisappear {
             cancelImageRequest()
+        }
+    }
+
+    // MARK: - File Size & FPS Resolution
+
+    private func loadMetadataStats() async {
+        let assetID = asset.localIdentifier
+        resolvedFileSize = libraryStore.cachedFileSize(for: assetID)
+        resolvedVideoFPS = libraryStore.cachedVideoFPS(for: assetID)
+
+        if resolvedFileSize == nil {
+            let bytes = await libraryStore.resolveFileSize(for: asset)
+            guard !Task.isCancelled, asset.localIdentifier == assetID else { return }
+            resolvedFileSize = bytes
+        }
+
+        if asset.mediaType == .video && resolvedVideoFPS == nil {
+            let fps = await libraryStore.resolveVideoFPS(for: asset)
+            guard !Task.isCancelled, asset.localIdentifier == assetID else { return }
+            resolvedVideoFPS = fps
         }
     }
 
@@ -121,7 +188,6 @@ struct MediaCardView: View {
         isImageDownloadingFromCloud = false
         imageCloudProgress = 0
 
-        // Fast-path: synchronous zero-flash lookup if already decoded in our bounded NSCache.
         if let cached = MediaCacheManager.shared.cachedDisplayImage(
             for: asset.localIdentifier,
             targetPixelSize: targetPixelSize
@@ -131,7 +197,6 @@ struct MediaCardView: View {
             return
         }
 
-        // Only clear the previous image if this view instance switched to a different asset.
         image = nil
         hasFullQualityImage = false
 
@@ -148,7 +213,6 @@ struct MediaCardView: View {
                 guard loadedKey == requestedSignature else { return }
 
                 if let fetchedImage {
-                    // Never overwrite a full-quality image with a late degraded callback.
                     if !isDegraded || !hasFullQualityImage {
                         image = fetchedImage
                     }

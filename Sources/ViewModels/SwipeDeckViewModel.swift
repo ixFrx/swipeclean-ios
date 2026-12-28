@@ -3,15 +3,16 @@ import Foundation
 import Observation
 import Photos
 
-/// Immutable read-only wrapper for scanning a `PHFetchResult` snapshot off the main actor
-/// when resuming deep into a large reviewed library.
+/// Immutable read-only wrapper for scanning a `PHFetchResult` snapshot off the main actor.
 private struct SendableFetchSnapshot: @unchecked Sendable {
     let fetchResult: PHFetchResult<PHAsset>
 }
 
-/// Manages a lazy `PHFetchResult<PHAsset>` window for a single swipe section:
-/// maintains only a tiny rolling buffer of indices, drives `MediaCacheManager`'s
-/// 6-8 asset sliding preheat window, and supports multi-step session Undo.
+/// Manages a lazy `PHFetchResult<PHAsset>` window for a single swipe section with full v2 support:
+/// - 5 sort modes (Newest, Oldest, Largest, Smallest, Randomize/Shuffle + Re-Shuffle)
+/// - Time-Machine date filtering (`All Time`, `This Month`, `On This Day`, `Throwback`, Year, Month)
+/// - Zero `[PHAsset]` full-library materialization (only integer index ordering + tiny 12-item rolling window)
+/// - Sliding 8-asset `PHCachingImageManager` preheat window & multi-step session Undo.
 @MainActor
 @Observable
 final class SwipeDeckViewModel {
@@ -33,17 +34,29 @@ final class SwipeDeckViewModel {
     private(set) var visibleAssets: [PHAsset] = []
     private(set) var totalCount: Int = 0
     private(set) var sortOrder: SortOrder
+    private(set) var timeFilter: TimeFilter = .allTime
     private(set) var undoStack: [UndoEntry] = []
     private(set) var isLoadingDeck: Bool = false
+
+    // Async size-sorting progress (Largest First / Smallest First)
+    private(set) var isScanningFileSizes: Bool = false
+    private(set) var sizeScanCompleted: Int = 0
+    private(set) var sizeScanTotal: Int = 0
+
+    // Scoped reviewed counter when a Time-Machine filter is active
+    private var filteredReviewedCount: Int?
 
     // MARK: - Lazy Cursor State
 
     private var fetchResult: PHFetchResult<PHAsset>?
+    private var customIndexOrder: [Int]?
     private var scanCursor: Int = 0
     private var upcomingIndices: [Int] = []
     private var targetPixelSize: CGSize = .zero
     private var loadGeneration: Int = 0
     private var backgroundScanTask: Task<Void, Never>?
+    private var sizeSortTask: Task<Void, Never>?
+    private var scopedCountTask: Task<Void, Never>?
     private var lastSyncedRevision: Int = -1
 
     // MARK: - Computed Progress
@@ -57,15 +70,23 @@ final class SwipeDeckViewModel {
     }
 
     var reviewedCount: Int {
-        libraryStore.reviewedCount(for: section)
+        if timeFilter.isActive {
+            return min(filteredReviewedCount ?? 0, totalCount)
+        }
+        return libraryStore.reviewedCount(for: section)
+    }
+
+    var sizeScanProgress: Double {
+        guard sizeScanTotal > 0 else { return 0 }
+        return min(1.0, Double(sizeScanCompleted) / Double(sizeScanTotal))
     }
 
     var isSectionCompleted: Bool {
-        totalCount > 0 && visibleAssets.isEmpty && !isLoadingDeck
+        totalCount > 0 && visibleAssets.isEmpty && !isLoadingDeck && !isScanningFileSizes
     }
 
     var isSectionEmpty: Bool {
-        totalCount == 0 && !isLoadingDeck
+        totalCount == 0 && !isLoadingDeck && !isScanningFileSizes
     }
 
     /// 1-based current index displayed in the header (`current / total`).
@@ -113,8 +134,7 @@ final class SwipeDeckViewModel {
     }
 
     func reloadDeck(clearUndo: Bool) {
-        backgroundScanTask?.cancel()
-        backgroundScanTask = nil
+        cancelBackgroundTasks()
         loadGeneration += 1
 
         if clearUndo {
@@ -123,27 +143,84 @@ final class SwipeDeckViewModel {
 
         mediaCache.stopAllCaching()
 
-        let result = libraryStore.fetchAssets(for: section, sortOrder: sortOrder)
+        let result = libraryStore.fetchAssets(for: section, sortOrder: sortOrder, timeFilter: timeFilter)
         fetchResult = result
         totalCount = result.count
         scanCursor = 0
+        customIndexOrder = nil
         upcomingIndices.removeAll()
         visibleAssets = []
         lastSyncedRevision = libraryStore.libraryChangeRevision
 
-        refillBuffer()
-    }
+        if timeFilter.isActive {
+            filteredReviewedCount = 0
+            computeScopedReviewedCount(for: result, generation: loadGeneration)
+        } else {
+            filteredReviewedCount = nil
+        }
 
-    func toggleSortOrder() {
-        let nextOrder = sortOrder.toggled
-        setSortOrder(nextOrder)
+        guard result.count > 0 else {
+            isLoadingDeck = false
+            isScanningFileSizes = false
+            return
+        }
+
+        switch sortOrder {
+        case .newestFirst, .oldestFirst:
+            refillBuffer()
+
+        case .randomized:
+            // Shuffle integer indices only (~400 KB for 50k items; zero PHAsset array allocation).
+            var shuffled = Array(0 ..< result.count)
+            shuffled.shuffle()
+            customIndexOrder = shuffled
+            refillBuffer()
+
+        case .largestFirst, .smallestFirst:
+            startAsyncFileSizeSort(for: result, ascending: sortOrder == .smallestFirst, generation: loadGeneration)
+        }
     }
 
     func setSortOrder(_ order: SortOrder) {
-        guard sortOrder != order else { return }
+        if sortOrder == order {
+            if order == .randomized {
+                reshuffle()
+            }
+            return
+        }
         HapticsManager.shared.buttonTap()
         sortOrder = order
         libraryStore.setSortOrder(order, for: section)
+        reloadDeck(clearUndo: true)
+    }
+
+    func reshuffle() {
+        HapticsManager.shared.buttonTap()
+        if sortOrder != .randomized {
+            sortOrder = .randomized
+            libraryStore.setSortOrder(.randomized, for: section)
+        }
+        reloadDeck(clearUndo: true)
+    }
+
+    func setTimeFilter(_ filter: TimeFilter) {
+        guard timeFilter != filter else { return }
+        HapticsManager.shared.buttonTap()
+        timeFilter = filter
+        reloadDeck(clearUndo: true)
+    }
+
+    func clearTimeFilter() {
+        setTimeFilter(.allTime)
+    }
+
+    func cancelSizeScan() {
+        HapticsManager.shared.buttonTap()
+        sizeSortTask?.cancel()
+        sizeSortTask = nil
+        isScanningFileSizes = false
+        sortOrder = .newestFirst
+        libraryStore.setSortOrder(.newestFirst, for: section)
         reloadDeck(clearUndo: true)
     }
 
@@ -165,9 +242,18 @@ final class SwipeDeckViewModel {
     }
 
     func cleanupCaching() {
+        cancelBackgroundTasks()
+        mediaCache.stopAllCaching()
+    }
+
+    private func cancelBackgroundTasks() {
         backgroundScanTask?.cancel()
         backgroundScanTask = nil
-        mediaCache.stopAllCaching()
+        sizeSortTask?.cancel()
+        sizeSortTask = nil
+        scopedCountTask?.cancel()
+        scopedCountTask = nil
+        isScanningFileSizes = false
     }
 
     // MARK: - Swipe & Undo Actions
@@ -185,7 +271,11 @@ final class SwipeDeckViewModel {
 
         upcomingIndices.removeFirst()
         undoStack.append(UndoEntry(assetIndex: currentIndex, assetID: assetID, decision: decision))
-        libraryStore.recordSwipe(assetID: assetID, decision: decision, in: section)
+        libraryStore.recordSwipe(assetID: assetID, decision: decision, in: section, asset: asset)
+
+        if let currentScoped = filteredReviewedCount {
+            filteredReviewedCount = min(totalCount, currentScoped + 1)
+        }
 
         updateVisibleAssets()
         refillBuffer()
@@ -195,7 +285,6 @@ final class SwipeDeckViewModel {
         guard let result = fetchResult else { return }
 
         while let last = undoStack.popLast() {
-            // Re-verify the index still points to the same asset in our current fetchResult.
             guard last.assetIndex >= 0,
                   last.assetIndex < result.count,
                   result.object(at: last.assetIndex).localIdentifier == last.assetID
@@ -204,6 +293,10 @@ final class SwipeDeckViewModel {
             }
 
             libraryStore.revertSwipe(assetID: last.assetID, decision: last.decision, in: section)
+            if let currentScoped = filteredReviewedCount {
+                filteredReviewedCount = max(0, currentScoped - 1)
+            }
+
             upcomingIndices.removeAll { $0 == last.assetIndex }
             upcomingIndices.insert(last.assetIndex, at: 0)
 
@@ -214,7 +307,140 @@ final class SwipeDeckViewModel {
         }
     }
 
+    // MARK: - Async File Size Scan & Index Sort (Largest / Smallest First)
+
+    private func startAsyncFileSizeSort(
+        for result: PHFetchResult<PHAsset>,
+        ascending: Bool,
+        generation: Int
+    ) {
+        let total = result.count
+        isScanningFileSizes = true
+        isLoadingDeck = false
+        sizeScanCompleted = 0
+        sizeScanTotal = total
+
+        let snapshot = SendableFetchSnapshot(fetchResult: result)
+        let cachedSizes = libraryStore.allCachedFileSizesSnapshot()
+
+        sizeSortTask?.cancel()
+        sizeSortTask = Task.detached(priority: .userInitiated) {
+            var pairs: [(index: Int, bytes: Int64)] = []
+            pairs.reserveCapacity(total)
+            var newlyComputed: [String: Int64] = [:]
+
+            let batchSize = 160
+            var idx = 0
+            while idx < total {
+                if Task.isCancelled { return }
+                let end = min(idx + batchSize, total)
+
+                autoreleasepool {
+                    for i in idx..<end {
+                        let asset = snapshot.fetchResult.object(at: i)
+                        let id = asset.localIdentifier
+                        if let cached = cachedSizes[id], cached > 0 {
+                            pairs.append((i, cached))
+                        } else {
+                            let computed = FileSizeCacheStore.computeAssetByteSize(asset)
+                            pairs.append((i, computed))
+                            if computed > 0 {
+                                newlyComputed[id] = computed
+                            }
+                        }
+                    }
+                }
+
+                idx = end
+                let progressDone = idx
+                await MainActor.run { [weak self] in
+                    guard let self, self.loadGeneration == generation else { return }
+                    self.sizeScanCompleted = progressDone
+                }
+            }
+
+            if Task.isCancelled { return }
+
+            // Sort known sizes (> 0) first; push unknown 0-byte iCloud stubs to the end.
+            pairs.sort { lhs, rhs in
+                let lhsKnown = lhs.bytes > 0
+                let rhsKnown = rhs.bytes > 0
+                if lhsKnown != rhsKnown {
+                    return lhsKnown
+                }
+                if !lhsKnown {
+                    return lhs.index < rhs.index
+                }
+                if lhs.bytes == rhs.bytes {
+                    return lhs.index < rhs.index
+                }
+                return ascending ? (lhs.bytes < rhs.bytes) : (lhs.bytes > rhs.bytes)
+            }
+
+            let sortedIndices = pairs.map(\.index)
+            let discoveredMap = newlyComputed
+
+            await MainActor.run { [weak self] in
+                guard let self, self.loadGeneration == generation else { return }
+                if !discoveredMap.isEmpty {
+                    self.libraryStore.mergeComputedFileSizes(discoveredMap)
+                }
+                self.customIndexOrder = sortedIndices
+                self.scanCursor = 0
+                self.isScanningFileSizes = false
+                self.refillBuffer()
+            }
+        }
+    }
+
+    // MARK: - Scoped Reviewed Counter (Active Time Filter)
+
+    private func computeScopedReviewedCount(for result: PHFetchResult<PHAsset>, generation: Int) {
+        let reviewedSet = libraryStore.reviewedIDs(for: section)
+        guard !reviewedSet.isEmpty else {
+            filteredReviewedCount = 0
+            return
+        }
+
+        let snapshot = SendableFetchSnapshot(fetchResult: result)
+        scopedCountTask?.cancel()
+        scopedCountTask = Task.detached(priority: .utility) {
+            var count = 0
+            let total = snapshot.fetchResult.count
+            var idx = 0
+            while idx < total {
+                if Task.isCancelled { return }
+                let end = min(idx + 500, total)
+                autoreleasepool {
+                    for i in idx..<end {
+                        if reviewedSet.contains(snapshot.fetchResult.object(at: i).localIdentifier) {
+                            count += 1
+                        }
+                    }
+                }
+                idx = end
+            }
+
+            let finalCount = count
+            await MainActor.run { [weak self] in
+                guard let self, self.loadGeneration == generation else { return }
+                self.filteredReviewedCount = finalCount
+            }
+        }
+    }
+
     // MARK: - Lazy Rolling Index Buffer
+
+    private func effectiveCursorLimit(for result: PHFetchResult<PHAsset>) -> Int {
+        customIndexOrder?.count ?? result.count
+    }
+
+    private func resolveFetchIndex(at cursor: Int) -> Int {
+        if let customIndexOrder, cursor < customIndexOrder.count {
+            return customIndexOrder[cursor]
+        }
+        return cursor
+    }
 
     private func refillBuffer() {
         guard let result = fetchResult else {
@@ -222,15 +448,19 @@ final class SwipeDeckViewModel {
             return
         }
 
-        // Fast synchronous pass for up to `syncScanBudget` steps so common cases render in 0ms.
+        let cursorLimit = effectiveCursorLimit(for: result)
+
         var scannedSteps = 0
         while upcomingIndices.count < indexBufferCapacity
-            && scanCursor < result.count
+            && scanCursor < cursorLimit
             && scannedSteps < syncScanBudget
         {
-            let asset = result.object(at: scanCursor)
-            if !libraryStore.isExcludedFromDeck(assetID: asset.localIdentifier, section: section) {
-                upcomingIndices.append(scanCursor)
+            let fetchIdx = resolveFetchIndex(at: scanCursor)
+            if fetchIdx < result.count {
+                let asset = result.object(at: fetchIdx)
+                if !libraryStore.isExcludedFromDeck(assetID: asset.localIdentifier, section: section) {
+                    upcomingIndices.append(fetchIdx)
+                }
             }
             scanCursor += 1
             scannedSteps += 1
@@ -239,14 +469,11 @@ final class SwipeDeckViewModel {
         updateVisibleAssets()
         refreshPreheatWindow()
 
-        // If we still need more indices (e.g., resuming past thousands of already-reviewed photos),
-        // continue scanning off the main actor so UI stays locked at 120Hz.
-        guard upcomingIndices.count < indexBufferCapacity, scanCursor < result.count else {
+        guard upcomingIndices.count < indexBufferCapacity, scanCursor < cursorLimit else {
             isLoadingDeck = false
             return
         }
 
-        // Only display a loading indicator when we don't yet have even 1 card ready to display.
         if visibleAssets.isEmpty {
             isLoadingDeck = true
         }
@@ -255,6 +482,7 @@ final class SwipeDeckViewModel {
         let startCursor = scanCursor
         let generation = loadGeneration
         let snapshot = SendableFetchSnapshot(fetchResult: result)
+        let indexOrderSnapshot = customIndexOrder
         let excludedIDs = libraryStore.reviewedIDs(for: section).union(libraryStore.trashQueueSet)
 
         backgroundScanTask?.cancel()
@@ -262,13 +490,16 @@ final class SwipeDeckViewModel {
             var found: [Int] = []
             found.reserveCapacity(neededCount)
             var cursor = startCursor
-            let total = snapshot.fetchResult.count
+            let total = indexOrderSnapshot?.count ?? snapshot.fetchResult.count
 
             while found.count < neededCount && cursor < total {
                 if Task.isCancelled { return }
-                let id = snapshot.fetchResult.object(at: cursor).localIdentifier
-                if !excludedIDs.contains(id) {
-                    found.append(cursor)
+                let fetchIdx = indexOrderSnapshot?[cursor] ?? cursor
+                if fetchIdx < snapshot.fetchResult.count {
+                    let id = snapshot.fetchResult.object(at: fetchIdx).localIdentifier
+                    if !excludedIDs.contains(id) {
+                        found.append(fetchIdx)
+                    }
                 }
                 cursor += 1
             }

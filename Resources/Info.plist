@@ -22,8 +22,10 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>SwipeClean saves hardware-compressed HEVC copies of your videos back to your Photo Library while preserving capture dates and locations.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>SwipeClean needs access to your Photo Library so you can browse your photos and videos at full clarity and batch-delete unwanted items.</string>
+	<string>SwipeClean needs access to your Photo Library so you can browse your photos and videos at full clarity, detect near-duplicates on-device, compress videos, and batch-delete unwanted items.</string>
 	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>
