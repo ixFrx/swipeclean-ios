@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// Unified value-type navigation router driving SwipeClean v5's Command Center `NavigationStack`.
-/// Every media type, smart album, user album, year/month, sniper result, bloat slice, and sub-folder
-/// pushes seamlessly into `UniversalBucketHubView`, `WavePlannerView`, `SwipeDeckView`, or `GridBrowserView`.
+/// Lightweight value-type navigation router shared across SwipeClean v5.1's 3-tab `NavigationStack`s.
+/// Every `MediaBucket` route is deterministic and hashed strictly by `id` (ZERO large arrays in `NavigationPath`).
 enum AppRoute: Hashable, Sendable {
     case bucket(MediaBucket)
     case wavePlanner(MediaBucket)
@@ -17,12 +16,44 @@ enum AppRoute: Hashable, Sendable {
     case filesCleaner
 }
 
-/// Shared OLED dark-mode visual tokens for SwipeClean v5.
+extension View {
+    /// Attaches the unified route destination switch to a tab's single root `NavigationStack`.
+    func withAppRouteDestinations(libraryStore: PhotoLibraryStore) -> some View {
+        navigationDestination(for: AppRoute.self) { route in
+            switch route {
+            case .bucket(let bucket):
+                BucketDetailView(bucket: bucket, libraryStore: libraryStore)
+            case .wavePlanner(let bucket):
+                WavePlannerView(bucket: bucket, libraryStore: libraryStore)
+            case .swipeDeck(let bucket):
+                SwipeDeckView(bucket: bucket, libraryStore: libraryStore)
+            case .gridBrowser(let bucket):
+                GridBrowserView(bucket: bucket, libraryStore: libraryStore)
+            case .storageCommandCenter:
+                StorageCommandCenterView(libraryStore: libraryStore)
+            case .appsAlbums:
+                AppsAlbumsView(libraryStore: libraryStore)
+            case .heavyDays:
+                HeavyDaysView(libraryStore: libraryStore)
+            case .places:
+                PlacesSniperView(libraryStore: libraryStore)
+            case .savedJunk:
+                SavedJunkView(libraryStore: libraryStore)
+            case .duplicates:
+                DuplicateFinderView(libraryStore: libraryStore)
+            case .filesCleaner:
+                FilesCleanerView(libraryStore: libraryStore)
+            }
+        }
+    }
+}
+
+/// Shared pure-OLED dark-mode visual tokens (`#000000` canvas, `#141416` cards, `#242428` subtle borders).
 enum OLEDTheme {
     static let canvas = Color.black
-    static let cardSurface = Color(red: 0.082, green: 0.084, blue: 0.098)
-    static let elevatedSurface = Color(red: 0.112, green: 0.114, blue: 0.132)
-    static let hairline = Color.white.opacity(0.085)
+    static let cardSurface = Color(red: 20.0 / 255.0, green: 20.0 / 255.0, blue: 22.0 / 255.0)
+    static let elevatedSurface = Color(red: 28.0 / 255.0, green: 28.0 / 255.0, blue: 32.0 / 255.0)
+    static let hairline = Color(red: 36.0 / 255.0, green: 36.0 / 255.0, blue: 40.0 / 255.0)
     static let cyanAccent = Color(red: 0.34, green: 0.86, blue: 1.0)
     static let emeraldAccent = Color(red: 0.22, green: 0.90, blue: 0.56)
     static let amberAccent = Color(red: 1.0, green: 0.72, blue: 0.24)
@@ -43,5 +74,14 @@ extension Color {
         let g = Double((rgb & 0x00FF00) >> 8) / 255.0
         let b = Double(rgb & 0x0000FF) / 255.0
         self = Color(red: r, green: g, blue: b)
+    }
+}
+
+/// Tactile press animation shared across cards and buttons.
+struct CardPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.975 : 1.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.82), value: configuration.isPressed)
     }
 }

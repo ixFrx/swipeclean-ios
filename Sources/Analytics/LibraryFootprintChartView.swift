@@ -22,17 +22,16 @@ struct LibraryFootprintChartView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("REAL LIBRARY FOOTPRINT")
-                        .font(.system(size: 10, weight: .bold))
-                        .tracking(0.8)
-                        .foregroundStyle(.white.opacity(0.48))
+                    Text("Library Size Over Time")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.65))
 
-                    Text(currentIndexedBytes > 0 ? ByteSizeFormatter.formatGigabytes(currentIndexedBytes) : "Indexing…")
+                    Text(currentIndexedBytes > 0 ? ByteSizeFormatter.formatGigabytes(currentIndexedBytes) : "Measuring…")
                         .font(.title2.weight(.heavy).monospacedDigit())
                         .foregroundStyle(.white)
 
                     if let delta = footprintDeltaBytes, let base = comparisonBaselineBytes {
-                        let baseLabel = manualBaselineBytes != nil ? "manual baseline" : "first v5 snapshot"
+                        let baseLabel = manualBaselineBytes != nil ? "starting size" : "first snapshot"
                         if delta > 0 {
                             Text("Down \(ByteSizeFormatter.formatGigabytes(delta)) from \(ByteSizeFormatter.formatGigabytes(base)) \(baseLabel)")
                                 .font(.caption.weight(.semibold).monospacedDigit())

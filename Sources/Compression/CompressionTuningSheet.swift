@@ -1,20 +1,34 @@
 import SwiftUI
 
-/// Expandable "Customize Quality & Controls" Compression Studio sheet shared across
-/// Wave Planner, Quick Shrink, and Settings. Keeps main screens uncluttered while exposing
-/// pro-level video, screen recording, photo/ProRAW, and post-shrink auto-album controls.
+/// Media-type-aware Quality Settings sheet shared across `ShrinkHubSheet`, `WavePlannerView`, and `SettingsView`.
+/// - Photo-only buckets show ONLY Photo HEIC controls (never video presets).
+/// - Video-only buckets show ONLY Video controls (never photo presets).
+/// - Screen Recordings buckets show ONLY Screen Recording HEVC controls.
+/// - Mixed buckets / Settings show all sections cleanly.
 struct CompressionTuningSheet: View {
     @Binding var settings: CompressionSettings
+    let mediaScope: CompressionMediaScope
     let onCommit: ((CompressionSettings) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
 
     init(
         settings: Binding<CompressionSettings>,
+        mediaScope: CompressionMediaScope = .mixed,
         onCommit: ((CompressionSettings) -> Void)? = nil
     ) {
         self._settings = settings
+        self.mediaScope = mediaScope
         self.onCommit = onCommit
+    }
+
+    private var navigationBarTitle: String {
+        switch mediaScope {
+        case .photosOnly: return "Photo Quality Settings"
+        case .videosOnly: return "Video Quality Settings"
+        case .screenRecordingsOnly: return "Recording Quality Settings"
+        case .mixed: return "Quality Settings"
+        }
     }
 
     var body: some View {
@@ -24,15 +38,24 @@ struct CompressionTuningSheet: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 20) {
-                        videoStudioSection
-                        screenRecordingSection
-                        photoStudioSection
+                        if mediaScope.showsVideoControls {
+                            videoStudioSection
+                        }
+
+                        if mediaScope.showsScreenRecordingControls {
+                            screenRecordingSection
+                        }
+
+                        if mediaScope.showsPhotoControls {
+                            photoStudioSection
+                        }
+
                         organizationSection
                     }
                     .padding(18)
                 }
             }
-            .navigationTitle("Compression Studio")
+            .navigationTitle(navigationBarTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -58,7 +81,7 @@ struct CompressionTuningSheet: View {
                         dismiss()
                     }
                     .fontWeight(.bold)
-                    .foregroundStyle(Color(red: 0.34, green: 0.86, blue: 1.0))
+                    .foregroundStyle(OLEDTheme.cyanAccent)
                 }
             }
         }
@@ -72,7 +95,7 @@ struct CompressionTuningSheet: View {
 
     private var videoStudioSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("VIDEO QUALITY & BITRATE")
+            sectionHeader("VIDEO QUALITY")
 
             VStack(alignment: .leading, spacing: 14) {
                 Picker("Video Quality Profile", selection: $settings.videoProfile) {
@@ -88,7 +111,7 @@ struct CompressionTuningSheet: View {
 
                 if settings.videoProfile != .custom {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Smart Cap Resolution (Never Upscales)")
+                        Text("Maximum Resolution (Never Upscales)")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.75))
 
@@ -98,6 +121,10 @@ struct CompressionTuningSheet: View {
                             }
                         }
                         .pickerStyle(.segmented)
+
+                        Text(settings.videoPreset.subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.54))
                     }
                 } else {
                     Divider().background(Color.white.opacity(0.08))
@@ -113,21 +140,21 @@ struct CompressionTuningSheet: View {
                                     Text(cap.title).tag(cap)
                                 }
                             }
-                            .tint(Color(red: 0.34, green: 0.86, blue: 1.0))
+                            .tint(OLEDTheme.cyanAccent)
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text("Relative Bitrate Target")
+                                Text("Target Bitrate")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white)
                                 Spacer()
-                                Text("\(Int((settings.customVideoRelativeMultiplier * 100).rounded()))% of source")
+                                Text("\(Int((settings.customVideoRelativeMultiplier * 100).rounded()))% of original")
                                     .font(.caption.weight(.bold).monospacedDigit())
-                                    .foregroundStyle(Color(red: 0.34, green: 0.86, blue: 1.0))
+                                    .foregroundStyle(OLEDTheme.cyanAccent)
                             }
                             Slider(value: $settings.customVideoRelativeMultiplier, in: 0.40...0.80, step: 0.05)
-                                .tint(Color(red: 0.34, green: 0.86, blue: 1.0))
+                                .tint(OLEDTheme.cyanAccent)
                         }
 
                         Toggle(isOn: $settings.capVideoAt30FPS) {
@@ -135,15 +162,15 @@ struct CompressionTuningSheet: View {
                                 Text("Cap Frame Rate at 30fps")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white)
-                                Text("Off keeps native 60fps. On halves frame count for maximum savings.")
+                                Text("Off keeps smooth 60fps. On reduces file size further.")
                                     .font(.caption2)
                                     .foregroundStyle(.white.opacity(0.55))
                             }
                         }
-                        .tint(Color(red: 0.34, green: 0.86, blue: 1.0))
+                        .tint(OLEDTheme.cyanAccent)
 
                         HStack {
-                            Text("Audio Bitrate (AAC Stereo)")
+                            Text("Audio Quality")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
                             Spacer()
@@ -158,26 +185,26 @@ struct CompressionTuningSheet: View {
                 }
             }
             .padding(14)
-            .background(Color(red: 0.085, green: 0.085, blue: 0.098), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+            .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
         }
     }
 
-    // MARK: - 2. Dedicated Screen Recording HEVC Optimization
+    // MARK: - 2. Screen Recordings Optimization
 
     private var screenRecordingSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("SCREEN RECORDINGS OPTIMIZATION")
+            sectionHeader("SCREEN RECORDINGS")
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     Image(systemName: "record.circle.fill")
-                        .foregroundStyle(Color(red: 1.0, green: 0.34, blue: 0.42))
+                        .foregroundStyle(OLEDTheme.coralAccent)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Tailored UI HEVC Engine Active")
+                        Text("Smart Screen Recording Compression")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
-                        Text("60fps: 1.4–3.8 Mbps • 30fps: 0.8–2.2 Mbps • Razor-sharp UI text.")
+                        Text("Tuned for sharp on-screen text at 1.4–3.8 Mbps (60fps) or 0.8–2.2 Mbps (30fps).")
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.56))
                     }
@@ -190,38 +217,26 @@ struct CompressionTuningSheet: View {
                         Text("Cap Screen Recordings at 30fps")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
-                        Text("Extra ~40% smaller on scrolling tutorials & social captures.")
+                        Text("Saves an extra ~40% on scrolling tutorials and social clips.")
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.56))
                     }
                 }
-                .tint(Color(red: 1.0, green: 0.34, blue: 0.42))
+                .tint(OLEDTheme.coralAccent)
             }
             .padding(14)
-            .background(Color(red: 0.085, green: 0.085, blue: 0.098), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+            .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
         }
     }
 
-    // MARK: - 3. Photo & ProRAW HEIC Studio
+    // MARK: - 3. Photo, Screenshot & ProRAW HEIC Settings
 
     private var photoStudioSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("PHOTOS, SCREENSHOTS & PRORAW HEIC")
+            sectionHeader("PHOTO & SCREENSHOT QUALITY")
 
             VStack(alignment: .leading, spacing: 14) {
-                Toggle(isOn: $settings.useCustomPhotoTuning) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Custom HEIC Sliders")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                        Text("Override presets with exact HEIC quality & pixel cap.")
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.56))
-                    }
-                }
-                .tint(Color(red: 0.26, green: 0.88, blue: 0.76))
-
                 if !settings.useCustomPhotoTuning {
                     Picker("Photo Preset", selection: $settings.photoPreset) {
                         ForEach(PhotoShrinkPreset.allCases) { preset in
@@ -241,16 +256,16 @@ struct CompressionTuningSheet: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white)
                                 Spacer()
-                                Text(String(format: "%.2f", settings.customPhotoQuality))
+                                Text("\(Int((settings.customPhotoQuality * 100).rounded()))%")
                                     .font(.caption.weight(.bold).monospacedDigit())
-                                    .foregroundStyle(Color(red: 0.26, green: 0.88, blue: 0.76))
+                                    .foregroundStyle(OLEDTheme.emeraldAccent)
                             }
                             Slider(value: $settings.customPhotoQuality, in: 0.55...0.95, step: 0.01)
-                                .tint(Color(red: 0.26, green: 0.88, blue: 0.76))
+                                .tint(OLEDTheme.emeraldAccent)
                         }
 
                         HStack {
-                            Text("Max Long Edge")
+                            Text("Max Resolution")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
                             Spacer()
@@ -259,10 +274,24 @@ struct CompressionTuningSheet: View {
                                     Text(cap.title).tag(cap)
                                 }
                             }
-                            .tint(Color(red: 0.26, green: 0.88, blue: 0.76))
+                            .tint(OLEDTheme.emeraldAccent)
                         }
                     }
                 }
+
+                Divider().background(Color.white.opacity(0.08))
+
+                Toggle(isOn: $settings.useCustomPhotoTuning) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Use Custom Quality Sliders")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                        Text("Manually set exact HEIC quality and max pixel size.")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.56))
+                    }
+                }
+                .tint(OLEDTheme.emeraldAccent)
 
                 Divider().background(Color.white.opacity(0.08))
 
@@ -271,83 +300,87 @@ struct CompressionTuningSheet: View {
                         Text("Include Live Photos (converts to still)")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
-                        Text("Off by default so Live Photo motion clips stay safely untouched.")
+                        Text("Off by default so Live Photo motion stays untouched.")
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.56))
                     }
                 }
-                .tint(Color(red: 1.0, green: 0.76, blue: 0.26))
+                .tint(OLEDTheme.amberAccent)
             }
             .padding(14)
-            .background(Color(red: 0.085, green: 0.085, blue: 0.098), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+            .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
         }
     }
 
-    // MARK: - 4. Smart Post-Shrink Organization
+    // MARK: - 4. Post-Shrink Organization
 
     private var organizationSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("POST-SHRINK ORGANIZATION & SAFETY")
+            sectionHeader("ALBUMS & HISTORY")
 
             VStack(spacing: 12) {
                 Toggle(isOn: $settings.preserveExistingUserAlbums) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Preserve Existing User Albums")
+                        Text("Keep Original Albums")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
-                        Text("Adds shrunk copies back into every editable album the original belonged to.")
+                        Text("Places shrunk copies back into the albums the original belonged to.")
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.55))
                     }
                 }
-                .tint(Color(red: 0.34, green: 0.86, blue: 1.0))
+                .tint(OLEDTheme.cyanAccent)
 
-                Divider().background(Color.white.opacity(0.08))
+                if mediaScope.showsPhotoControls {
+                    Divider().background(Color.white.opacity(0.08))
 
-                Toggle(isOn: $settings.autoAlbumShrunkScreenshots) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Auto-Album \"Shrunk Screenshots\"")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                        Text("Keeps compressed HEIC screenshots grouped cleanly out of Recents clutter.")
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.55))
+                    Toggle(isOn: $settings.autoAlbumShrunkScreenshots) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Group in \"Shrunk Screenshots\" Album")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Text("Keeps shrunk screenshots organized cleanly in one album.")
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.55))
+                        }
                     }
+                    .tint(OLEDTheme.emeraldAccent)
                 }
-                .tint(Color(red: 0.22, green: 0.88, blue: 0.70))
 
-                Divider().background(Color.white.opacity(0.08))
+                if mediaScope.showsScreenRecordingControls {
+                    Divider().background(Color.white.opacity(0.08))
 
-                Toggle(isOn: $settings.autoAlbumShrunkRecordings) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Auto-Album \"Shrunk Recordings\"")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                        Text("Groups compressed screen recordings automatically inside one neat album.")
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.55))
+                    Toggle(isOn: $settings.autoAlbumShrunkRecordings) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Group in \"Shrunk Recordings\" Album")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Text("Keeps shrunk screen recordings neatly in one album.")
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.55))
+                        }
                     }
+                    .tint(OLEDTheme.coralAccent)
                 }
-                .tint(Color(red: 1.0, green: 0.34, blue: 0.42))
 
                 Divider().background(Color.white.opacity(0.08))
 
                 Toggle(isOn: $settings.recordCompressedIDs) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Record Compressed IDs (Skip in Future Waves)")
+                        Text("Remember Already Shrunk Items")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
-                        Text("Marks every SwipeClean output so future waves never re-compress it.")
+                        Text("Automatically skips compressed copies in future batches.")
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.55))
                     }
                 }
-                .tint(Color(red: 0.34, green: 0.86, blue: 1.0))
+                .tint(OLEDTheme.cyanAccent)
             }
             .padding(14)
-            .background(Color(red: 0.085, green: 0.085, blue: 0.098), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+            .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
         }
     }
 

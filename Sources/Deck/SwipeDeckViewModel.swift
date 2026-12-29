@@ -168,7 +168,7 @@ final class SwipeDeckViewModel {
         lastSyncedRevision = libraryStore.libraryChangeRevision
         totalCount = result.count
 
-        if timeFilter.isActive || bucket.assetIdentifiers != nil {
+        if timeFilter.isActive || bucket.usesRegisteredAssetIDs {
             scopedReviewedCount = 0
             computeScopedReviewedCount(for: result, generation: loadGeneration)
         } else {

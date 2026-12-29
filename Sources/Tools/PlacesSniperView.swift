@@ -19,18 +19,17 @@ private struct ResolvedPlaceCity: Identifiable, Hashable, Sendable {
     let cityName: String
     let itemCount: Int
     let coverAssetID: String
-    let assetIDs: [String]
 
     var id: String { cityName }
 
     var mediaBucket: MediaBucket {
-        MediaBucket.placeBucket(cityName: cityName, assetIDs: assetIDs)
+        MediaBucket.placeBucket(cityName: cityName, count: itemCount)
     }
 }
 
-/// Places Sniper — rate-limit-safe ~0.05° spatial clustering + cached reverse geocoding
+/// Places Smart Find — rate-limit-safe ~0.05° spatial clustering + cached reverse geocoding
 /// (`Documents/places_cache.json`), using iOS 26 `MKReverseGeocodingRequest` with `CLGeocoder` fallback.
-/// Tapping ANY city opens directly in `UniversalBucketHubView`!
+/// Registers city asset IDs in `PhotoLibraryStore` so `NavigationLink(value:)` stays lightweight.
 struct PlacesSniperView: View {
     let libraryStore: PhotoLibraryStore
 
@@ -48,11 +47,11 @@ struct PlacesSniperView: View {
             if isClustering {
                 VStack(spacing: 14) {
                     ProgressView().tint(.white)
-                    Text("Clustering geotagged library…").font(.subheadline).foregroundStyle(.white.opacity(0.65))
+                    Text("Grouping photos by location…").font(.subheadline).foregroundStyle(.white.opacity(0.65))
                 }
             } else if places.isEmpty && !isGeocoding {
                 ContentUnavailableView(
-                    "No Geotagged Places Found",
+                    "No Locations Found",
                     systemImage: "mappin.slash",
                     description: Text("Photos and videos with GPS location metadata will appear grouped by city here.")
                 )
@@ -63,7 +62,7 @@ struct PlacesSniperView: View {
                         if isGeocoding {
                             HStack(spacing: 10) {
                                 ProgressView().controlSize(.mini).tint(OLEDTheme.emeraldAccent)
-                                Text("Resolving city names (\(geocodedCount)/\(totalClustersToResolve))…")
+                                Text("Looking up city names (\(geocodedCount)/\(totalClustersToResolve))…")
                                     .font(.caption.weight(.semibold).monospacedDigit())
                                     .foregroundStyle(.white.opacity(0.75))
                                 Spacer()
@@ -111,7 +110,7 @@ struct PlacesSniperView: View {
         isClustering = true
         isGeocoding = false
 
-        let allResult = libraryStore.fetchAssets(for: MediaBucket.coreBentoBuckets[0], sortOrder: .newestFirst, timeFilter: .allTime)
+        let allResult = libraryStore.fetchAssets(for: MediaBucket.allMediaBucket, sortOrder: .newestFirst, timeFilter: .allTime)
         let box = SendablePlacesFetchBox(fetchResult: allResult)
         let cacheStore = libraryStore.placesCacheStore
 
@@ -161,8 +160,11 @@ struct PlacesSniperView: View {
 
             @MainActor
             func publishMerged() {
+                for (city, payload) in mergedByCity {
+                    libraryStore.registerAssetIDs(payload.ids, forBucketID: "place:\(city)")
+                }
                 places = mergedByCity.map { city, payload in
-                    ResolvedPlaceCity(cityName: city, itemCount: payload.ids.count, coverAssetID: payload.cover, assetIDs: payload.ids)
+                    ResolvedPlaceCity(cityName: city, itemCount: payload.ids.count, coverAssetID: payload.cover)
                 }
                 .sorted { $0.itemCount > $1.itemCount }
             }

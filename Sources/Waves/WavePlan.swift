@@ -64,7 +64,7 @@ enum WaveSortMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendab
     var title: String {
         switch self {
         case .largestFirst: return "Largest First"
-        case .highestBloatFirst: return "Highest Bloat"
+        case .highestBloatFirst: return "Biggest Savings First"
         case .oldestFirst: return "Oldest First"
         case .newestFirst: return "Newest First"
         }
@@ -351,7 +351,6 @@ enum WavePlanBuilder {
                 }
 
             case .byFolder(let grouping):
-                let calendar = Calendar.current
                 var bucketsMap: [String: (title: String, order: Int, ids: [String])] = [:]
 
                 for id in sorted {
@@ -362,20 +361,17 @@ enum WavePlanBuilder {
 
                     switch grouping {
                     case .year:
-                        if let ts = rec?.creationTimestamp {
-                            let y = calendar.component(.year, from: Date(timeIntervalSince1970: ts))
-                            key = "\(y)"; title = "\(y)"; order = -y
+                        if let y = rec?.creationYear {
+                            let yStr = String(y)
+                            key = yStr; title = yStr; order = -y
                         } else {
                             key = "unknown"; title = "Unknown Year"; order = 999_999
                         }
 
                     case .month:
-                        if let ts = rec?.creationTimestamp {
-                            let comps = calendar.dateComponents([.year, .month], from: Date(timeIntervalSince1970: ts))
-                            let y = comps.year ?? 2026
-                            let m = comps.month ?? 1
+                        if let y = rec?.creationYear, let m = rec?.creationMonth {
                             key = String(format: "%04d-%02d", y, m)
-                            title = "\(TimeFilter.shortMonthName(m)) \(y)"
+                            title = "\(TimeFilter.shortMonthName(m)) \(String(y))"
                             order = -(y * 100 + m)
                         } else {
                             key = "unknown"; title = "Unknown Date"; order = 999_999

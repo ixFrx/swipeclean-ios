@@ -18,7 +18,7 @@ private struct HeavyDayCluster: Identifiable, Hashable, Sendable {
     let formattedDate: String
     let itemCount: Int
     let knownBytes: Int64
-    let assetIDs: [String]
+    let previewAssetIDs: [String]
 
     var id: TimeInterval { startOfDay.timeIntervalSince1970 }
 
@@ -26,20 +26,21 @@ private struct HeavyDayCluster: Identifiable, Hashable, Sendable {
         MediaBucket.heavyDayBucket(
             startOfDay: startOfDay,
             formattedDate: formattedDate,
-            assetIDs: assetIDs,
+            count: itemCount,
             knownBytes: knownBytes
         )
     }
 }
 
-/// Heavy Days Sniper — ranks burst camera-spam days (≥5 items) by count or size.
-/// Tapping ANY day opens `UniversalBucketHubView` so you can Divide & Conquer, Grid-Select, Swipe, or Shrink!
+/// Heavy Days Smart Find — ranks burst photo days (≥5 items) by count or size.
+/// Tapping any day opens `BucketDetailView` reliably with lightweight deterministic routes.
 struct HeavyDaysView: View {
     let libraryStore: PhotoLibraryStore
 
     @State private var days: [HeavyDayCluster] = []
     @State private var sortMode: HeavyDaysSortMode = .mostItems
     @State private var isLoading = true
+    @State private var hasLoadedOnce = false
 
     private var sortedDays: [HeavyDayCluster] {
         switch sortMode {
@@ -54,16 +55,16 @@ struct HeavyDaysView: View {
         ZStack {
             OLEDTheme.canvas.ignoresSafeArea()
 
-            if isLoading {
+            if isLoading && days.isEmpty {
                 VStack(spacing: 14) {
                     ProgressView().tint(.white)
-                    Text("Finding your heaviest days…").font(.subheadline).foregroundStyle(.white.opacity(0.62))
+                    Text("Finding your busiest days…").font(.subheadline).foregroundStyle(.white.opacity(0.62))
                 }
             } else if days.isEmpty {
                 ContentUnavailableView(
                     "No Heavy Days Found",
                     systemImage: "flame",
-                    description: Text("Days with 5 or more photos or videos will appear here for fast burst cleanup.")
+                    description: Text("Days with 5 or more photos or videos will appear here for fast cleanup.")
                 )
                 .foregroundStyle(.white)
             } else {
@@ -96,7 +97,7 @@ struct HeavyDaysView: View {
                                         }
                                         Spacer(minLength: 8)
                                         HStack(spacing: 4) {
-                                            ForEach(day.assetIDs.prefix(3), id: \.self) { id in
+                                            ForEach(day.previewAssetIDs, id: \.self) { id in
                                                 SniperMiniThumbnail(assetID: id, side: 44, cornerRadius: 8)
                                             }
                                         }
@@ -111,6 +112,7 @@ struct HeavyDaysView: View {
                         }
                         .padding(16)
                     }
+                    .refreshable { await scanHeavyDays() }
                 }
             }
         }
@@ -118,17 +120,23 @@ struct HeavyDaysView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .task { await scanHeavyDays() }
-        .onChange(of: libraryStore.libraryChangeRevision) { _, _ in Task { await scanHeavyDays() } }
+        .task {
+            guard !hasLoadedOnce else { return }
+            hasLoadedOnce = true
+            await scanHeavyDays()
+        }
     }
 
     private func scanHeavyDays() async {
-        let allResult = libraryStore.fetchAssets(for: MediaBucket.coreBentoBuckets[0], sortOrder: .newestFirst, timeFilter: .allTime)
+        isLoading = true
+        defer { isLoading = false }
+
+        let allResult = libraryStore.fetchAssets(for: MediaBucket.allMediaBucket, sortOrder: .newestFirst, timeFilter: .allTime)
         let box = SendableHeavyDaysFetchBox(fetchResult: allResult)
         let cachedSizes = libraryStore.allCachedFileSizesSnapshot()
 
         let scanned: [HeavyDayCluster] = await Task.detached(priority: .userInitiated) {
-            struct Bucket { var bytes: Int64 = 0; var ids: [String] = [] }
+            struct Bucket { var bytes: Int64 = 0; var count: Int = 0; var previews: [String] = [] }
             let calendar = Calendar.current
             let formatter = DateFormatter(); formatter.dateStyle = .medium; formatter.timeStyle = .none
             var byDay: [Date: Bucket] = [:]
@@ -144,7 +152,8 @@ struct HeavyDaysView: View {
                         let dayStart = calendar.startOfDay(for: date)
                         var b = byDay[dayStart] ?? Bucket()
                         let id = asset.localIdentifier
-                        b.ids.append(id)
+                        b.count += 1
+                        if b.previews.count < 3 { b.previews.append(id) }
                         if let cached = cachedSizes[id], cached > 0 { b.bytes += cached }
                         byDay[dayStart] = b
                     }
@@ -153,18 +162,18 @@ struct HeavyDaysView: View {
             }
 
             return byDay.compactMap { dayStart, b -> HeavyDayCluster? in
-                guard b.ids.count >= 5 else { return nil }
+                guard b.count >= 5 else { return nil }
                 return HeavyDayCluster(
                     startOfDay: dayStart,
                     formattedDate: formatter.string(from: dayStart),
-                    itemCount: b.ids.count,
+                    itemCount: b.count,
                     knownBytes: b.bytes,
-                    assetIDs: b.ids
+                    previewAssetIDs: b.previews
                 )
             }
         }.value
 
+        guard !Task.isCancelled else { return }
         days = scanned
-        isLoading = false
     }
 }

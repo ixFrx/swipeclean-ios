@@ -7,26 +7,25 @@ struct CleanupLedgerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("CLEANUP HISTORY LEDGER")
-                    .font(.caption2.weight(.bold))
-                    .tracking(0.8)
-                    .foregroundStyle(.white.opacity(0.48))
+                Text("Cleanup History")
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(.white)
                 Spacer()
                 Text("\(entries.count) \(entries.count == 1 ? "session" : "sessions")")
-                    .font(.caption2.monospacedDigit())
+                    .font(.caption.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.46))
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 2)
 
             if entries.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "clock.arrow.circlepath")
                         .font(.title3)
                         .foregroundStyle(.white.opacity(0.35))
-                    Text("No Verified v5+ Sessions Yet")
+                    Text("No Cleanup Sessions Yet")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.75))
-                    Text("Every completed wave, shrink, and trash deletion will log exact before → after savings here.")
+                    Text("Every completed shrink batch and trash deletion will show exact before and after savings here.")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.48))
                         .multilineTextAlignment(.center)

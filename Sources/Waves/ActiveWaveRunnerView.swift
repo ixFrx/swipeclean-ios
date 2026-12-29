@@ -45,6 +45,15 @@ struct ActiveWaveRunnerView: View {
 
     private var completedCount: Int { processedRecords.count }
 
+    private var launchMediaScope: CompressionMediaScope {
+        switch launch.category {
+        case .screenRecordings: return .screenRecordingsOnly
+        case .videos: return .videosOnly
+        case .photosAndRAW, .screenshots: return .photosOnly
+        case .files: return .mixed
+        }
+    }
+
     private var remainingCount: Int {
         activeQueueState?.pendingAssetIDs.count ?? max(0, queueTotalCount - completedCount)
     }
@@ -213,7 +222,7 @@ struct ActiveWaveRunnerView: View {
                         Text("Processing \(displayIndex.formatted()) of \(queueTotalCount.formatted())")
                             .font(.headline.monospacedDigit())
                             .foregroundStyle(.white)
-                        Text(libraryStore.compressionSettings.compactSummaryTag)
+                        Text(libraryStore.compressionSettings.summaryTag(for: launchMediaScope))
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(OLEDTheme.cyanAccent)
                     }
@@ -870,13 +879,16 @@ struct ActiveWaveRunnerView: View {
             if pausedByInterruption {
                 isPausedByIOS = true
                 backgroundManager.stopBatchSession(succeeded: false)
+                await libraryStore.refreshUnfinishedBatchQueue()
             } else if cancelledByUser {
                 backgroundManager.stopBatchSession(succeeded: false)
+                await libraryStore.refreshUnfinishedBatchQueue()
             } else {
                 await queuePersistence.clear()
                 activeQueueState = nil
                 isCompleted = true
                 backgroundManager.stopBatchSession(succeeded: true)
+                await libraryStore.refreshUnfinishedBatchQueue()
 
                 let shrunk = state.completedRecords.filter {
                     if case .saved = $0.outcome { return true }
@@ -963,7 +975,10 @@ struct ActiveWaveRunnerView: View {
         activeQueueState = nil
         backgroundManager.stopBatchSession(succeeded: false)
 
-        Task { await queuePersistence.clear() }
+        Task {
+            await queuePersistence.clear()
+            await libraryStore.refreshUnfinishedBatchQueue()
+        }
         if !processedRecords.isEmpty {
             isCompleted = true
         } else {

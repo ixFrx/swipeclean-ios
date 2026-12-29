@@ -1,9 +1,60 @@
 import Photos
 import SwiftUI
 
-/// Classification of any unified `MediaBucket` across SwipeClean v5.
+/// Plain-English breakdown dimensions tracked per route to prevent repeated or circular sub-folders.
+enum SegregationDimension: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case quality
+    case fileSize
+    case yearMonth
+    case length
+    case status
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .quality: return "Quality"
+        case .fileSize: return "File Size"
+        case .yearMonth: return "Year / Month"
+        case .length: return "Length"
+        case .status: return "Status"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .quality: return "sparkles.rectangle.stack"
+        case .fileSize: return "externaldrive.fill"
+        case .yearMonth: return "calendar"
+        case .length: return "timer"
+        case .status: return "checkmark.seal"
+        }
+    }
+}
+
+/// Media-type scope driving media-accurate controls and copy inside `ShrinkHubSheet` & `CompressionTuningSheet`.
+enum CompressionMediaScope: String, Codable, Hashable, Sendable {
+    case photosOnly
+    case videosOnly
+    case screenRecordingsOnly
+    case mixed
+
+    var showsPhotoControls: Bool {
+        self == .photosOnly || self == .mixed
+    }
+
+    var showsVideoControls: Bool {
+        self == .videosOnly || self == .mixed
+    }
+
+    var showsScreenRecordingControls: Bool {
+        self == .screenRecordingsOnly || self == .videosOnly || self == .mixed
+    }
+}
+
+/// Classification of any unified `MediaBucket` across SwipeClean v5.1.
 enum MediaBucketKind: String, Codable, Hashable, Sendable {
-    // 6 First-Class Core Bento Buckets
+    // Core Media Categories
     case allMedia
     case videos
     case photos
@@ -11,7 +62,7 @@ enum MediaBucketKind: String, Codable, Hashable, Sendable {
     case screenRecordings
     case rawPhotos
 
-    // 8 Expandable "More Media Types"
+    // Special Media Types
     case livePhotos
     case slomoVideos
     case timelapses
@@ -21,7 +72,7 @@ enum MediaBucketKind: String, Codable, Hashable, Sendable {
     case bursts
     case favorites
 
-    // Time Machine, Albums, Snipers & Dynamic Sub-Folders
+    // Time Machine, Albums, Smart Finds & Sub-Folders
     case year
     case yearMonth
     case userAlbum
@@ -66,63 +117,153 @@ enum MediaBucketKind: String, Codable, Hashable, Sendable {
         default: return .photosAndRAW
         }
     }
+
+    var defaultMediaScope: CompressionMediaScope {
+        switch self {
+        case .screenRecordings:
+            return .screenRecordingsOnly
+        case .videos, .slomoVideos, .timelapses, .cinematic:
+            return .videosOnly
+        case .photos, .screenshots, .rawPhotos, .livePhotos, .portraits, .panoramas, .bursts:
+            return .photosOnly
+        default:
+            return .mixed
+        }
+    }
 }
 
-/// Unified bucket model backing EVERY core section, smart album, user album, year, month,
-/// sniper result, bloat radar slice, and dynamic segregation sub-folder in SwipeClean v5.
+/// Lightweight, deterministic value-type route representing ANY folder, smart album, user album,
+/// year/month, smart find, or breakdown sub-folder.
 ///
-/// When `assetIdentifiers` is `nil`, the bucket resolves lazily via PhotoKit / `LibraryIndexEngine`.
-/// When `assetIdentifiers` is populated (e.g., sub-folders, Places, Heavy Days, Bloat slices),
-/// every tool (Divide & Conquer, Swipe Deck, Browse Grid, Quick Shrink, Sub-Folder Matrix)
-/// operates strictly on that exact slice!
+/// **Navigation Stability Guarantee:**
+/// - `id` is ALWAYS deterministic (never `UUID()` in a view body).
+/// - `Equatable` and `Hashable` compare strictly by `id` (ZERO large arrays in `NavigationPath`!).
+/// - Tracks `appliedDimensions` and `depth` (max 2 sub-levels) so circular loops are impossible.
 struct MediaBucket: Identifiable, Hashable, Sendable {
     let id: String
     let title: String
     let subtitle: String
+    let breadcrumb: String?
     let icon: String
     let accentHex: String
     let bucketKind: MediaBucketKind
-    /// Optional explicit asset subset (used by segregated sub-folders, Places, Heavy Days, Bloat slices, etc.).
-    let assetIdentifiers: [String]?
-    /// Optional `PHAssetCollection.localIdentifier` when bucket represents a user/app album.
     let albumIdentifier: String?
-    /// Optional calendar year/month scope when bucket represents a Time Machine slice.
     let filterYear: Int?
     let filterMonth: Int?
-    /// Optional calendar day timestamp for Heavy Days.
     let heavyDayTimestamp: TimeInterval?
+    let appliedDimensions: Set<SegregationDimension>
+    let depth: Int
+    let mediaScopeHint: CompressionMediaScope?
+
+    /// Maximum drill-down depth (`Bucket (0) → Sub-Folder (1) → Leaf Folder (2)`).
+    static let maxDepth: Int = 2
 
     init(
         id: String,
         title: String,
         subtitle: String,
+        breadcrumb: String? = nil,
         icon: String,
         accentHex: String,
         bucketKind: MediaBucketKind,
-        assetIdentifiers: [String]? = nil,
         albumIdentifier: String? = nil,
         filterYear: Int? = nil,
         filterMonth: Int? = nil,
-        heavyDayTimestamp: TimeInterval? = nil
+        heavyDayTimestamp: TimeInterval? = nil,
+        appliedDimensions: Set<SegregationDimension> = [],
+        depth: Int = 0,
+        mediaScopeHint: CompressionMediaScope? = nil
     ) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
+        self.breadcrumb = breadcrumb
         self.icon = icon
         self.accentHex = accentHex
         self.bucketKind = bucketKind
-        self.assetIdentifiers = assetIdentifiers
         self.albumIdentifier = albumIdentifier
         self.filterYear = filterYear
         self.filterMonth = filterMonth
         self.heavyDayTimestamp = heavyDayTimestamp
+        self.appliedDimensions = appliedDimensions
+        self.depth = max(0, depth)
+        self.mediaScopeHint = mediaScopeHint
+    }
+
+    static func == (lhs: MediaBucket, rhs: MediaBucket) -> Bool {
+        lhs.id == rhs.id
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
     }
 
     var accentColor: Color {
         Color(hex: accentHex)
     }
 
-    /// Stable persistence key compatible with v1–v4 reviewed progress keys!
+    var effectiveMediaScope: CompressionMediaScope {
+        mediaScopeHint ?? bucketKind.defaultMediaScope
+    }
+
+    var usesRegisteredAssetIDs: Bool {
+        switch bucketKind {
+        case .subFolder, .place, .noGPSJunk, .bloatRadar:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Plain-English primary button title for `BucketDetailView` (e.g., "Shrink Videos", "Shrink Photos").
+    func shrinkActionTitle(videoCount: Int, photoCount: Int, screenRecordingCount: Int) -> String {
+        switch bucketKind {
+        case .videos, .slomoVideos, .timelapses, .cinematic:
+            return "Shrink Videos"
+        case .screenRecordings:
+            return "Shrink Recordings"
+        case .screenshots:
+            return "Shrink Screenshots"
+        case .rawPhotos:
+            return "Shrink RAW Photos"
+        case .photos, .livePhotos, .portraits, .panoramas, .bursts:
+            return "Shrink Photos"
+        default:
+            if videoCount > 0 && photoCount == 0 {
+                return screenRecordingCount == videoCount ? "Shrink Recordings" : "Shrink Videos"
+            }
+            if photoCount > 0 && videoCount == 0 {
+                return "Shrink Photos"
+            }
+            return "Shrink Media"
+        }
+    }
+
+    /// Plain-English media noun used inside Shrink confirmation buttons (e.g., "Shrink 50 Photos").
+    func itemNoun(count: Int, scope: CompressionMediaScope) -> String {
+        let singular = (count == 1)
+        switch bucketKind {
+        case .screenshots:
+            return singular ? "Screenshot" : "Screenshots"
+        case .screenRecordings:
+            return singular ? "Recording" : "Recordings"
+        case .rawPhotos:
+            return singular ? "RAW Photo" : "RAW Photos"
+        default:
+            switch scope {
+            case .screenRecordingsOnly:
+                return singular ? "Recording" : "Recordings"
+            case .videosOnly:
+                return singular ? "Video" : "Videos"
+            case .photosOnly:
+                return singular ? "Photo" : "Photos"
+            case .mixed:
+                return singular ? "Item" : "Items"
+            }
+        }
+    }
+
+    /// Stable persistence key compatible with v1–v5 reviewed progress keys.
     var progressKey: String {
         switch bucketKind {
         case .allMedia: return "allMedia"
@@ -138,91 +279,124 @@ struct MediaBucket: Identifiable, Hashable, Sendable {
         }
     }
 
-    // MARK: - Canonical Core Bento & Expandable Smart Buckets
+    // MARK: - Canonical Core & Special Buckets
 
-    static let coreBentoBuckets: [MediaBucket] = [
-        MediaBucket(
-            id: "core:allMedia",
-            title: "All Media",
-            subtitle: "Entire library",
-            icon: "photo.on.rectangle.angled",
-            accentHex: "#599EFF",
-            bucketKind: .allMedia
-        ),
-        MediaBucket(
-            id: "core:videos",
-            title: "Videos",
-            subtitle: "Clips & 4K movies",
-            icon: "video.fill",
-            accentHex: "#A870FF",
-            bucketKind: .videos
-        ),
-        MediaBucket(
-            id: "core:photos",
-            title: "Photos",
-            subtitle: "All still images",
-            icon: "photo.fill",
-            accentHex: "#38D9B8",
-            bucketKind: .photos
-        ),
-        MediaBucket(
-            id: "core:screenshots",
-            title: "Screenshots",
-            subtitle: "Captures & receipts",
-            icon: "camera.viewfinder",
-            accentHex: "#FF9F3D",
-            bucketKind: .screenshots
-        ),
-        MediaBucket(
-            id: "core:screenRecordings",
-            title: "Screen Recordings",
-            subtitle: "RPReplay & UI clips",
-            icon: "record.circle.fill",
-            accentHex: "#FF576B",
-            bucketKind: .screenRecordings
-        ),
-        MediaBucket(
-            id: "core:rawPhotos",
-            title: "RAW / ProRAW",
-            subtitle: "Uncompressed DNGs",
-            icon: "camera.aperture",
-            accentHex: "#FFB83D",
-            bucketKind: .rawPhotos
-        )
+    static let allMediaBucket = MediaBucket(
+        id: "core:allMedia",
+        title: "All Media",
+        subtitle: "Photos, videos & screenshots",
+        icon: "photo.on.rectangle.angled",
+        accentHex: "#599EFF",
+        bucketKind: .allMedia,
+        mediaScopeHint: .mixed
+    )
+
+    static let videosBucket = MediaBucket(
+        id: "core:videos",
+        title: "Videos",
+        subtitle: "Clips & 4K movies",
+        icon: "video.fill",
+        accentHex: "#A870FF",
+        bucketKind: .videos,
+        mediaScopeHint: .videosOnly
+    )
+
+    static let photosBucket = MediaBucket(
+        id: "core:photos",
+        title: "Photos",
+        subtitle: "Excludes screenshots",
+        icon: "photo.fill",
+        accentHex: "#38D9B8",
+        bucketKind: .photos,
+        mediaScopeHint: .photosOnly
+    )
+
+    static let screenshotsBucket = MediaBucket(
+        id: "core:screenshots",
+        title: "Screenshots",
+        subtitle: "Captures & receipts",
+        icon: "camera.viewfinder",
+        accentHex: "#FF9F3D",
+        bucketKind: .screenshots,
+        mediaScopeHint: .photosOnly
+    )
+
+    static let screenRecordingsBucket = MediaBucket(
+        id: "core:screenRecordings",
+        title: "Screen Recordings",
+        subtitle: "Screen captures",
+        icon: "record.circle.fill",
+        accentHex: "#FF576B",
+        bucketKind: .screenRecordings,
+        mediaScopeHint: .screenRecordingsOnly
+    )
+
+    static let rawPhotosBucket = MediaBucket(
+        id: "core:rawPhotos",
+        title: "ProRAW / RAW",
+        subtitle: "Full-size camera RAW",
+        icon: "camera.aperture",
+        accentHex: "#FFB83D",
+        bucketKind: .rawPhotos,
+        mediaScopeHint: .photosOnly
+    )
+
+    /// The 4 non-overlapping core cards displayed in the Home 2×2 grid.
+    static let homePrimaryGridBuckets: [MediaBucket] = [
+        videosBucket,
+        photosBucket,
+        screenshotsBucket,
+        screenRecordingsBucket
     ]
 
-    static let moreMediaTypeBuckets: [MediaBucket] = [
+    /// All 6 core buckets for count refreshing.
+    static let coreBentoBuckets: [MediaBucket] = [
+        allMediaBucket,
+        videosBucket,
+        photosBucket,
+        screenshotsBucket,
+        screenRecordingsBucket,
+        rawPhotosBucket
+    ]
+
+    /// Special media types displayed in the Folders tab (only shown when item count > 0).
+    static let specialMediaTypeBuckets: [MediaBucket] = [
+        rawPhotosBucket,
         MediaBucket(
             id: "more:livePhotos",
             title: "Live Photos",
-            subtitle: "Motion stills",
+            subtitle: "Motion photos",
             icon: "livephoto",
             accentHex: "#FFCE47",
-            bucketKind: .livePhotos
+            bucketKind: .livePhotos,
+            mediaScopeHint: .photosOnly
         ),
         MediaBucket(
             id: "more:slomo",
             title: "Slo-Mo",
-            subtitle: "120/240fps video",
+            subtitle: "High-speed videos",
             icon: "slowmo",
             accentHex: "#B578FF",
-            bucketKind: .slomoVideos
+            bucketKind: .slomoVideos,
+            mediaScopeHint: .videosOnly
         ),
         MediaBucket(
             id: "more:timelapse",
             title: "Time-Lapse",
-            subtitle: "Sped-up sequences",
+            subtitle: "Sped-up videos",
             icon: "timelapse",
             accentHex: "#57DCFF",
-            bucketKind: .timelapses
+            bucketKind: .timelapses,
+            mediaScopeHint: .videosOnly
         ),
         MediaBucket(
             id: "more:cinematic",
             title: "Cinematic",
-            subtitle: "Depth-focus video",
+            subtitle: "Depth-focus videos",
             icon: "film.stack.fill",
             accentHex: "#FF6B9C",
-            bucketKind: .cinematic
+            bucketKind: .cinematic,
+            mediaScopeHint: .videosOnly
         ),
         MediaBucket(
             id: "more:portraits",
@@ -230,60 +404,52 @@ struct MediaBucket: Identifiable, Hashable, Sendable {
             subtitle: "Depth-effect photos",
             icon: "person.crop.rectangle.fill",
             accentHex: "#5EC4FF",
-            bucketKind: .portraits
+            bucketKind: .portraits,
+            mediaScopeHint: .photosOnly
         ),
         MediaBucket(
             id: "more:panoramas",
             title: "Panoramas",
-            subtitle: "Wide panoramic shots",
+            subtitle: "Wide panoramic photos",
             icon: "pano.fill",
             accentHex: "#47E08A",
-            bucketKind: .panoramas
+            bucketKind: .panoramas,
+            mediaScopeHint: .photosOnly
         ),
         MediaBucket(
             id: "more:bursts",
             title: "Bursts",
-            subtitle: "Rapid-fire stacks",
+            subtitle: "Rapid-fire shots",
             icon: "square.stack.3d.forward.dottedline.fill",
             accentHex: "#FF8C42",
-            bucketKind: .bursts
+            bucketKind: .bursts,
+            mediaScopeHint: .photosOnly
         ),
         MediaBucket(
             id: "more:favorites",
             title: "Favorites",
-            subtitle: "Hearted highlights",
+            subtitle: "Hearted items",
             icon: "heart.fill",
             accentHex: "#FF4D6D",
-            bucketKind: .favorites
+            bucketKind: .favorites,
+            mediaScopeHint: .mixed
         )
     ]
 
+    static let moreMediaTypeBuckets: [MediaBucket] = specialMediaTypeBuckets.filter { $0.bucketKind != .rawPhotos }
+
     static func yearBucket(_ year: Int, count: Int, bytes: Int64) -> MediaBucket {
+        let yearStr = String(year)
         let sizeLabel = bytes > 0 ? " • \(ByteSizeFormatter.formatGigabytes(bytes))" : ""
         return MediaBucket(
-            id: "year:\(year)",
-            title: "\(year)",
+            id: "year:\(yearStr)",
+            title: yearStr,
             subtitle: "\(count.formatted()) items\(sizeLabel)",
             icon: "calendar",
             accentHex: "#57DCFF",
             bucketKind: .year,
-            filterYear: year
-        )
-    }
-
-    static func yearMonthBucket(year: Int, month: Int, assetIDs: [String], totalBytes: Int64) -> MediaBucket {
-        let monthTitle = "\(TimeFilter.fullMonthName(month)) \(year)"
-        let sizeLabel = totalBytes > 0 ? " • \(ByteSizeFormatter.format(totalBytes))" : ""
-        return MediaBucket(
-            id: "ym:\(year)-\(month)",
-            title: monthTitle,
-            subtitle: "\(assetIDs.count.formatted()) items\(sizeLabel)",
-            icon: "calendar.badge.clock",
-            accentHex: "#57DCFF",
-            bucketKind: .yearMonth,
-            assetIdentifiers: assetIDs,
             filterYear: year,
-            filterMonth: month
+            mediaScopeHint: .mixed
         )
     }
 
@@ -301,57 +467,64 @@ struct MediaBucket: Identifiable, Hashable, Sendable {
             icon: icon,
             accentHex: accentHex,
             bucketKind: .userAlbum,
-            albumIdentifier: localIdentifier
+            albumIdentifier: localIdentifier,
+            mediaScopeHint: .mixed
         )
     }
 
     static func heavyDayBucket(
         startOfDay: Date,
         formattedDate: String,
-        assetIDs: [String],
+        count: Int,
         knownBytes: Int64
     ) -> MediaBucket {
         let sizeLabel = knownBytes > 0 ? " • \(ByteSizeFormatter.format(knownBytes))" : ""
         return MediaBucket(
             id: "day:\(Int(startOfDay.timeIntervalSince1970))",
             title: formattedDate,
-            subtitle: "\(assetIDs.count.formatted()) items\(sizeLabel)",
+            subtitle: "\(count.formatted()) items\(sizeLabel)",
             icon: "flame.fill",
             accentHex: "#FF5C57",
             bucketKind: .heavyDay,
-            assetIdentifiers: assetIDs,
-            heavyDayTimestamp: startOfDay.timeIntervalSince1970
+            heavyDayTimestamp: startOfDay.timeIntervalSince1970,
+            appliedDimensions: [.yearMonth],
+            mediaScopeHint: .mixed
         )
     }
 
-    static func placeBucket(cityName: String, assetIDs: [String]) -> MediaBucket {
+    static func placeBucket(cityName: String, count: Int) -> MediaBucket {
         MediaBucket(
             id: "place:\(cityName)",
             title: cityName,
-            subtitle: "\(assetIDs.count.formatted()) geotagged items",
+            subtitle: "\(count.formatted()) \(count == 1 ? "item" : "items")",
             icon: "mappin.and.ellipse",
             accentHex: "#38D6AD",
             bucketKind: .place,
-            assetIdentifiers: assetIDs
+            mediaScopeHint: .mixed
         )
     }
 
-    static func savedJunkBucket(title: String = "Saved / No-GPS Junk", assetIDs: [String]? = nil) -> MediaBucket {
-        let sub = assetIDs.map { "\($0.count.formatted()) items without camera GPS" }
-            ?? "Downloads, memes & saves without GPS"
+    static func savedJunkBucket(
+        modeKey: String = "all",
+        title: String = "Saved & Downloaded",
+        count: Int? = nil,
+        mediaScopeHint: CompressionMediaScope = .mixed
+    ) -> MediaBucket {
+        let sub = count.map { "\($0.formatted()) \($0 == 1 ? "item" : "items") without camera location" }
+            ?? "Downloads, memes & saves without camera location"
         return MediaBucket(
-            id: "sniper:noGPSJunk",
+            id: "sniper:noGPSJunk:\(modeKey)",
             title: title,
             subtitle: sub,
             icon: "arrow.down.circle.fill",
             accentHex: "#FF8F3D",
             bucketKind: .noGPSJunk,
-            assetIdentifiers: assetIDs
+            mediaScopeHint: mediaScopeHint
         )
     }
 }
 
-/// Telemetry summary displayed in the header of `UniversalBucketHubView` and sub-folder rows.
+/// Telemetry summary displayed in the header of `BucketDetailView` and sub-folder rows.
 struct BucketTelemetry: Hashable, Sendable {
     let totalItems: Int
     let totalBytes: Int64
@@ -360,6 +533,7 @@ struct BucketTelemetry: Hashable, Sendable {
     let shrunkCount: Int
     let videoCount: Int
     let photoCount: Int
+    let screenRecordingCount: Int
 
     var reviewedFraction: Double {
         totalItems > 0 ? min(1.0, Double(reviewedCount) / Double(totalItems)) : 0
@@ -369,6 +543,18 @@ struct BucketTelemetry: Hashable, Sendable {
         totalItems > 0 ? min(1.0, Double(shrunkCount) / Double(totalItems)) : 0
     }
 
+    var resolvedMediaScope: CompressionMediaScope {
+        if videoCount > 0 && photoCount == 0 {
+            return (screenRecordingCount == videoCount && screenRecordingCount > 0)
+                ? .screenRecordingsOnly
+                : .videosOnly
+        }
+        if photoCount > 0 && videoCount == 0 {
+            return .photosOnly
+        }
+        return .mixed
+    }
+
     static let empty = BucketTelemetry(
         totalItems: 0,
         totalBytes: 0,
@@ -376,6 +562,7 @@ struct BucketTelemetry: Hashable, Sendable {
         reviewedCount: 0,
         shrunkCount: 0,
         videoCount: 0,
-        photoCount: 0
+        photoCount: 0,
+        screenRecordingCount: 0
     )
 }

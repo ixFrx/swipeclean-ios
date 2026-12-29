@@ -16,7 +16,7 @@ struct RootView: View {
                     .tint(.white)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if libraryStore.hasPhotoAccess {
-                HomeCommandCenterView(libraryStore: libraryStore)
+                MainTabView(libraryStore: libraryStore)
             } else {
                 PermissionView(
                     status: libraryStore.authorizationStatus,

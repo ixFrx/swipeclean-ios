@@ -124,7 +124,8 @@ struct WavePlannerView: View {
                 settings: Binding(
                     get: { libraryStore.compressionSettings },
                     set: { libraryStore.updateCompressionSettings($0) }
-                )
+                ),
+                mediaScope: bucket.effectiveMediaScope
             )
         }
         .fullScreenCover(item: $activeWaveLaunch) { launch in
@@ -456,10 +457,10 @@ struct WavePlannerView: View {
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(OLEDTheme.cyanAccent)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Customize Quality & Controls")
+                        Text("Quality Settings")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
-                        Text(libraryStore.compressionSettings.compactSummaryTag)
+                        Text(libraryStore.compressionSettings.summaryTag(for: bucket.effectiveMediaScope))
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.55))
                     }
@@ -646,8 +647,8 @@ struct WavePlannerView: View {
 
     private func initializePlanner() async {
         isBuildingPlan = true
-        if let explicit = bucket.assetIdentifiers {
-            bucketAssetIDs = explicit
+        if let registered = libraryStore.registeredAssetIDs(forBucketID: bucket.id) {
+            bucketAssetIDs = registered
         } else {
             let out = await libraryStore.buildBucketTelemetry(for: bucket)
             bucketAssetIDs = out.assetIDs
@@ -728,15 +729,20 @@ struct WavePlannerView: View {
     }
 
     private func makeWavePreviewBucket(chunk: WaveChunk) -> MediaBucket {
-        MediaBucket(
-            id: "\(bucket.id)::wave::\(chunk.id.uuidString)",
+        let previewID = "sub:\(bucket.id):wave:\(chunk.index)"
+        libraryStore.registerAssetIDs(chunk.assetIDs, forBucketID: previewID)
+        return MediaBucket(
+            id: previewID,
             title: "\(bucket.title) • \(chunk.title)",
             subtitle: "\(chunk.assetIDs.count.formatted()) items",
+            breadcrumb: "\(bucket.title) › \(chunk.title)",
             icon: bucket.icon,
             accentHex: bucket.accentHex,
             bucketKind: .subFolder,
-            assetIdentifiers: chunk.assetIDs,
-            albumIdentifier: bucket.albumIdentifier
+            albumIdentifier: bucket.albumIdentifier,
+            appliedDimensions: Set(SegregationDimension.allCases),
+            depth: MediaBucket.maxDepth,
+            mediaScopeHint: bucket.effectiveMediaScope
         )
     }
 }

@@ -17,8 +17,11 @@ struct AssetMetadataRecord: Codable, Hashable, Sendable {
     var isHEIC: Bool
     var isLivePhoto: Bool
     var creationTimestamp: TimeInterval?
+    var creationYear: Int?
+    var creationMonth: Int?
     var hasLocation: Bool
     var nominalFPS: Double
+    var uniformTypeHint: String?
     var isEnriched: Bool
 
     init(
@@ -34,8 +37,11 @@ struct AssetMetadataRecord: Codable, Hashable, Sendable {
         isHEIC: Bool = false,
         isLivePhoto: Bool = false,
         creationTimestamp: TimeInterval? = nil,
+        creationYear: Int? = nil,
+        creationMonth: Int? = nil,
         hasLocation: Bool = false,
         nominalFPS: Double = 0,
+        uniformTypeHint: String? = nil,
         isEnriched: Bool = false
     ) {
         self.fileSizeBytes = max(0, fileSizeBytes)
@@ -50,8 +56,20 @@ struct AssetMetadataRecord: Codable, Hashable, Sendable {
         self.isHEIC = isHEIC
         self.isLivePhoto = isLivePhoto
         self.creationTimestamp = creationTimestamp
+        if let creationYear, let creationMonth {
+            self.creationYear = creationYear
+            self.creationMonth = creationMonth
+        } else if let ts = creationTimestamp {
+            let comps = Calendar.current.dateComponents([.year, .month], from: Date(timeIntervalSince1970: ts))
+            self.creationYear = creationYear ?? comps.year
+            self.creationMonth = creationMonth ?? comps.month
+        } else {
+            self.creationYear = creationYear
+            self.creationMonth = creationMonth
+        }
         self.hasLocation = hasLocation
         self.nominalFPS = max(0, nominalFPS)
+        self.uniformTypeHint = uniformTypeHint
         self.isEnriched = isEnriched
     }
 
@@ -68,9 +86,24 @@ struct AssetMetadataRecord: Codable, Hashable, Sendable {
         self.isPNG = try c.decodeIfPresent(Bool.self, forKey: .isPNG) ?? false
         self.isHEIC = try c.decodeIfPresent(Bool.self, forKey: .isHEIC) ?? false
         self.isLivePhoto = try c.decodeIfPresent(Bool.self, forKey: .isLivePhoto) ?? false
-        self.creationTimestamp = try c.decodeIfPresent(TimeInterval.self, forKey: .creationTimestamp)
+        let ts = try c.decodeIfPresent(TimeInterval.self, forKey: .creationTimestamp)
+        self.creationTimestamp = ts
+        let decodedYear = try c.decodeIfPresent(Int.self, forKey: .creationYear)
+        let decodedMonth = try c.decodeIfPresent(Int.self, forKey: .creationMonth)
+        if let decodedYear, let decodedMonth {
+            self.creationYear = decodedYear
+            self.creationMonth = decodedMonth
+        } else if let ts {
+            let comps = Calendar.current.dateComponents([.year, .month], from: Date(timeIntervalSince1970: ts))
+            self.creationYear = decodedYear ?? comps.year
+            self.creationMonth = decodedMonth ?? comps.month
+        } else {
+            self.creationYear = decodedYear
+            self.creationMonth = decodedMonth
+        }
         self.hasLocation = try c.decodeIfPresent(Bool.self, forKey: .hasLocation) ?? false
         self.nominalFPS = max(0, try c.decodeIfPresent(Double.self, forKey: .nominalFPS) ?? 0)
+        self.uniformTypeHint = try c.decodeIfPresent(String.self, forKey: .uniformTypeHint)
         self.isEnriched = try c.decodeIfPresent(Bool.self, forKey: .isEnriched) ?? false
     }
 
@@ -140,7 +173,7 @@ struct AssetMetadataRecord: Codable, Hashable, Sendable {
         return Int64((Double(fileSizeBytes) * fraction).rounded())
     }
 
-    /// Priority score for "Highest Bloat First" wave & grid sorting (ProRAW, Screen Recordings, 4K60, PNGs first).
+    /// Priority score for "Biggest Savings First" wave & grid sorting (ProRAW, Screen Recordings, 4K60, PNGs first).
     func bloatScore(isAlreadyShrunk: Bool) -> Double {
         guard !isAlreadyShrunk else { return -1.0 }
         let reclaimableMB = Double(estimatedReclaimableBytes(isAlreadyShrunk: false)) / 1_000_000.0
@@ -185,6 +218,11 @@ struct LibraryIndexSummary: Sendable {
     let screenshotsBytes: Int64
     let screenRecordingsBytes: Int64
     let rawBytes: Int64
+    let videosReclaimableBytes: Int64
+    let photosReclaimableBytes: Int64
+    let screenshotsReclaimableBytes: Int64
+    let screenRecordingsReclaimableBytes: Int64
+    let rawReclaimableBytes: Int64
     let screenRecordingIDs: Set<String>
     let rawIDs: Set<String>
     let yearSummaries: [YearBucketSummary]
@@ -232,7 +270,6 @@ actor LibraryIndexEngine {
                 records = enriched.records
                 return records
             }
-            // Seamless fallback for existing v2/v3/v4 `[String: Int64]` file_size_cache.json!
             if let legacySizes = try? JSONDecoder().decode([String: Int64].self, from: data) {
                 var migrated: [String: AssetMetadataRecord] = [:]
                 migrated.reserveCapacity(legacySizes.count)
@@ -346,11 +383,11 @@ actor LibraryIndexEngine {
     // MARK: - Full Off-Main-Thread Library Indexing (200-item `autoreleasepool` + `Task.yield`)
 
     func runFullIndexPass(
+        compressedOutputIDs: Set<String> = [],
         onProgress: @escaping @Sendable (Int, Int) -> Void
     ) async -> (records: [String: AssetMetadataRecord], summary: LibraryIndexSummary) {
         if !isLoaded { _ = loadAll() }
 
-        // 1. Collect native smart-album Screen Recording & RAW asset IDs in O(N) fast pass
         let smartScreenRecIDs = Self.fetchLocalIDSet(for: .smartAlbumScreenRecordings)
         let smartRAWIDs = Self.fetchLocalIDSet(for: .smartAlbumRAW)
 
@@ -380,6 +417,13 @@ actor LibraryIndexEngine {
         var screenshotsBytes: Int64 = 0
         var screenRecBytes: Int64 = 0
         var rawBytes: Int64 = 0
+
+        var videosReclaim: Int64 = 0
+        var photosReclaim: Int64 = 0
+        var screenshotsReclaim: Int64 = 0
+        var screenRecReclaim: Int64 = 0
+        var rawReclaim: Int64 = 0
+
         var yearMap: [Int: (count: Int, bytes: Int64)] = [:]
 
         let chunkSize = 200
@@ -397,10 +441,14 @@ actor LibraryIndexEngine {
                     let existing = updatedRecords[id]
                     let rec: AssetMetadataRecord
                     if let existing, existing.isEnriched, existing.fileSizeBytes > 0 {
-                        // Reuse enriched cached metadata cleanly, refreshing smart-album membership flags
                         var copy = existing
                         if smartScreenRecIDs.contains(id) { copy.isScreenRecording = true }
                         if smartRAWIDs.contains(id) { copy.isRAW = true }
+                        if copy.creationYear == nil, let ts = copy.creationTimestamp {
+                            let comps = calendar.dateComponents([.year, .month], from: Date(timeIntervalSince1970: ts))
+                            copy.creationYear = comps.year
+                            copy.creationMonth = comps.month
+                        }
                         rec = copy
                     } else {
                         rec = Self.inspectAssetMetadata(
@@ -417,22 +465,31 @@ actor LibraryIndexEngine {
                     if rec.isRAW { rawIDs.insert(id) }
 
                     let bytes = rec.fileSizeBytes
+                    let isShrunk = compressedOutputIDs.contains(id)
+                    let reclaim = rec.estimatedReclaimableBytes(isAlreadyShrunk: isShrunk)
                     totalBytes += bytes
-                    if rec.isScreenRecording {
-                        screenRecBytes += bytes
+
+                    if rec.isVideo {
                         videosBytes += bytes
-                    } else if rec.isVideo {
-                        videosBytes += bytes
+                        videosReclaim += reclaim
+                        if rec.isScreenRecording {
+                            screenRecBytes += bytes
+                            screenRecReclaim += reclaim
+                        }
                     } else if rec.isScreenshot {
                         screenshotsBytes += bytes
+                        screenshotsReclaim += reclaim
+                    } else if rec.isPhoto {
+                        // Photos strictly excludes Screenshots so the 4 core cards have zero overlap.
                         photosBytes += bytes
-                    } else {
-                        photosBytes += bytes
-                        if rec.isRAW { rawBytes += bytes }
+                        photosReclaim += reclaim
+                        if rec.isRAW {
+                            rawBytes += bytes
+                            rawReclaim += reclaim
+                        }
                     }
 
-                    if let ts = rec.creationTimestamp {
-                        let year = calendar.component(.year, from: Date(timeIntervalSince1970: ts))
+                    if let year = rec.creationYear {
                         var entry = yearMap[year] ?? (0, 0)
                         entry.count += 1
                         entry.bytes += bytes
@@ -447,7 +504,6 @@ actor LibraryIndexEngine {
         }
 
         if !Task.isCancelled && total > 0 {
-            // Prune deleted IDs that no longer exist in Photos
             let stale = Set(updatedRecords.keys).subtracting(liveIDs)
             for staleID in stale {
                 updatedRecords.removeValue(forKey: staleID)
@@ -469,6 +525,11 @@ actor LibraryIndexEngine {
             screenshotsBytes: screenshotsBytes,
             screenRecordingsBytes: screenRecBytes,
             rawBytes: rawBytes,
+            videosReclaimableBytes: videosReclaim,
+            photosReclaimableBytes: photosReclaim,
+            screenshotsReclaimableBytes: screenshotsReclaim,
+            screenRecordingsReclaimableBytes: screenRecReclaim,
+            rawReclaimableBytes: rawReclaim,
             screenRecordingIDs: screenRecordingIDs,
             rawIDs: rawIDs,
             yearSummaries: yearSummaries
@@ -535,6 +596,7 @@ actor LibraryIndexEngine {
         var isRAW = knownRAWIDs.contains(id)
         var isPNG = false
         var isHEIC = false
+        var primaryUTI: String?
 
         for resource in resources {
             let rawValue = resource.value(forKey: "fileSize")
@@ -546,6 +608,10 @@ actor LibraryIndexEngine {
                 isScreenRec = true
             }
 
+            if primaryUTI == nil {
+                primaryUTI = resource.uniformTypeIdentifier
+            }
+
             if asset.mediaType == .image {
                 let uti = resource.uniformTypeIdentifier
                 let ext = (filenameLower as NSString).pathExtension
@@ -554,7 +620,9 @@ actor LibraryIndexEngine {
                     || ext == "dng" || ext == "raw" || ext == "cr2" || ext == "cr3" || ext == "nef" || ext == "arw" || ext == "raf"
                 {
                     isRAW = true
+                    primaryUTI = uti
                 } else if resource.type == .photo || resource.type == .fullSizePhoto || resources.count == 1 {
+                    primaryUTI = uti
                     if utType?.conforms(to: .png) == true || ext == "png" {
                         isPNG = true
                     } else if utType?.conforms(to: .heic) == true || utType?.conforms(to: .heif) == true || ext == "heic" {
@@ -572,6 +640,9 @@ actor LibraryIndexEngine {
             return 0
         }()
 
+        let creationDate = asset.creationDate
+        let comps = creationDate.map { Calendar.current.dateComponents([.year, .month], from: $0) }
+
         return AssetMetadataRecord(
             fileSizeBytes: resolvedBytes,
             pixelWidth: asset.pixelWidth,
@@ -584,9 +655,12 @@ actor LibraryIndexEngine {
             isPNG: isPNG,
             isHEIC: isHEIC,
             isLivePhoto: asset.mediaSubtypes.contains(.photoLive),
-            creationTimestamp: asset.creationDate?.timeIntervalSince1970,
+            creationTimestamp: creationDate?.timeIntervalSince1970,
+            creationYear: comps?.year,
+            creationMonth: comps?.month,
             hasLocation: asset.location != nil,
             nominalFPS: inferredFPS,
+            uniformTypeHint: primaryUTI,
             isEnriched: true
         )
     }

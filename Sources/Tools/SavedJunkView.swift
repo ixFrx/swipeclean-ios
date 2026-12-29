@@ -13,36 +13,33 @@ enum NoGPSFilterMode: String, CaseIterable, Identifiable, Hashable, Sendable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .allNoGPS: return "All No-GPS"
-        case .excludeScreenshots: return "Exclude Screenshots"
+        case .allNoGPS: return "All Saved"
+        case .excludeScreenshots: return "No Screenshots"
         case .videosOnly: return "Videos Only"
         }
     }
+
+    var mediaScope: CompressionMediaScope {
+        self == .videosOnly ? .videosOnly : .mixed
+    }
 }
 
-/// Saved / No-GPS Junk Sniper — scans off-main for downloads, memes, and forwarded clips
-/// lacking camera GPS (`asset.location == nil`), then hands the live bucket straight into
-/// `UniversalBucketHubView` (Divide & Conquer, Segregation, Browse Grid, Swipe Deck, Quick Shrink)!
+/// Saved & Downloaded Smart Find — scans off-main for web downloads, memes, and forwarded files
+/// lacking camera location (`asset.location == nil`), registers the IDs cleanly in `PhotoLibraryStore`,
+/// and embeds `BucketDetailView` stably without view-destruction loops.
 struct SavedJunkView: View {
     let libraryStore: PhotoLibraryStore
 
     @State private var filterMode: NoGPSFilterMode = .allNoGPS
-    @State private var matchingIDs: [String] = []
+    @State private var activeBucket: MediaBucket?
     @State private var isScanning = true
-
-    private var resolvedBucket: MediaBucket {
-        MediaBucket.savedJunkBucket(
-            title: filterMode == .allNoGPS ? "Saved / No-GPS Junk" : "No-GPS • \(filterMode.title)",
-            assetIDs: matchingIDs
-        )
-    }
 
     var body: some View {
         ZStack {
             OLEDTheme.canvas.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                Picker("No-GPS Filter", selection: $filterMode) {
+                Picker("Filter Saved Items", selection: $filterMode) {
                     ForEach(NoGPSFilterMode.allCases) { mode in
                         Text(mode.title).tag(mode)
                     }
@@ -55,28 +52,29 @@ struct SavedJunkView: View {
                 if isScanning {
                     VStack(spacing: 14) {
                         ProgressView().tint(OLEDTheme.amberAccent)
-                        Text("Scanning library for Saved / No-GPS media…")
+                        Text("Finding saved and downloaded items…")
                             .font(.subheadline)
                             .foregroundStyle(.white.opacity(0.62))
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    UniversalBucketHubView(bucket: resolvedBucket, libraryStore: libraryStore)
-                        .id("\(filterMode.rawValue)|\(matchingIDs.count)")
+                } else if let bucket = activeBucket {
+                    BucketDetailView(bucket: bucket, libraryStore: libraryStore, isEmbedded: true)
                 }
             }
         }
-        .navigationTitle("Saved / No-GPS Junk")
+        .navigationTitle("Saved & Downloaded")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .task(id: "\(filterMode.rawValue)|\(libraryStore.libraryChangeRevision)") {
+        .task(id: filterMode) {
             await scanNoGPS()
         }
     }
 
     private func scanNoGPS() async {
         isScanning = true
+        defer { isScanning = false }
+
         let opts = PHFetchOptions()
         opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         opts.includeHiddenAssets = false
@@ -125,7 +123,14 @@ struct SavedJunkView: View {
         }.value
 
         guard !Task.isCancelled else { return }
-        matchingIDs = ids
-        isScanning = false
+
+        let bucket = MediaBucket.savedJunkBucket(
+            modeKey: filterMode.rawValue,
+            title: filterMode == .allNoGPS ? "Saved & Downloaded" : "Saved • \(filterMode.title)",
+            count: ids.count,
+            mediaScopeHint: filterMode.mediaScope
+        )
+        libraryStore.registerAssetIDs(ids, forBucketID: bucket.id)
+        activeBucket = bucket
     }
 }

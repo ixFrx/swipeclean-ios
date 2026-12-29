@@ -346,12 +346,42 @@ struct CompressionSettings: Codable, Hashable, Sendable {
     }
 
     var compactSummaryTag: String {
-        let vid = (videoProfile == .custom)
-            ? "\(customVideoResolutionCap.title) • \(Int((customVideoRelativeMultiplier * 100).rounded()))%"
-            : "\(videoPreset.shortTitle) • \(videoProfile.title)"
-        let pho = useCustomPhotoTuning
-            ? "HEIC Q\(Int((customPhotoQuality * 100).rounded()))"
-            : photoPreset.shortTitle
-        return "\(vid) | \(pho)"
+        summaryTag(for: .mixed)
+    }
+
+    /// Plain-English, media-type-accurate summary shown in ShrinkHubSheet & Settings.
+    /// Photo-only buckets NEVER show video strings; video-only buckets NEVER show photo strings.
+    func summaryTag(for scope: CompressionMediaScope) -> String {
+        let photoTag: String = {
+            if useCustomPhotoTuning {
+                let pct = Int((customPhotoQuality * 100).rounded())
+                return "\(customPhotoLongEdge.title) • HEIC \(pct)%"
+            }
+            let pct = Int((photoPreset.quality * 100).rounded())
+            return "\(photoPreset.shortTitle) • HEIC \(pct)%"
+        }()
+
+        let videoTag: String = {
+            if videoProfile == .custom {
+                let fps = capVideoAt30FPS ? "30fps cap" : "Native FPS"
+                return "\(customVideoResolutionCap.title) • \(Int((customVideoRelativeMultiplier * 100).rounded()))% • \(fps)"
+            }
+            return "\(videoPreset.shortTitle) • \(videoProfile.title) • Native FPS"
+        }()
+
+        let screenRecTag: String = capScreenRecordingsAt30FPS
+            ? "Screen Recording HEVC • 30fps cap"
+            : "Screen Recording HEVC • Native FPS"
+
+        switch scope {
+        case .photosOnly:
+            return photoTag
+        case .videosOnly:
+            return videoTag
+        case .screenRecordingsOnly:
+            return screenRecTag
+        case .mixed:
+            return "Video: \(videoPreset.shortTitle) • Photo: \(photoTag)"
+        }
     }
 }

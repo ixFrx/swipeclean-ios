@@ -1,0 +1,805 @@
+import SwiftUI
+
+private enum ShrinkHubMode: String, CaseIterable, Identifiable {
+    case quickShrink
+    case splitIntoWaves
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .quickShrink: return "Quick Shrink"
+        case .splitIntoWaves: return "Split Into Waves"
+        }
+    }
+}
+
+private enum WavePresetChip: Equatable {
+    case percent(Int)
+    case count(Int)
+    case storageGB(Double)
+    case customCount(Int)
+
+    var strategy: WaveSplitStrategy {
+        switch self {
+        case .percent(let pct): return .percentage(pct)
+        case .count(let n), .customCount(let n): return .fixedCount(n)
+        case .storageGB(let gb): return .storageWeightGB(gb)
+        }
+    }
+}
+
+/// Unified, plain-English **Shrink Hub Sheet** opened by tapping the primary accent button
+/// inside `BucketDetailView`. Combines **Quick Shrink** and **Split Into Waves (Divide & Conquer)**
+/// cleanly under one 2-segment switcher, with media-type-accurate quality controls and
+/// crystal-clear `Current Size → Est. After Size (save ~X)` previews.
+struct ShrinkHubSheet: View {
+    let bucket: MediaBucket
+    let assetIDs: [String]
+    let mediaScope: CompressionMediaScope
+    let libraryStore: PhotoLibraryStore
+    let onDidFinishWork: (() -> Void)?
+
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var backgroundManager = BatchBackgroundManager()
+    @State private var mode: ShrinkHubMode = .quickShrink
+
+    // Quick Shrink state
+    @State private var selectedCount: Int = 50
+    @State private var skipAlreadyShrunk: Bool = true
+    @State private var sortedEligibleIDs: [String] = []
+    @State private var isPreparingEligible = true
+
+    // Split Into Waves state
+    @State private var waveChip: WavePresetChip = .count(100)
+    @State private var waveSortMode: WaveSortMode = .largestFirst
+    @State private var activePlan: WavePlan?
+    @State private var isBuildingPlan = false
+
+    // Shared UI state
+    @State private var isQualityExpanded = false
+    @State private var showFullTuningSheet = false
+    @State private var showCustomQuickCountAlert = false
+    @State private var customQuickCountText = ""
+    @State private var showCustomWaveCountAlert = false
+    @State private var customWaveCountText = ""
+    @State private var activeLaunch: ActiveWaveLaunch?
+
+    init(
+        bucket: MediaBucket,
+        assetIDs: [String],
+        mediaScope: CompressionMediaScope,
+        libraryStore: PhotoLibraryStore,
+        onDidFinishWork: (() -> Void)? = nil
+    ) {
+        self.bucket = bucket
+        self.assetIDs = assetIDs
+        self.mediaScope = mediaScope
+        self.libraryStore = libraryStore
+        self.onDidFinishWork = onDidFinishWork
+    }
+
+    private var effectiveSelectedIDs: [String] {
+        Array(sortedEligibleIDs.prefix(min(selectedCount, sortedEligibleIDs.count)))
+    }
+
+    private var quickEstimate: (currentBytes: Int64, estimatedSaveBytes: Int64) {
+        let meta = libraryStore.allMetadataSnapshot()
+        let shrunkIDs = libraryStore.compressedOutputIDsSnapshot()
+        var current: Int64 = 0
+        var save: Int64 = 0
+        for id in effectiveSelectedIDs {
+            if let rec = meta[id] {
+                current += rec.fileSizeBytes
+                save += rec.estimatedReclaimableBytes(isAlreadyShrunk: shrunkIDs.contains(id))
+            }
+        }
+        return (current, min(current, save))
+    }
+
+    private var settingsBinding: Binding<CompressionSettings> {
+        Binding(
+            get: { libraryStore.compressionSettings },
+            set: { libraryStore.updateCompressionSettings($0) }
+        )
+    }
+
+    private var thermalGuardBinding: Binding<Bool> {
+        Binding(
+            get: { libraryStore.compressionSettings.thermalCooldownGuard },
+            set: { newVal in
+                var copy = libraryStore.compressionSettings
+                copy.thermalCooldownGuard = newVal
+                libraryStore.updateCompressionSettings(copy)
+            }
+        )
+    }
+
+    private var keepRunningBinding: Binding<Bool> {
+        Binding(
+            get: { backgroundManager.keepRunningInBackground },
+            set: { newVal in
+                HapticsManager.shared.buttonTap()
+                backgroundManager.keepRunningInBackground = newVal
+            }
+        )
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                OLEDTheme.canvas.ignoresSafeArea()
+
+                VStack(spacing: 0) {
+                    // Clean 2-segment switcher at the top
+                    Picker("Shrink Mode", selection: $mode) {
+                        ForEach(ShrinkHubMode.allCases) { tab in
+                            Text(tab.title).tag(tab)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color(red: 0.055, green: 0.055, blue: 0.068))
+
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 18) {
+                            if mode == .quickShrink {
+                                quickShrinkContent
+                            } else {
+                                splitIntoWavesContent
+                            }
+                        }
+                        .padding(16)
+                        .padding(.bottom, 20)
+                    }
+                }
+            }
+            .navigationTitle("Shrink \(bucket.title)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Color.black, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Close") { dismiss() }
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.white)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .presentationDetents([.large])
+        .alert("Custom Item Count", isPresented: $showCustomQuickCountAlert) {
+            TextField("e.g. 150", text: $customQuickCountText)
+                .keyboardType(.numberPad)
+            Button("Apply") {
+                if let val = Int(customQuickCountText.trimmingCharacters(in: .whitespacesAndNewlines)), val > 0 {
+                    selectedCount = min(val, max(1, sortedEligibleIDs.count))
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Type how many of the largest items (up to \(sortedEligibleIDs.count.formatted())) to shrink.")
+        }
+        .alert("Custom Items Per Wave", isPresented: $showCustomWaveCountAlert) {
+            TextField("e.g. 200", text: $customWaveCountText)
+                .keyboardType(.numberPad)
+            Button("Apply") {
+                if let val = Int(customWaveCountText.trimmingCharacters(in: .whitespacesAndNewlines)), val > 0 {
+                    waveChip = .customCount(val)
+                    Task { await buildWavePlan() }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Type how many items each wave should process.")
+        }
+        .sheet(isPresented: $showFullTuningSheet) {
+            CompressionTuningSheet(
+                settings: settingsBinding,
+                mediaScope: mediaScope
+            )
+        }
+        .fullScreenCover(item: $activeLaunch) { launch in
+            ActiveWaveRunnerView(
+                launch: launch,
+                libraryStore: libraryStore,
+                onFinishedAll: {
+                    activeLaunch = nil
+                    onDidFinishWork?()
+                    Task {
+                        await libraryStore.refreshUnfinishedBatchQueue()
+                        await reloadSavedWavePlan()
+                        if mode == .quickShrink {
+                            dismiss()
+                        }
+                    }
+                }
+            )
+        }
+        .task {
+            skipAlreadyShrunk = libraryStore.compressionSettings.excludeAlreadyShrunkByDefault
+            await prepareQuickShrinkList()
+            await initializeWavePlan()
+        }
+        .onChange(of: skipAlreadyShrunk) { _, _ in
+            Task {
+                await prepareQuickShrinkList()
+                await buildWavePlan()
+            }
+        }
+    }
+
+    // MARK: - Tab 1: Quick Shrink
+
+    private var quickShrinkContent: some View {
+        let total = max(0, sortedEligibleIDs.count)
+        let quarter = max(1, Int((Double(max(1, total)) * 0.25).rounded()))
+        let count = effectiveSelectedIDs.count
+        let noun = bucket.itemNoun(count: count, scope: mediaScope)
+        let est = quickEstimate
+        let estAfter = max(0, est.currentBytes - est.estimatedSaveBytes)
+
+        return VStack(alignment: .leading, spacing: 16) {
+            // How many items picker
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("How many largest items?")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Text("\(total.formatted()) available")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 82), spacing: 8)], spacing: 8) {
+                    quickCountChip("10", count: min(10, total), disabled: total == 0)
+                    quickCountChip("50", count: min(50, total), disabled: total == 0)
+                    quickCountChip("100", count: min(100, total), disabled: total == 0)
+                    quickCountChip("250", count: min(250, total), disabled: total == 0)
+                    quickCountChip("500", count: min(500, total), disabled: total == 0)
+                    quickCountChip("25% (\(quarter))", count: min(quarter, total), disabled: total == 0)
+                    quickCountChip("All (\(total.formatted()))", count: total, disabled: total == 0)
+
+                    Button {
+                        HapticsManager.shared.buttonTap()
+                        customQuickCountText = "\(selectedCount)"
+                        showCustomQuickCountAlert = true
+                    } label: {
+                        Text("Custom…")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(OLEDTheme.cyanAccent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(OLEDTheme.cyanAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(OLEDTheme.cyanAccent.opacity(0.38), lineWidth: 0.9))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(total == 0)
+                }
+            }
+            .padding(14)
+            .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
+
+            // Skip already shrunk toggle
+            Toggle(isOn: $skipAlreadyShrunk) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Skip already shrunk")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Text("Avoids re-compressing items SwipeClean already shrank.")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.54))
+                }
+            }
+            .tint(OLEDTheme.emeraldAccent)
+            .padding(14)
+            .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
+
+            // Media-type-aware collapsible Quality Settings
+            collapsibleQualityCard
+
+            // Crystal-clear Before -> Est. After Savings Card + CTA
+            VStack(spacing: 12) {
+                if count > 0 && est.currentBytes > 0 {
+                    VStack(spacing: 4) {
+                        if est.estimatedSaveBytes > 500_000 {
+                            Text("\(ByteSizeFormatter.format(est.currentBytes)) now → ~\(ByteSizeFormatter.format(estAfter)) est.")
+                                .font(.subheadline.weight(.bold).monospacedDigit())
+                                .foregroundStyle(.white)
+                            Text("Estimated savings: ~\(ByteSizeFormatter.format(est.estimatedSaveBytes))")
+                                .font(.caption.weight(.bold).monospacedDigit())
+                                .foregroundStyle(OLEDTheme.emeraldAccent)
+                        } else {
+                            Text("Current size: \(ByteSizeFormatter.format(est.currentBytes))")
+                                .font(.subheadline.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.84))
+                            Text("Already-optimal items are skipped automatically.")
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.52))
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 12)
+                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+
+                Button {
+                    launchQuickShrink()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "sparkles")
+                            .font(.body.weight(.bold))
+                        Text(count > 0 ? "Shrink \(count.formatted()) \(noun)" : "Nothing Left to Shrink")
+                            .font(.headline.weight(.bold).monospacedDigit())
+                    }
+                    .foregroundStyle(.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+                    .background(
+                        count > 0 && !isPreparingEligible ? OLEDTheme.cyanAccent : Color.white.opacity(0.25),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(count == 0 || isPreparingEligible)
+            }
+        }
+    }
+
+    private func quickCountChip(_ title: String, count: Int, disabled: Bool) -> some View {
+        let active = !disabled && selectedCount == count && count > 0
+        return Button {
+            HapticsManager.shared.buttonTap()
+            selectedCount = count
+        } label: {
+            Text(title)
+                .font(.caption.weight(.bold).monospacedDigit())
+                .foregroundStyle(active ? .black : .white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .padding(.horizontal, 6)
+                .background(active ? OLEDTheme.emeraldAccent : OLEDTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
+    // MARK: - Tab 2: Split Into Waves (Divide & Conquer)
+
+    private var splitIntoWavesContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            // 1-tap Split Chips
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Wave Size")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Menu {
+                        ForEach(WaveSortMode.allCases) { sort in
+                            Button {
+                                HapticsManager.shared.buttonTap()
+                                waveSortMode = sort
+                                Task { await buildWavePlan() }
+                            } label: {
+                                if waveSortMode == sort {
+                                    Label(sort.title, systemImage: "checkmark")
+                                } else {
+                                    Text(sort.title)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(waveSortMode.title)
+                                .font(.caption.weight(.bold))
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption2)
+                        }
+                        .foregroundStyle(OLEDTheme.cyanAccent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(OLEDTheme.cyanAccent.opacity(0.14), in: Capsule())
+                    }
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        waveChipButton("10%", chip: .percent(10))
+                        waveChipButton("20%", chip: .percent(20))
+                        waveChipButton("25%", chip: .percent(25))
+                        waveChipButton("100 items", chip: .count(100))
+                        waveChipButton("250 items", chip: .count(250))
+                        waveChipButton("5 GB / wave", chip: .storageGB(5.0))
+
+                        Button {
+                            HapticsManager.shared.buttonTap()
+                            customWaveCountText = ""
+                            showCustomWaveCountAlert = true
+                        } label: {
+                            let isCustom: Bool = {
+                                if case .customCount = waveChip { return true }
+                                return false
+                            }()
+                            Text("Custom…")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(isCustom ? .black : OLEDTheme.cyanAccent)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    isCustom ? OLEDTheme.cyanAccent : OLEDTheme.cyanAccent.opacity(0.14),
+                                    in: Capsule()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Divider().background(Color.white.opacity(0.08))
+
+                Toggle("Skip already shrunk", isOn: $skipAlreadyShrunk)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .tint(OLEDTheme.emeraldAccent)
+
+                Divider().background(Color.white.opacity(0.08))
+
+                Toggle("Keep running in background", isOn: keepRunningBinding)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .tint(OLEDTheme.cyanAccent)
+
+                Divider().background(Color.white.opacity(0.08))
+
+                Toggle("Pause briefly if iPhone warms up", isOn: thermalGuardBinding)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .tint(OLEDTheme.amberAccent)
+            }
+            .padding(14)
+            .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
+
+            collapsibleQualityCard
+
+            // Interactive Wave Checklist
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Your Waves")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    if let plan = activePlan {
+                        Text("\(plan.completedWaveCount) of \(plan.chunks.count) done")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(OLEDTheme.emeraldAccent)
+                    }
+                }
+                .padding(.horizontal, 2)
+
+                if isBuildingPlan {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small).tint(OLEDTheme.cyanAccent)
+                        Text("Splitting into balanced waves…")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.62))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+                } else if let plan = activePlan, !plan.chunks.isEmpty {
+                    LazyVStack(spacing: 10) {
+                        ForEach(plan.chunks) { chunk in
+                            waveRowCard(chunk: chunk, totalWaves: plan.chunks.count, plan: plan)
+                        }
+                    }
+                } else {
+                    Text("All items here are already shrunk. Turn off \"Skip already shrunk\" to include them.")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.56))
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+            }
+        }
+    }
+
+    private func waveChipButton(_ title: String, chip: WavePresetChip) -> some View {
+        let selected = (waveChip == chip)
+        return Button {
+            HapticsManager.shared.buttonTap()
+            waveChip = chip
+            Task { await buildWavePlan() }
+        } label: {
+            Text(title)
+                .font(.caption.weight(.bold).monospacedDigit())
+                .foregroundStyle(selected ? .black : .white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(selected ? OLEDTheme.cyanAccent : OLEDTheme.elevatedSurface, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func waveRowCard(chunk: WaveChunk, totalWaves: Int, plan: WavePlan) -> some View {
+        let isDone = chunk.status.isCompleted
+
+        return Button {
+            launchWave(chunk: chunk, plan: plan)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: isDone ? "checkmark.circle.fill" : "play.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle(isDone ? OLEDTheme.emeraldAccent : OLEDTheme.cyanAccent)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Wave \(chunk.index) of \(totalWaves)")
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.white)
+
+                    HStack(spacing: 6) {
+                        Text("\(chunk.assetIDs.count.formatted()) items")
+                        if chunk.totalBytes > 0 {
+                            Text("•")
+                            Text(ByteSizeFormatter.format(chunk.totalBytes))
+                        }
+                        if isDone, chunk.status.savedBytes > 0 {
+                            Text("•")
+                            Text("Saved \(ByteSizeFormatter.format(chunk.status.savedBytes))")
+                                .foregroundStyle(OLEDTheme.emeraldAccent)
+                        } else if chunk.estimatedSavingsBytes > 1_000_000 {
+                            Text("•")
+                            Text("Save ~\(ByteSizeFormatter.format(chunk.estimatedSavingsBytes))")
+                                .foregroundStyle(OLEDTheme.emeraldAccent)
+                        }
+                    }
+                    .font(.caption.monospacedDigit().weight(.medium))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                }
+
+                Spacer(minLength: 4)
+
+                Text(isDone ? "Re-Run" : "Run")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(isDone ? .white.opacity(0.82) : .black)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(isDone ? Color.white.opacity(0.12) : OLEDTheme.cyanAccent, in: Capsule())
+            }
+            .padding(13)
+            .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(isDone ? OLEDTheme.emeraldAccent.opacity(0.36) : OLEDTheme.hairline, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Media-Type-Aware Collapsible Quality Settings Card
+
+    private var collapsibleQualityCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button {
+                HapticsManager.shared.buttonTap()
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    isQualityExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(OLEDTheme.cyanAccent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Quality Settings")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                        Text(libraryStore.compressionSettings.summaryTag(for: mediaScope))
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.60))
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Image(systemName: isQualityExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isQualityExpanded {
+                Divider().background(Color.white.opacity(0.08))
+
+                if mediaScope.showsPhotoControls {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Photo Quality")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.68))
+
+                        Picker("Photo Preset", selection: Binding(
+                            get: { libraryStore.compressionSettings.photoPreset },
+                            set: { preset in
+                                var copy = libraryStore.compressionSettings
+                                copy.useCustomPhotoTuning = false
+                                copy.photoPreset = preset
+                                libraryStore.updateCompressionSettings(copy)
+                            }
+                        )) {
+                            ForEach(PhotoShrinkPreset.allCases) { preset in
+                                Text(preset.shortTitle).tag(preset)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Text(libraryStore.compressionSettings.photoPreset.subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.54))
+                    }
+                }
+
+                if mediaScope.showsVideoControls {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Video Resolution Cap")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.68))
+
+                        Picker("Video Cap", selection: Binding(
+                            get: { libraryStore.compressionSettings.videoPreset },
+                            set: { preset in
+                                var copy = libraryStore.compressionSettings
+                                if copy.videoProfile == .custom { copy.videoProfile = .balancedOLED }
+                                copy.videoPreset = preset
+                                libraryStore.updateCompressionSettings(copy)
+                            }
+                        )) {
+                            ForEach(SmartCapPreset.allCases) { preset in
+                                Text(preset.shortTitle).tag(preset)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Text(libraryStore.compressionSettings.videoPreset.subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.54))
+                    }
+                }
+
+                if mediaScope == .screenRecordingsOnly {
+                    Toggle(isOn: Binding(
+                        get: { libraryStore.compressionSettings.capScreenRecordingsAt30FPS },
+                        set: { val in
+                            var copy = libraryStore.compressionSettings
+                            copy.capScreenRecordingsAt30FPS = val
+                            libraryStore.updateCompressionSettings(copy)
+                        }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Cap Screen Recordings at 30fps")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Text("Off keeps smooth 60fps; On saves an extra ~40%.")
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.54))
+                        }
+                    }
+                    .tint(OLEDTheme.coralAccent)
+                }
+
+                Button {
+                    HapticsManager.shared.buttonTap()
+                    showFullTuningSheet = true
+                } label: {
+                    HStack {
+                        Text("Advanced Quality Options")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(OLEDTheme.cyanAccent)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(OLEDTheme.cyanAccent)
+                    }
+                    .padding(.top, 2)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
+        .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
+    }
+
+    // MARK: - Data Preparation & Launch
+
+    private func prepareQuickShrinkList() async {
+        isPreparingEligible = true
+        let meta = libraryStore.allMetadataSnapshot()
+        let shrunkIDs = libraryStore.compressedOutputIDsSnapshot()
+        let skip = skipAlreadyShrunk
+
+        let sorted: [String] = await Task.detached(priority: .userInitiated) {
+            let filtered = skip ? assetIDs.filter { !shrunkIDs.contains($0) } : assetIDs
+            return filtered.sorted { (meta[$0]?.fileSizeBytes ?? 0) > (meta[$1]?.fileSizeBytes ?? 0) }
+        }.value
+
+        sortedEligibleIDs = sorted
+        if selectedCount > sorted.count || selectedCount <= 0 {
+            selectedCount = min(50, sorted.count)
+        }
+        isPreparingEligible = false
+    }
+
+    private func initializeWavePlan() async {
+        if let saved = await libraryStore.wavePlanStore.plan(for: bucket.id) {
+            activePlan = saved
+            waveSortMode = saved.sortMode
+            switch saved.strategy {
+            case .percentage(let p): waveChip = .percent(p)
+            case .fixedCount(let c):
+                waveChip = (c == 100 || c == 250) ? .count(c) : .customCount(c)
+            case .storageWeightGB(let gb): waveChip = .storageGB(gb)
+            case .byFolder: waveChip = .count(100)
+            }
+            return
+        }
+        await buildWavePlan()
+    }
+
+    private func buildWavePlan() async {
+        isBuildingPlan = true
+        let plan = await WavePlanBuilder.buildPlan(
+            bucket: bucket,
+            assetIDs: assetIDs,
+            strategy: waveChip.strategy,
+            sortMode: waveSortMode,
+            excludeAlreadyShrunk: skipAlreadyShrunk,
+            metadataByID: libraryStore.allMetadataSnapshot(),
+            compressedOutputIDs: libraryStore.compressedOutputIDsSnapshot()
+        )
+        activePlan = plan
+        isBuildingPlan = false
+    }
+
+    private func reloadSavedWavePlan() async {
+        if let saved = await libraryStore.wavePlanStore.plan(for: bucket.id) {
+            activePlan = saved
+        }
+    }
+
+    private func launchQuickShrink() {
+        let ids = effectiveSelectedIDs
+        guard !ids.isEmpty else { return }
+        HapticsManager.shared.buttonTap()
+        activeLaunch = ActiveWaveLaunch(
+            title: "Shrink \(bucket.title)",
+            assetIDs: ids,
+            category: bucket.bucketKind.defaultStorageCategory,
+            targetAlbumID: bucket.albumIdentifier,
+            planID: nil,
+            chunkID: nil
+        )
+    }
+
+    private func launchWave(chunk: WaveChunk, plan: WavePlan) {
+        HapticsManager.shared.buttonTap()
+        Task { await libraryStore.wavePlanStore.savePlan(plan) }
+        activeLaunch = ActiveWaveLaunch(
+            title: "\(bucket.title) • \(chunk.title)",
+            assetIDs: chunk.assetIDs,
+            category: plan.category,
+            targetAlbumID: plan.targetAlbumID,
+            planID: plan.id,
+            chunkID: chunk.id
+        )
+    }
+}

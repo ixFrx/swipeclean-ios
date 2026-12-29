@@ -96,8 +96,8 @@ enum TimeFilter: Equatable, Hashable, Sendable {
         case .thisMonth: return "This Month"
         case .onThisDay: return "On This Day"
         case .throwback: return "3+ Yrs Ago"
-        case .year(let year): return "\(year)"
-        case .yearMonth(let year, let month): return "\(Self.shortMonthName(month)) \(year)"
+        case .year(let year): return String(year)
+        case .yearMonth(let year, let month): return "\(Self.shortMonthName(month)) \(String(year))"
         }
     }
 
@@ -107,8 +107,8 @@ enum TimeFilter: Equatable, Hashable, Sendable {
         case .thisMonth: return "This Month"
         case .onThisDay: return "On This Day across previous years"
         case .throwback: return "Throwback, 3 or more years ago"
-        case .year(let year): return "Year \(year)"
-        case .yearMonth(let year, let month): return "\(Self.fullMonthName(month)) \(year)"
+        case .year(let year): return "Year \(String(year))"
+        case .yearMonth(let year, let month): return "\(Self.fullMonthName(month)) \(String(year))"
         }
     }
 

@@ -251,13 +251,13 @@ struct DuplicateFinderView: View {
                         HStack(spacing: 12) {
                             Menu {
                                 ForEach(availableYears, id: \.self) { year in
-                                    Button("\(year)") {
+                                    Button(String(year)) {
                                         selectedYear = year
                                     }
                                 }
                             } label: {
                                 HStack {
-                                    Text("Year: \(selectedYear)")
+                                    Text("Year: \(String(selectedYear))")
                                         .font(.subheadline.weight(.semibold).monospacedDigit())
                                     Spacer()
                                     Image(systemName: "chevron.up.chevron.down")

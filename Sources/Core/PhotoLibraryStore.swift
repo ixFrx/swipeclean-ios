@@ -23,6 +23,15 @@ struct BloatRadarTarget: Identifiable, Hashable, Sendable {
     let totalBytes: Int64
     let estimatedReclaimableBytes: Int64
     let assetIDs: [String]
+    let mediaScope: CompressionMediaScope
+
+    static func == (lhs: BloatRadarTarget, rhs: BloatRadarTarget) -> Bool {
+        lhs.id == rhs.id && lhs.itemCount == rhs.itemCount && lhs.totalBytes == rhs.totalBytes
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+    }
 }
 
 private struct SendableStoreFetchBox: @unchecked Sendable {
@@ -72,7 +81,9 @@ final class PhotoLibraryStore {
     private(set) var authorizationStatus: PHAuthorizationStatus
     private(set) var bucketCounts: [MediaBucketKind: Int] = [:]
     private(set) var bucketIndexedBytes: [MediaBucketKind: Int64] = [:]
+    private(set) var bucketReclaimableBytes: [MediaBucketKind: Int64] = [:]
     private(set) var yearSummaries: [YearBucketSummary] = []
+    private(set) var unfinishedBatchQueue: PersistedBatchQueueState?
 
     private(set) var reviewedIDsByKey: [String: Set<String>] = [:]
     private(set) var trashQueueOrder: [String] = []
@@ -112,6 +123,8 @@ final class PhotoLibraryStore {
     // MARK: - Non-Observed Caches (Zero 120Hz View Re-Evaluation Churn)
 
     @ObservationIgnored private var metadataByID: [String: AssetMetadataRecord] = [:]
+    @ObservationIgnored private var registeredBucketAssetIDs: [String: [String]] = [:]
+    @ObservationIgnored private var bucketDetailCache: [String: BucketDetailSnapshot] = [:]
     @ObservationIgnored private var screenRecordingIDs: Set<String> = []
     @ObservationIgnored private var rawAssetIDs: Set<String> = []
     @ObservationIgnored private var shrunkOriginalAssetIDs: Set<String> = []
@@ -124,6 +137,7 @@ final class PhotoLibraryStore {
     @ObservationIgnored let indexEngine: LibraryIndexEngine
     @ObservationIgnored let placesCacheStore: PlacesCacheStore
     @ObservationIgnored let wavePlanStore: WavePlanStore
+    @ObservationIgnored let batchQueueStore: BatchQueuePersistenceStore
 
     @ObservationIgnored private var changeObserver: LibraryChangeObserverBridge?
     @ObservationIgnored private var debouncedChangeTask: Task<Void, Never>?
@@ -159,14 +173,11 @@ final class PhotoLibraryStore {
         verifiedTotalBytesFreed + (legacyArchive?.estimatedLegacyNetFreedBytes ?? 0)
     }
 
-    /// Primary headline byte count displayed on the Home Hero Card based on user preference.
+    /// Primary headline byte count displayed on the Home Hero Card.
+    /// Strictly equals `verifiedDeletedBytes + verifiedShrunkNetBytes` so the hero total
+    /// always matches the exact breakdown directly underneath it.
     var heroDisplayedBytesFreed: Int64 {
-        switch compressionSettings.homeHeroDisplayMode {
-        case .verifiedOnly:
-            return verifiedTotalBytesFreed
-        case .combinedWithLegacyEstimate:
-            return combinedEstimatedBytesFreed
-        }
+        verifiedTotalBytesFreed
     }
 
     /// Compatibility aliases used across Views.
@@ -189,12 +200,14 @@ final class PhotoLibraryStore {
         persistenceStore: PersistenceStore = PersistenceStore(),
         indexEngine: LibraryIndexEngine = LibraryIndexEngine(),
         placesCacheStore: PlacesCacheStore = PlacesCacheStore(),
-        wavePlanStore: WavePlanStore = WavePlanStore()
+        wavePlanStore: WavePlanStore = WavePlanStore(),
+        batchQueueStore: BatchQueuePersistenceStore = BatchQueuePersistenceStore()
     ) {
         self.persistenceStore = persistenceStore
         self.indexEngine = indexEngine
         self.placesCacheStore = placesCacheStore
         self.wavePlanStore = wavePlanStore
+        self.batchQueueStore = batchQueueStore
         self.authorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
 
         if UserDefaults.standard.object(forKey: Self.videoMutedDefaultsKey) != nil {
@@ -209,11 +222,14 @@ final class PhotoLibraryStore {
 
         async let savedStateTask = persistenceStore.load()
         async let savedMetaTask = indexEngine.loadAll()
+        async let savedQueueTask = batchQueueStore.load()
 
         let savedState = await savedStateTask
         let savedMeta = await savedMetaTask
+        let savedQueue = await savedQueueTask
 
         metadataByID = savedMeta
+        unfinishedBatchQueue = savedQueue
         applyLoadedState(savedState)
         recomputeQuickStatsFromCachedMetadata()
         recomputeTrashQueueBytes()
@@ -234,6 +250,15 @@ final class PhotoLibraryStore {
                 await pruneExternallyDeletedIDsIfAuthorized()
             }
         }
+    }
+
+    func refreshUnfinishedBatchQueue() async {
+        unfinishedBatchQueue = await batchQueueStore.load()
+    }
+
+    func clearUnfinishedBatchQueue() async {
+        unfinishedBatchQueue = nil
+        await batchQueueStore.clear()
     }
 
     // MARK: - Preferences & Settings Mutations
@@ -351,6 +376,7 @@ final class PhotoLibraryStore {
                 return
             }
             guard let self, !Task.isCancelled else { return }
+            self.bucketDetailCache.removeAll()
             self.refreshQuickBucketCounts()
             self.libraryChangeRevision += 1
             await self.pruneExternallyDeletedIDsIfAuthorized()
@@ -366,10 +392,11 @@ final class PhotoLibraryStore {
         isIndexingLibrary = true
         indexCompleted = 0
         indexTotal = max(1, bucketCounts[.allMedia] ?? 1)
+        let compressedSnapshot = compressedOutputAssetIDs
 
         indexingTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let result = await self.indexEngine.runFullIndexPass { completed, total in
+            let result = await self.indexEngine.runFullIndexPass(compressedOutputIDs: compressedSnapshot) { completed, total in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.indexCompleted = completed
@@ -388,9 +415,15 @@ final class PhotoLibraryStore {
             self.bucketIndexedBytes[.screenshots] = result.summary.screenshotsBytes
             self.bucketIndexedBytes[.screenRecordings] = result.summary.screenRecordingsBytes
             self.bucketIndexedBytes[.rawPhotos] = result.summary.rawBytes
+            self.bucketReclaimableBytes[.videos] = result.summary.videosReclaimableBytes
+            self.bucketReclaimableBytes[.photos] = result.summary.photosReclaimableBytes
+            self.bucketReclaimableBytes[.screenshots] = result.summary.screenshotsReclaimableBytes
+            self.bucketReclaimableBytes[.screenRecordings] = result.summary.screenRecordingsReclaimableBytes
+            self.bucketReclaimableBytes[.rawPhotos] = result.summary.rawReclaimableBytes
             self.bucketCounts[.screenRecordings] = result.summary.screenRecordingIDs.count
             self.bucketCounts[.rawPhotos] = max(self.bucketCounts[.rawPhotos] ?? 0, result.summary.rawIDs.count)
 
+            self.bucketDetailCache.removeAll()
             self.recordDailyFootprintSnapshot(from: result.summary)
             self.recomputeTrashQueueBytes()
             self.isIndexingLibrary = false
@@ -428,34 +461,45 @@ final class PhotoLibraryStore {
         var screenshotsBytes: Int64 = 0
         var screenRecBytes: Int64 = 0
         var rawBytes: Int64 = 0
+        var videosReclaim: Int64 = 0
+        var photosReclaim: Int64 = 0
+        var screenshotsReclaim: Int64 = 0
+        var screenRecReclaim: Int64 = 0
+        var rawReclaim: Int64 = 0
         var yearMap: [Int: (count: Int, bytes: Int64)] = [:]
         var recIDs = Set<String>()
         var rIDs = Set<String>()
-        let calendar = Calendar.current
 
         for (id, rec) in metadataByID {
-            totalBytes += rec.fileSizeBytes
-            if rec.isScreenRecording {
-                recIDs.insert(id)
-                screenRecBytes += rec.fileSizeBytes
-                videosBytes += rec.fileSizeBytes
-            } else if rec.isVideo {
-                videosBytes += rec.fileSizeBytes
+            let bytes = rec.fileSizeBytes
+            let isShrunk = compressedOutputAssetIDs.contains(id)
+            let reclaim = rec.estimatedReclaimableBytes(isAlreadyShrunk: isShrunk)
+            totalBytes += bytes
+
+            if rec.isVideo {
+                videosBytes += bytes
+                videosReclaim += reclaim
+                if rec.isScreenRecording {
+                    recIDs.insert(id)
+                    screenRecBytes += bytes
+                    screenRecReclaim += reclaim
+                }
             } else if rec.isScreenshot {
-                screenshotsBytes += rec.fileSizeBytes
-                photosBytes += rec.fileSizeBytes
+                screenshotsBytes += bytes
+                screenshotsReclaim += reclaim
             } else if rec.isPhoto {
-                photosBytes += rec.fileSizeBytes
+                photosBytes += bytes
+                photosReclaim += reclaim
                 if rec.isRAW {
                     rIDs.insert(id)
-                    rawBytes += rec.fileSizeBytes
+                    rawBytes += bytes
+                    rawReclaim += reclaim
                 }
             }
-            if let ts = rec.creationTimestamp {
-                let year = calendar.component(.year, from: Date(timeIntervalSince1970: ts))
+            if let year = rec.creationYear {
                 var entry = yearMap[year] ?? (0, 0)
                 entry.count += 1
-                entry.bytes += rec.fileSizeBytes
+                entry.bytes += bytes
                 yearMap[year] = entry
             }
         }
@@ -468,6 +512,11 @@ final class PhotoLibraryStore {
         bucketIndexedBytes[.screenshots] = screenshotsBytes
         bucketIndexedBytes[.screenRecordings] = screenRecBytes
         bucketIndexedBytes[.rawPhotos] = rawBytes
+        bucketReclaimableBytes[.videos] = videosReclaim
+        bucketReclaimableBytes[.photos] = photosReclaim
+        bucketReclaimableBytes[.screenshots] = screenshotsReclaim
+        bucketReclaimableBytes[.screenRecordings] = screenRecReclaim
+        bucketReclaimableBytes[.rawPhotos] = rawReclaim
         yearSummaries = yearMap.keys.sorted(by: >).map { y in
             let entry = yearMap[y] ?? (0, 0)
             return YearBucketSummary(year: y, itemCount: entry.count, totalBytes: entry.bytes)
@@ -520,6 +569,25 @@ final class PhotoLibraryStore {
         return NSCompoundPredicate(andPredicateWithSubpredicates: active)
     }
 
+    // MARK: - Lightweight Bucket Asset Registry & Instant Cache
+
+    func registerAssetIDs(_ ids: [String], forBucketID bucketID: String) {
+        registeredBucketAssetIDs[bucketID] = ids
+        bucketDetailCache.removeValue(forKey: bucketID)
+    }
+
+    func registeredAssetIDs(forBucketID bucketID: String) -> [String]? {
+        registeredBucketAssetIDs[bucketID]
+    }
+
+    func invalidateBucketDetailCache(for bucketID: String? = nil) {
+        if let bucketID {
+            bucketDetailCache.removeValue(forKey: bucketID)
+        } else {
+            bucketDetailCache.removeAll()
+        }
+    }
+
     /// Resolves ANY `MediaBucket` lazily into a `PHFetchResult<PHAsset>`.
     func fetchAssets(
         for bucket: MediaBucket,
@@ -529,8 +597,8 @@ final class PhotoLibraryStore {
         let options = makeBaseFetchOptions(sortOrder: sortOrder)
         let datePredicate = timeFilter.makeDatePredicate()
 
-        // Explicit asset-ID buckets (sub-folders, Places, Heavy Days, Bloat Radar, Saved Junk snapshots)
-        if let explicitIDs = bucket.assetIdentifiers {
+        // Explicit registered asset-ID buckets (sub-folders, Places, Bloat Radar, Saved Junk snapshots)
+        if let explicitIDs = registeredBucketAssetIDs[bucket.id] {
             guard !explicitIDs.isEmpty else {
                 return PHAsset.fetchAssets(withLocalIdentifiers: [], options: options)
             }
@@ -553,7 +621,12 @@ final class PhotoLibraryStore {
             return PHAsset.fetchAssets(with: .video, options: options)
 
         case .photos:
-            options.predicate = datePredicate
+            // Strictly non-screenshot still images so Videos, Photos, Screenshots, and Screen Recordings have zero overlap.
+            let nonScreenshotPred = NSPredicate(
+                format: "(mediaSubtype & %d) == 0",
+                PHAssetMediaSubtype.photoScreenshot.rawValue
+            )
+            options.predicate = combinePredicates([nonScreenshotPred, datePredicate])
             return PHAsset.fetchAssets(with: .image, options: options)
 
         case .screenshots:
@@ -656,74 +729,193 @@ final class PhotoLibraryStore {
         }
     }
 
-    // MARK: - Telemetry & Bloat Radar Computations
+    // MARK: - Instant (<50 ms) Telemetry + Single-Pass Segregation Loader
 
-    func buildBucketTelemetry(for bucket: MediaBucket) async -> (telemetry: BucketTelemetry, assetIDs: [String]) {
-        let fetchResult = fetchAssets(for: bucket, sortOrder: .newestFirst, timeFilter: .allTime)
-        let box = SendableStoreFetchBox(fetchResult: fetchResult)
+    /// Computes telemetry AND all remaining loop-free breakdown dimensions in ONE single O(N) detached pass
+    /// strictly over cached in-memory `AssetMetadataRecord`s (ZERO `PHAssetResource` disk calls!).
+    /// Caches the snapshot by `bucket.id` so revisiting or switching filter pills is 0 ms instantaneous.
+    func loadBucketDetailSnapshot(
+        for bucket: MediaBucket,
+        forceRefresh: Bool = false
+    ) async -> BucketDetailSnapshot {
+        if !forceRefresh, let cached = bucketDetailCache[bucket.id] {
+            return cached
+        }
+
         let metaSnapshot = metadataByID
         let reviewed = reviewedIDs(for: bucket)
         let compressedIDs = compressedOutputAssetIDs
+        let deletedIDs = recentlyDeletedAssetIDs
         let screenRecSet = screenRecordingIDs
         let rawSet = rawAssetIDs
 
-        return await Task.detached(priority: .userInitiated) {
-            let total = box.fetchResult.count
+        // Fast Path A: Already registered explicit IDs (sub-folders, Places, Bloat Radar, Saved Junk) -> ZERO PhotoKit calls!
+        let registeredIDs = registeredBucketAssetIDs[bucket.id]
+
+        // Fast Path B: Core & Year buckets when enriched metadata cache is already loaded -> ZERO PhotoKit calls!
+        let canResolvePurelyFromRAM: Bool = {
+            guard registeredIDs == nil, !metaSnapshot.isEmpty else { return false }
+            let expectedTotal = bucketCounts[.allMedia] ?? 0
+            // Require metadata cache to match at least 95% of library so counts stay accurate.
+            guard expectedTotal > 0, metaSnapshot.count >= Int(Double(expectedTotal) * 0.95) else { return false }
+            switch bucket.bucketKind {
+            case .allMedia, .videos, .photos, .screenshots, .screenRecordings, .rawPhotos, .year, .yearMonth:
+                return true
+            default:
+                return false
+            }
+        }()
+
+        let fetchBox: SendableStoreFetchBox? = (registeredIDs == nil && !canResolvePurelyFromRAM)
+            ? SendableStoreFetchBox(fetchResult: fetchAssets(for: bucket, sortOrder: .newestFirst, timeFilter: .allTime))
+            : nil
+
+        let snapshot: BucketDetailSnapshot = await Task.detached(priority: .userInitiated) {
             var ids: [String] = []
-            ids.reserveCapacity(total)
+            var workingMeta = metaSnapshot
+
+            if let registeredIDs {
+                ids = registeredIDs.filter { !deletedIDs.contains($0) }
+            } else if canResolvePurelyFromRAM {
+                ids.reserveCapacity(min(metaSnapshot.count, 16_384))
+                for (id, rec) in metaSnapshot {
+                    if deletedIDs.contains(id) { continue }
+                    let matches: Bool
+                    switch bucket.bucketKind {
+                    case .allMedia:
+                        matches = rec.isVideo || rec.isPhoto
+                    case .videos:
+                        matches = rec.isVideo
+                    case .photos:
+                        matches = rec.isPhoto && !rec.isScreenshot
+                    case .screenshots:
+                        matches = rec.isPhoto && rec.isScreenshot
+                    case .screenRecordings:
+                        matches = rec.isScreenRecording || screenRecSet.contains(id)
+                    case .rawPhotos:
+                        matches = rec.isRAW || rawSet.contains(id)
+                    case .year:
+                        matches = (bucket.filterYear != nil) && (rec.creationYear == bucket.filterYear)
+                    case .yearMonth:
+                        matches = (bucket.filterYear != nil)
+                            && (rec.creationYear == bucket.filterYear)
+                            && (rec.creationMonth == bucket.filterMonth)
+                    default:
+                        matches = false
+                    }
+                    if matches {
+                        ids.append(id)
+                    }
+                }
+                // Keep newest-first order deterministically in RAM
+                ids.sort { (metaSnapshot[$0]?.creationTimestamp ?? 0) > (metaSnapshot[$1]?.creationTimestamp ?? 0) }
+            } else if let fetchBox {
+                let total = fetchBox.fetchResult.count
+                ids.reserveCapacity(total)
+                let calendar = Calendar.current
+                var idx = 0
+                while idx < total {
+                    let end = min(idx + 500, total)
+                    autoreleasepool {
+                        for i in idx..<end {
+                            let asset = fetchBox.fetchResult.object(at: i)
+                            let id = asset.localIdentifier
+                            if deletedIDs.contains(id) { continue }
+                            ids.append(id)
+                            if workingMeta[id] == nil {
+                                let created = asset.creationDate
+                                let comps = created.map { calendar.dateComponents([.year, .month], from: $0) }
+                                workingMeta[id] = AssetMetadataRecord(
+                                    fileSizeBytes: 0,
+                                    pixelWidth: asset.pixelWidth,
+                                    pixelHeight: asset.pixelHeight,
+                                    duration: asset.mediaType == .video ? asset.duration : 0,
+                                    mediaTypeRaw: asset.mediaType.rawValue,
+                                    mediaSubtypesRaw: asset.mediaSubtypes.rawValue,
+                                    isScreenRecording: screenRecSet.contains(id),
+                                    isRAW: rawSet.contains(id),
+                                    isLivePhoto: asset.mediaSubtypes.contains(.photoLive),
+                                    creationTimestamp: created?.timeIntervalSince1970,
+                                    creationYear: comps?.year,
+                                    creationMonth: comps?.month,
+                                    hasLocation: asset.location != nil,
+                                    nominalFPS: asset.mediaType == .video ? 30 : 0,
+                                    isEnriched: false
+                                )
+                            }
+                        }
+                    }
+                    idx = end
+                }
+            }
+
             var totalBytes: Int64 = 0
             var reclaimable: Int64 = 0
             var reviewedCount = 0
             var shrunkCount = 0
             var videoCount = 0
             var photoCount = 0
+            var screenRecCount = 0
 
-            var idx = 0
-            while idx < total {
-                let end = min(idx + 300, total)
-                autoreleasepool {
-                    for i in idx..<end {
-                        let asset = box.fetchResult.object(at: i)
-                        let id = asset.localIdentifier
-                        ids.append(id)
-                        if reviewed.contains(id) { reviewedCount += 1 }
-                        let isShrunk = compressedIDs.contains(id)
-                        if isShrunk { shrunkCount += 1 }
-                        if asset.mediaType == .video { videoCount += 1 } else { photoCount += 1 }
-
-                        let rec = metaSnapshot[id] ?? AssetMetadataRecord(
-                            fileSizeBytes: 0,
-                            pixelWidth: asset.pixelWidth,
-                            pixelHeight: asset.pixelHeight,
-                            duration: asset.duration,
-                            mediaTypeRaw: asset.mediaType.rawValue,
-                            mediaSubtypesRaw: asset.mediaSubtypes.rawValue,
-                            isScreenRecording: screenRecSet.contains(id),
-                            isRAW: rawSet.contains(id),
-                            isLivePhoto: asset.mediaSubtypes.contains(.photoLive),
-                            creationTimestamp: asset.creationDate?.timeIntervalSince1970,
-                            hasLocation: asset.location != nil,
-                            nominalFPS: asset.mediaType == .video ? 30 : 0,
-                            isEnriched: false
-                        )
-                        totalBytes += rec.fileSizeBytes
-                        reclaimable += rec.estimatedReclaimableBytes(isAlreadyShrunk: isShrunk)
+            for id in ids {
+                if reviewed.contains(id) { reviewedCount += 1 }
+                let isShrunk = compressedIDs.contains(id)
+                if isShrunk { shrunkCount += 1 }
+                if let rec = workingMeta[id] {
+                    totalBytes += rec.fileSizeBytes
+                    reclaimable += rec.estimatedReclaimableBytes(isAlreadyShrunk: isShrunk)
+                    if rec.isVideo {
+                        videoCount += 1
+                        if rec.isScreenRecording || screenRecSet.contains(id) {
+                            screenRecCount += 1
+                        }
+                    } else {
+                        photoCount += 1
                     }
                 }
-                idx = end
             }
 
             let telemetry = BucketTelemetry(
-                totalItems: total,
+                totalItems: ids.count,
                 totalBytes: totalBytes,
                 estimatedReclaimableBytes: reclaimable,
                 reviewedCount: reviewedCount,
                 shrunkCount: shrunkCount,
                 videoCount: videoCount,
-                photoCount: photoCount
+                photoCount: photoCount,
+                screenRecordingCount: screenRecCount
             )
-            return (telemetry, ids)
+
+            let segregation = BucketSegregator.computeAllDimensions(
+                parentBucket: bucket,
+                assetIDs: ids,
+                metadataByID: workingMeta,
+                reviewedIDs: reviewed,
+                compressedOutputIDs: compressedIDs,
+                hasVideos: videoCount > 0,
+                hasPhotos: photoCount > 0
+            )
+
+            return BucketDetailSnapshot(
+                telemetry: telemetry,
+                assetIDs: ids,
+                segregation: segregation
+            )
         }.value
+
+        // Register all emitted sub-folders' asset IDs so opening ANY sub-folder takes ~2 ms!
+        for folders in snapshot.segregation.foldersByDimension.values {
+            for folder in folders {
+                registeredBucketAssetIDs[folder.bucket.id] = folder.assetIDs
+            }
+        }
+        bucketDetailCache[bucket.id] = snapshot
+        return snapshot
+    }
+
+    func buildBucketTelemetry(for bucket: MediaBucket) async -> (telemetry: BucketTelemetry, assetIDs: [String]) {
+        let snapshot = await loadBucketDetailSnapshot(for: bucket)
+        return (snapshot.telemetry, snapshot.assetIDs)
     }
 
     /// Computes live Reclaimable Bloat Radar buckets for the Storage Command Center.
@@ -732,7 +924,7 @@ final class PhotoLibraryStore {
         let compressedIDs = compressedOutputAssetIDs
         let trashedIDs = trashQueueSet
 
-        return await Task.detached(priority: .userInitiated) {
+        let computedTargets: [BloatRadarTarget] = await Task.detached(priority: .userInitiated) {
             var fourK60IDs: [String] = []; var fourK60Bytes: Int64 = 0; var fourK60Reclaim: Int64 = 0
             var screenRecIDs: [String] = []; var screenRecBytes: Int64 = 0; var screenRecReclaim: Int64 = 0
             var rawIDs: [String] = []; var rawBytes: Int64 = 0; var rawReclaim: Int64 = 0
@@ -759,56 +951,65 @@ final class PhotoLibraryStore {
                 targets.append(BloatRadarTarget(
                     id: "bloat:4k",
                     title: "Heavy 4K Videos",
-                    subtitle: "Smart-cap to 2K or 1080p • Keeps native 60fps",
+                    subtitle: "Shrink to 2K or 1080p while keeping smooth native FPS",
                     icon: "video.badge.waveform.fill",
                     accentHex: "#57DCFF",
                     itemCount: fourK60IDs.count,
                     totalBytes: fourK60Bytes,
                     estimatedReclaimableBytes: fourK60Reclaim,
-                    assetIDs: fourK60IDs
+                    assetIDs: fourK60IDs,
+                    mediaScope: .videosOnly
                 ))
             }
             if !screenRecIDs.isEmpty {
                 targets.append(BloatRadarTarget(
                     id: "bloat:screenRecordings",
-                    title: "Unshrunk Screen Recordings",
-                    subtitle: "Tailored 1.4–3.8 Mbps HEVC crushes UI video size",
+                    title: "Large Screen Recordings",
+                    subtitle: "Smart HEVC cuts recording size sharply with crisp text",
                     icon: "record.circle.fill",
                     accentHex: "#FF576B",
                     itemCount: screenRecIDs.count,
                     totalBytes: screenRecBytes,
                     estimatedReclaimableBytes: screenRecReclaim,
-                    assetIDs: screenRecIDs
+                    assetIDs: screenRecIDs,
+                    mediaScope: .screenRecordingsOnly
                 ))
             }
             if !rawIDs.isEmpty {
                 targets.append(BloatRadarTarget(
                     id: "bloat:raw",
-                    title: "Uncompressed RAW / ProRAW",
-                    subtitle: "Display-P3 HEIC cuts 65 MB DNGs down to ~5 MB",
+                    title: "Full-Size RAW / ProRAW",
+                    subtitle: "Convert 65 MB RAW photos to sharp ~5 MB HEIC",
                     icon: "camera.aperture",
                     accentHex: "#FFB83D",
                     itemCount: rawIDs.count,
                     totalBytes: rawBytes,
                     estimatedReclaimableBytes: rawReclaim,
-                    assetIDs: rawIDs
+                    assetIDs: rawIDs,
+                    mediaScope: .photosOnly
                 ))
             }
             if !pngShotIDs.isEmpty {
                 targets.append(BloatRadarTarget(
                     id: "bloat:screenshots",
-                    title: "Oversized PNG & Screenshots",
-                    subtitle: "Convert lossless PNG screenshots to ultra-lean HEIC",
+                    title: "Large PNGs & Screenshots",
+                    subtitle: "Convert heavy PNG captures to compact HEIC",
                     icon: "camera.viewfinder",
                     accentHex: "#38E0B4",
                     itemCount: pngShotIDs.count,
                     totalBytes: pngShotBytes,
                     estimatedReclaimableBytes: pngShotReclaim,
-                    assetIDs: pngShotIDs
+                    assetIDs: pngShotIDs,
+                    mediaScope: .photosOnly
                 ))
             }
             return targets.sorted { $0.estimatedReclaimableBytes > $1.estimatedReclaimableBytes }
         }.value
+
+        for target in computedTargets {
+            registeredBucketAssetIDs[target.id] = target.assetIDs
+        }
+        return computedTargets
     }
 
     // MARK: - Time-Machine Index Builder (Works on Any Bucket)
@@ -1048,6 +1249,10 @@ final class PhotoLibraryStore {
 
     func indexedBytes(for kind: MediaBucketKind) -> Int64 {
         bucketIndexedBytes[kind] ?? 0
+    }
+
+    func reclaimableBytes(for kind: MediaBucketKind) -> Int64 {
+        bucketReclaimableBytes[kind] ?? 0
     }
 
     func reviewedCount(for bucket: MediaBucket, total: Int) -> Int {

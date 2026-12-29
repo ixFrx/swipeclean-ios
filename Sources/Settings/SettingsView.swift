@@ -1,11 +1,10 @@
 import SwiftUI
 
-/// Clean dark-mode Settings screen for SwipeClean v5 Command Center:
-/// - Home Hero Card Display Mode (`Verified v5+` vs `Combined Total`)
+/// Clean OLED dark-mode Settings sheet for SwipeClean v5.1:
 /// - Sticky Default Video Audio (`Unmuted` / `Muted`)
-/// - Compression Studio Defaults + Thermal Cooldown Guard + Background Keep-Alive
-/// - Local Performance Caches (Library Metadata Index & Places Cache)
-/// - Verified Storage Statistics Reset + About SwipeClean v5.0
+/// - Default Compression Quality, Thermal Cooldown Guard, and Background Running
+/// - Local Performance Caches (Library Size Index & Places Cache)
+/// - Verified Storage Counters Reset & About SwipeClean v5.1
 struct SettingsView: View {
     let libraryStore: PhotoLibraryStore
 
@@ -25,18 +24,6 @@ struct SettingsView: View {
             set: { newMuted in
                 HapticsManager.shared.buttonTap()
                 libraryStore.setVideoMuted(newMuted)
-            }
-        )
-    }
-
-    private var heroModeBinding: Binding<HomeHeroDisplayMode> {
-        Binding(
-            get: { libraryStore.compressionSettings.homeHeroDisplayMode },
-            set: { newMode in
-                HapticsManager.shared.buttonTap()
-                var copy = libraryStore.compressionSettings
-                copy.homeHeroDisplayMode = newMode
-                libraryStore.updateCompressionSettings(copy)
             }
         )
     }
@@ -69,44 +56,16 @@ struct SettingsView: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 20) {
-                        // Home Hero Card Display Mode
-                        VStack(alignment: .leading, spacing: 10) {
-                            sectionTitle("HOME COMMAND CENTER")
-                            VStack(alignment: .leading, spacing: 12) {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "chart.bar.doc.horizontal.fill")
-                                        .font(.body.weight(.semibold))
-                                        .foregroundStyle(OLEDTheme.emeraldAccent)
-                                        .frame(width: 28)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("Home Hero Card Mode")
-                                            .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                                        Text("Choose between 100% Verified v5+ exact savings or combined estimate.")
-                                            .font(.caption).foregroundStyle(.white.opacity(0.56))
-                                    }
-                                }
-                                Picker("Home Hero Display Mode", selection: heroModeBinding) {
-                                    ForEach(HomeHeroDisplayMode.allCases) { mode in
-                                        Text(mode.shortTitle).tag(mode)
-                                    }
-                                }
-                                .pickerStyle(.segmented)
-                            }
-                            .padding(16)
-                            .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
-                        }
-
                         // Video Playback Audio
                         VStack(alignment: .leading, spacing: 10) {
-                            sectionTitle("VIDEO PLAYBACK")
+                            sectionTitle("Video Playback")
                             VStack(alignment: .leading, spacing: 12) {
                                 HStack(spacing: 12) {
                                     Image(systemName: libraryStore.isVideoMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                                         .font(.body.weight(.semibold)).foregroundStyle(OLEDTheme.cyanAccent).frame(width: 28)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text("Default Video Audio").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                                        Text("Stays synced whenever you toggle sound on any video card.").font(.caption).foregroundStyle(.white.opacity(0.56))
+                                        Text("Stays remembered whenever you tap Mute or Unmute on a video.").font(.caption).foregroundStyle(.white.opacity(0.56))
                                     }
                                 }
                                 Picker("Default Video Audio", selection: videoAudioBinding) {
@@ -120,9 +79,9 @@ struct SettingsView: View {
                             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
                         }
 
-                        // Compression Studio & Wave Engine
+                        // Compression & Background Safety
                         VStack(alignment: .leading, spacing: 10) {
-                            sectionTitle("COMPRESSION STUDIO & WAVES")
+                            sectionTitle("Shrinking & Background")
                             VStack(spacing: 12) {
                                 Button {
                                     HapticsManager.shared.buttonTap()
@@ -134,8 +93,8 @@ struct SettingsView: View {
                                             .frame(width: 32, height: 32)
                                             .background(OLEDTheme.cyanAccent.opacity(0.16), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text("Customize Quality & Controls").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                                            Text(libraryStore.compressionSettings.compactSummaryTag).font(.caption2).foregroundStyle(.white.opacity(0.56))
+                                            Text("Default Quality Settings").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                                            Text(libraryStore.compressionSettings.summaryTag(for: .mixed)).font(.caption2).foregroundStyle(.white.opacity(0.56))
                                         }
                                         Spacer()
                                         Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.white.opacity(0.32))
@@ -146,7 +105,7 @@ struct SettingsView: View {
 
                                 Divider().background(Color.white.opacity(0.08))
 
-                                Toggle("Thermal Cooldown Guard", isOn: thermalGuardBinding)
+                                Toggle("Pause Briefly If iPhone Warms Up", isOn: thermalGuardBinding)
                                     .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                                     .tint(OLEDTheme.amberAccent)
 
@@ -163,13 +122,13 @@ struct SettingsView: View {
 
                         // Local Performance Caches
                         VStack(alignment: .leading, spacing: 10) {
-                            sectionTitle("LOCAL PERFORMANCE INDEX")
+                            sectionTitle("Local Speed Caches")
                             VStack(spacing: 0) {
                                 cacheRow(
                                     icon: "internaldrive.fill",
                                     accent: OLEDTheme.cyanAccent,
-                                    title: "Library Metadata Index",
-                                    subtitle: "\(cachedIndexEntries.formatted()) assets cached locally",
+                                    title: "Library Size Index",
+                                    subtitle: "\(cachedIndexEntries.formatted()) items cached on device",
                                     isEmpty: cachedIndexEntries == 0
                                 ) { showClearSizeCacheConfirm = true }
 
@@ -178,8 +137,8 @@ struct SettingsView: View {
                                 cacheRow(
                                     icon: "mappin.and.ellipse",
                                     accent: OLEDTheme.amberAccent,
-                                    title: "Places Geocode Cache",
-                                    subtitle: "\(cachedPlacesEntries.formatted()) locations cached locally",
+                                    title: "Places City Cache",
+                                    subtitle: "\(cachedPlacesEntries.formatted()) locations cached",
                                     isEmpty: cachedPlacesEntries == 0
                                 ) { showClearPlacesCacheConfirm = true }
                             }
@@ -187,9 +146,9 @@ struct SettingsView: View {
                             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
                         }
 
-                        // Verified Storage Stats Reset
+                        // Storage Stats Reset
                         VStack(alignment: .leading, spacing: 10) {
-                            sectionTitle("VERIFIED STORAGE LEDGER")
+                            sectionTitle("Storage Counters")
                             HStack(spacing: 12) {
                                 Image(systemName: "checkmark.seal.fill")
                                     .font(.subheadline.weight(.semibold)).foregroundStyle(OLEDTheme.emeraldAccent)
@@ -197,7 +156,7 @@ struct SettingsView: View {
                                     .background(OLEDTheme.emeraldAccent.opacity(0.16), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(ByteSizeFormatter.formatHero(libraryStore.verifiedTotalBytesFreed)) Verified Freed")
+                                    Text("\(ByteSizeFormatter.formatHero(libraryStore.verifiedTotalBytesFreed)) Freed")
                                         .font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
                                     Text("\(ByteSizeFormatter.format(libraryStore.verifiedDeletedBytes)) deleted • \(ByteSizeFormatter.format(libraryStore.verifiedShrunkNetBytes)) shrunk • \(libraryStore.verifiedItemsCleaned.formatted()) cleaned")
                                         .font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.55)).lineLimit(2)
@@ -221,12 +180,12 @@ struct SettingsView: View {
                             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
                         }
 
-                        // About v5.0
+                        // About v5.1
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text("SwipeClean Command Center").font(.subheadline.weight(.bold)).foregroundStyle(.white)
+                                Text("SwipeClean").font(.subheadline.weight(.bold)).foregroundStyle(.white)
                                 Spacer()
-                                Text("v5.0").font(.caption.weight(.bold).monospacedDigit()).foregroundStyle(OLEDTheme.cyanAccent)
+                                Text("v5.1").font(.caption.weight(.bold).monospacedDigit()).foregroundStyle(OLEDTheme.cyanAccent)
                             }
                             Text("100% on-device photo, video, screen recording, ProRAW, and file cleaning. Zero third-party packages; your media never leaves your iPhone.")
                                 .font(.caption).foregroundStyle(.white.opacity(0.54))
@@ -254,12 +213,13 @@ struct SettingsView: View {
                 settings: Binding(
                     get: { libraryStore.compressionSettings },
                     set: { libraryStore.updateCompressionSettings($0) }
-                )
+                ),
+                mediaScope: .mixed
             )
         }
         .task { await refreshCounts() }
-        .confirmationDialog("Rebuild Library Metadata Index?", isPresented: $showClearSizeCacheConfirm, titleVisibility: .visible) {
-            Button("Clear & Rebuild Index", role: .destructive) {
+        .confirmationDialog("Rebuild Library Size Index?", isPresented: $showClearSizeCacheConfirm, titleVisibility: .visible) {
+            Button("Clear & Rebuild", role: .destructive) {
                 Task {
                     await libraryStore.clearFileSizeCache()
                     await refreshCounts()
@@ -267,7 +227,7 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("File sizes and codec metadata will re-index in the background. Reviewed progress, Wave Plans, and Trash Queue are untouched.")
+            Text("File sizes will re-measure in the background. Reviewed progress, Wave checklists, and Trash Queue stay safe.")
         }
         .confirmationDialog("Clear Places Cache?", isPresented: $showClearPlacesCacheConfirm, titleVisibility: .visible) {
             Button("Clear Places Cache", role: .destructive) {
@@ -278,19 +238,19 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .alert("Reset Verified v5+ Stats?", isPresented: $showResetStatsAlert) {
-            Button("Reset Verified Counters", role: .destructive) {
+        .alert("Reset Storage Counters?", isPresented: $showResetStatsAlert) {
+            Button("Reset Counters", role: .destructive) {
                 HapticsManager.shared.buttonTap()
                 libraryStore.resetVerifiedStorageStats()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Resets Verified Deleted, Verified Shrunk, Items Cleaned, and Cleanup Ledger back to 0. Legacy Archive, reviewed history, Wave Plans, and Trash Queue stay safe.")
+            Text("Resets Freed, Deleted, Shrunk, Cleaned count, and History back to 0. Reviewed history, Wave checklists, and Trash Queue stay safe.")
         }
     }
 
     private func sectionTitle(_ text: String) -> some View {
-        Text(text).font(.caption2.weight(.bold)).tracking(0.8).foregroundStyle(.white.opacity(0.48)).padding(.horizontal, 4)
+        Text(text).font(.subheadline.weight(.bold)).foregroundStyle(.white.opacity(0.62)).padding(.horizontal, 4)
     }
 
     private func cacheRow(icon: String, accent: Color, title: String, subtitle: String, isEmpty: Bool, onClear: @escaping () -> Void) -> some View {

@@ -13,8 +13,6 @@ struct SwipeDeckView: View {
     let bucket: MediaBucket
     let libraryStore: PhotoLibraryStore
 
-    @Environment(\.dismiss) private var dismiss
-
     @State private var viewModel: SwipeDeckViewModel
     @State private var programmaticDecision: SwipeDecision?
     @State private var showTrashSheet = false
@@ -48,7 +46,7 @@ struct SwipeDeckView: View {
             Color.black.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                topBar
+                filterControlsBar
                 progressStrip
 
                 if viewModel.isRunningBackgroundIndexScan {
@@ -83,7 +81,51 @@ struct SwipeDeckView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: viewModel.isRunningBackgroundIndexScan)
         .animation(.spring(response: 0.26, dampingFraction: 0.84), value: viewModel.activeAsset?.localIdentifier)
-        .toolbar(.hidden, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Color.black, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 1) {
+                    Text(bucket.title)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text("\(viewModel.currentDisplayPosition.formatted()) / \(viewModel.totalCount.formatted())")
+                        .font(.caption2.monospacedDigit().weight(.medium))
+                        .foregroundStyle(.white.opacity(0.58))
+                }
+            }
+
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    if let asset = viewModel.activeAsset {
+                        Button { assetForXRay = asset } label: {
+                            Label("Media Info & Specs", systemImage: "info.circle")
+                        }
+                    }
+                    if viewModel.sortOrder == .randomized {
+                        Button { viewModel.reshuffle() } label: {
+                            Label("Re-Shuffle Deck", systemImage: "shuffle")
+                        }
+                    }
+                    Button(role: .destructive) { showResetConfirmation = true } label: {
+                        Label("Reset Reviewed Progress", systemImage: "arrow.counterclockwise")
+                    }
+                    .disabled(viewModel.reviewedCount == 0)
+
+                    if libraryStore.isLimitedAccess {
+                        Button { showLimitedPicker = true } label: {
+                            Label("Select More Photos…", systemImage: "photo.badge.plus")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+        }
         .onAppear { viewModel.loadIfNeeded() }
         .task(id: viewModel.activeAsset?.localIdentifier) { await refreshActivePhotoBadge() }
         .onChange(of: libraryStore.libraryChangeRevision) { _, _ in viewModel.syncWithLibraryRevisionIfNeeded() }
@@ -176,35 +218,10 @@ struct SwipeDeckView: View {
         }
     }
 
-    // MARK: - Top Bar
+    // MARK: - Compact Filter & Sort Strip (Under Native iOS Navigation Bar)
 
-    private var topBar: some View {
-        HStack(spacing: 7) {
-            Button {
-                HapticsManager.shared.buttonTap()
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(Color.white.opacity(0.10), in: Circle())
-            }
-            .buttonStyle(.plain)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(bucket.title)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-
-                Text("\(viewModel.currentDisplayPosition.formatted()) / \(viewModel.totalCount.formatted())")
-                    .font(.caption2.monospacedDigit().weight(.medium))
-                    .foregroundStyle(.white.opacity(0.58))
-            }
-
-            Spacer(minLength: 4)
-
+    private var filterControlsBar: some View {
+        HStack(spacing: 8) {
             // Time-Machine Jump Pill
             if bucket.bucketKind != .heavyDay {
                 HStack(spacing: 0) {
@@ -212,7 +229,7 @@ struct SwipeDeckView: View {
                         HapticsManager.shared.buttonTap()
                         showTimeMachineSheet = true
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             Image(systemName: "clock.arrow.circlepath")
                                 .font(.caption2.weight(.bold))
                             Text(viewModel.timeFilter.chipTitle)
@@ -220,9 +237,9 @@ struct SwipeDeckView: View {
                                 .lineLimit(1)
                         }
                         .foregroundStyle(viewModel.timeFilter.isActive ? .black : .white.opacity(0.92))
-                        .padding(.leading, 9)
-                        .padding(.trailing, viewModel.timeFilter.isActive ? 5 : 9)
-                        .padding(.vertical, 7)
+                        .padding(.leading, 10)
+                        .padding(.trailing, viewModel.timeFilter.isActive ? 5 : 10)
+                        .padding(.vertical, 6)
                     }
                     .buttonStyle(.plain)
 
@@ -232,7 +249,7 @@ struct SwipeDeckView: View {
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(.black.opacity(0.75))
                                 .padding(.trailing, 7)
-                                .padding(.vertical, 7)
+                                .padding(.vertical, 6)
                         }
                         .buttonStyle(.plain)
                     }
@@ -241,6 +258,8 @@ struct SwipeDeckView: View {
                     Capsule().fill(viewModel.timeFilter.isActive ? bucket.accentColor : Color.white.opacity(0.10))
                 )
             }
+
+            Spacer(minLength: 4)
 
             // 5-Mode Sort Menu
             Menu {
@@ -263,7 +282,7 @@ struct SwipeDeckView: View {
                     }
                 }
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Image(systemName: viewModel.sortOrder.systemImage)
                         .font(.caption2.weight(.bold))
                     Text(viewModel.sortOrder.shortTitle)
@@ -271,44 +290,14 @@ struct SwipeDeckView: View {
                         .lineLimit(1)
                 }
                 .foregroundStyle(.white.opacity(0.92))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
                 .background(Color.white.opacity(0.10), in: Capsule())
             }
-
-            // Options Menu
-            Menu {
-                if let asset = viewModel.activeAsset {
-                    Button { assetForXRay = asset } label: {
-                        Label("Media X-Ray Info", systemImage: "info.circle")
-                    }
-                }
-                if viewModel.sortOrder == .randomized {
-                    Button { viewModel.reshuffle() } label: {
-                        Label("Re-Shuffle Deck", systemImage: "shuffle")
-                    }
-                }
-                Button(role: .destructive) { showResetConfirmation = true } label: {
-                    Label("Reset Reviewed Progress", systemImage: "arrow.counterclockwise")
-                }
-                .disabled(viewModel.reviewedCount == 0)
-
-                if libraryStore.isLimitedAccess {
-                    Button { showLimitedPicker = true } label: {
-                        Label("Select More Photos…", systemImage: "photo.badge.plus")
-                    }
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(Color.white.opacity(0.10), in: Circle())
-            }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 9)
+        .padding(.horizontal, 14)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
     }
 
     private var progressStrip: some View {
@@ -1638,7 +1627,7 @@ struct DeckTimeMachineSheet: View {
                     dismiss()
                 } label: {
                     HStack(spacing: 8) {
-                        Text("\(stats.year)").font(.headline.weight(.bold).monospacedDigit()).foregroundStyle(.white)
+                        Text(String(stats.year)).font(.headline.weight(.bold).monospacedDigit()).foregroundStyle(.white)
                         Text("\(stats.totalCount.formatted()) items").font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.56))
                     }
                 }

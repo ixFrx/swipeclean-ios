@@ -11,7 +11,7 @@ private enum GridSortMode: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .largest: return "Largest"
-        case .highestBloat: return "Highest Bloat"
+        case .highestBloat: return "Biggest Savings"
         case .newest: return "Newest"
         case .oldest: return "Oldest"
         }
@@ -392,8 +392,8 @@ struct GridBrowserView: View {
     private func loadAndSortIDs() async {
         isLoading = true
         let baseIDs: [String]
-        if let explicit = bucket.assetIdentifiers {
-            baseIDs = explicit
+        if let registered = libraryStore.registeredAssetIDs(forBucketID: bucket.id) {
+            baseIDs = registered
         } else {
             let out = await libraryStore.buildBucketTelemetry(for: bucket)
             baseIDs = out.assetIDs
