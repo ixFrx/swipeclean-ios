@@ -131,7 +131,7 @@ enum VisionDuplicateScanner {
                         if let cached = cachedFileSizes[assetID], cached > 0 {
                             bytes = cached
                         } else {
-                            let computed = FileSizeCacheStore.computeAssetByteSize(asset)
+                            let computed = LibraryIndexEngine.computeAssetByteSize(asset)
                             bytes = computed
                             if computed > 0 {
                                 newlyComputedSizes[assetID] = computed

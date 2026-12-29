@@ -1,0 +1,908 @@
+import AVFoundation
+import CoreMedia
+import Photos
+import SwiftUI
+
+// MARK: - Single-Video Trim + 60fps HEVC Shrink Sheet
+
+private struct TrimPreviewPlayerView: UIViewRepresentable {
+    let player: AVPlayer?
+    func makeUIView(context: Context) -> HostView {
+        let view = HostView()
+        view.backgroundColor = .black
+        view.playerLayer?.videoGravity = .resizeAspect
+        return view
+    }
+    func updateUIView(_ uiView: HostView, context: Context) {
+        if uiView.playerLayer?.player !== player { uiView.playerLayer?.player = player }
+    }
+    final class HostView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer? { layer as? AVPlayerLayer }
+    }
+}
+
+struct VideoCompressSheet: View {
+    let asset: PHAsset
+    let libraryStore: PhotoLibraryStore
+    let targetAlbumID: String?
+    let onOriginalQueued: (() -> Void)?
+
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var specs: VideoSourceSpecs?
+    @State private var selectedPreset: VideoCompressionPreset = .fullHD1080p
+    @State private var phase: SheetPhase = .loadingSpecs
+    @State private var queuedOriginal = false
+    @State private var cancellationHandle = CompressionCancellationHandle()
+    @State private var activeTask: Task<Void, Never>?
+
+    @State private var filmstrip: [UIImage] = []
+    @State private var isLoadingFilmstrip = true
+    @State private var trimStart: Double = 0
+    @State private var trimEnd: Double = 1
+    @State private var totalDuration: Double = 1
+    @State private var previewPlayer: AVPlayer?
+    @State private var isPlayingPreview = false
+    @State private var playheadSeconds: Double = 0
+    @State private var previewTimeObserver: Any?
+
+    private enum SheetPhase {
+        case loadingSpecs, ready
+        case downloading(Double)
+        case transcoding(Double)
+        case saving
+        case completed(originalBytes: Int64, compressedBytes: Int64, preservedFPS: Double, originalDuration: TimeInterval, outputDuration: TimeInterval)
+        case skipped(reason: String, originalBytes: Int64, attemptedBytes: Int64?)
+        case failed(String)
+
+        var isRunning: Bool {
+            switch self {
+            case .downloading, .transcoding, .saving: return true
+            default: return false
+            }
+        }
+    }
+
+    init(asset: PHAsset, libraryStore: PhotoLibraryStore, targetAlbumID: String? = nil, onOriginalQueued: (() -> Void)? = nil) {
+        self.asset = asset
+        self.libraryStore = libraryStore
+        self.targetAlbumID = targetAlbumID
+        self.onOriginalQueued = onOriginalQueued
+        let initialDur = max(asset.duration, 0.5)
+        _totalDuration = State(initialValue: initialDur)
+        _trimEnd = State(initialValue: initialDur)
+    }
+
+    private var isTrimmed: Bool { trimStart > 0.05 || trimEnd < (totalDuration - 0.05) }
+    private var trimmedDuration: Double { max(0.5, trimEnd - trimStart) }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        sourceSpecsCard
+                        switch phase {
+                        case .loadingSpecs:
+                            HStack(spacing: 12) {
+                                ProgressView().tint(.white)
+                                Text("Inspecting video stream…").font(.subheadline).foregroundStyle(.white.opacity(0.68))
+                            }
+                            .frame(maxWidth: .infinity).padding(.vertical, 28)
+
+                        case .ready:
+                            trimRangeSection
+                            presetSelectionSection
+                            Button { startCompression() } label: {
+                                Label(isTrimmed ? "Trim, Shrink & Save Copy" : "Shrink & Save Copy", systemImage: "sparkles")
+                                    .font(.headline.weight(.bold)).foregroundStyle(.black)
+                                    .frame(maxWidth: .infinity).padding(.vertical, 16)
+                                    .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                        case .downloading(let p):
+                            progressView(title: "Downloading from iCloud…", subtitle: "Fetching full clip before hardware HEVC encode", progress: p)
+                        case .transcoding(let p):
+                            progressView(title: isTrimmed ? "Trimming & Shrinking…" : "Shrinking Video (HEVC)…",
+                                         subtitle: specs?.isScreenRecording == true ? "Screen Recording UI HEVC profile active" : "Single-pass hardware encode • Native FPS preserved",
+                                         progress: p)
+                        case .saving:
+                            progressView(title: "Saving to Photo Library…", subtitle: "Preserving date, GPS, favorites & albums", progress: 1.0)
+                        case .completed(let orig, let comp, let fps, let origDur, let outDur):
+                            completedView(orig: orig, comp: comp, fps: fps, origDur: origDur, outDur: outDur)
+                        case .skipped(let reason, let orig, let attempted):
+                            skippedView(reason: reason, orig: orig, attempted: attempted)
+                        case .failed(let msg):
+                            failedView(message: msg)
+                        }
+                    }
+                    .padding(18)
+                }
+            }
+            .navigationTitle(specs?.isScreenRecording == true ? "Shrink Recording" : "Trim & Shrink Video")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Color.black, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(phase.isRunning ? "Cancel" : "Done") {
+                        if phase.isRunning { cancelCompression() } else { dismiss() }
+                    }
+                    .fontWeight(.semibold).foregroundStyle(.white)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .interactiveDismissDisabled(phase.isRunning)
+        .task { await loadSpecsAndFilmstrip() }
+        .onDisappear { teardownPreviewPlayer(); cancellationHandle.cancel(); activeTask?.cancel() }
+    }
+
+    private var sourceSpecsCard: some View {
+        let isRec = specs?.isScreenRecording == true
+        return HStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill((isRec ? OLEDTheme.coralAccent : OLEDTheme.cyanAccent).opacity(0.20))
+                    .frame(width: 48, height: 48)
+                Image(systemName: isRec ? "record.circle.fill" : "arrow.down.right.and.arrow.up.left")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundStyle(isRec ? OLEDTheme.coralAccent : OLEDTheme.cyanAccent)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(isRec ? "Screen Recording (UI HEVC Optimized)" : "Source Video")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(isRec ? OLEDTheme.coralAccent : .white.opacity(0.55))
+                Text(specs?.summaryLine ?? "\(asset.pixelWidth)×\(asset.pixelHeight) • \(ByteSizeFormatter.formatDuration(asset.duration))")
+                    .font(.subheadline.weight(.bold).monospacedDigit())
+                    .foregroundStyle(.white)
+                Text("Duration \(Self.formatPrecise(specs?.duration ?? asset.duration)) • Keeps metadata & albums")
+                    .font(.caption).foregroundStyle(.white.opacity(0.58))
+            }
+            Spacer()
+        }
+        .padding(14)
+        .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
+    }
+
+    private var trimRangeSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Trim Clip (Optional)", systemImage: "scissors")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.75))
+                Spacer()
+                if isTrimmed {
+                    Button("Reset Trim") {
+                        HapticsManager.shared.buttonTap()
+                        trimStart = 0; trimEnd = totalDuration; seekPreview(to: 0)
+                    }
+                    .font(.caption.weight(.bold)).foregroundStyle(OLEDTheme.cyanAccent).buttonStyle(.plain)
+                }
+            }
+
+            if let player = previewPlayer {
+                ZStack(alignment: .bottomTrailing) {
+                    TrimPreviewPlayerView(player: player)
+                        .frame(height: 160)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .onTapGesture { togglePreviewPlayback() }
+
+                    Button { togglePreviewPlayback() } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: isPlayingPreview ? "pause.fill" : "play.fill").font(.caption2.weight(.bold))
+                            Text(isPlayingPreview ? "Pause" : "Preview Cut").font(.caption2.weight(.bold))
+                        }
+                        .foregroundStyle(.white).padding(.horizontal, 11).padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain).padding(10)
+                }
+            }
+
+            TrimFilmstripSlider(
+                thumbnails: filmstrip,
+                isLoading: isLoadingFilmstrip,
+                totalDuration: totalDuration,
+                trimStart: $trimStart,
+                trimEnd: $trimEnd,
+                playheadSeconds: playheadSeconds,
+                onScrubTime: { sec in pausePreview(); seekPreview(to: sec) }
+            )
+            .frame(height: 54)
+
+            HStack {
+                tsChip("START", Self.formatPrecise(trimStart))
+                Spacer()
+                tsChip("NEW DURATION", Self.formatPrecise(trimmedDuration), accent: true)
+                Spacer()
+                tsChip("END", Self.formatPrecise(trimEnd))
+            }
+        }
+        .padding(14)
+        .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func tsChip(_ label: String, _ value: String, accent: Bool = false) -> some View {
+        VStack(spacing: 2) {
+            Text(label).font(.system(size: 9, weight: .bold)).tracking(0.6).foregroundStyle(.white.opacity(0.45))
+            Text(value).font(.caption.weight(.bold).monospacedDigit()).foregroundStyle(accent ? OLEDTheme.cyanAccent : .white)
+        }
+    }
+
+    private var presetSelectionSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Output Resolution (Original FPS Preserved)")
+                .font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.65))
+            if let specs {
+                ForEach(VideoCompressionPreset.allCases) { preset in
+                    let enabled = preset.isEnabled(for: specs, isTrimmed: isTrimmed, settings: libraryStore.compressionSettings)
+                    let isSelected = selectedPreset == preset
+                    Button {
+                        guard enabled else { return }
+                        HapticsManager.shared.buttonTap()
+                        selectedPreset = preset
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .foregroundStyle(!enabled ? .white.opacity(0.18) : (isSelected ? OLEDTheme.cyanAccent : .white.opacity(0.35)))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("\(preset.title) • Keep Original FPS")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(enabled ? .white : .white.opacity(0.35))
+                                Text(enabled ? "\(preset.bitrateLabel(for: specs, settings: libraryStore.compressionSettings)) • Keeps \(specs.formattedFPS)" : "Source is already at or below \(preset.title)")
+                                    .font(.caption).foregroundStyle(enabled ? .white.opacity(0.6) : .white.opacity(0.3))
+                            }
+                            Spacer()
+                        }
+                        .padding(14)
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(isSelected && enabled ? OLEDTheme.cyanAccent.opacity(0.14) : OLEDTheme.cardSurface)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(isSelected && enabled ? OLEDTheme.cyanAccent.opacity(0.65) : OLEDTheme.hairline, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain).disabled(!enabled)
+                }
+            }
+        }
+    }
+
+    private func progressView(title: String, subtitle: String, progress: Double) -> some View {
+        VStack(spacing: 16) {
+            VStack(spacing: 8) {
+                HStack {
+                    Text(title).font(.headline).foregroundStyle(.white)
+                    Spacer()
+                    Text("\(Int(min(max(progress, 0), 1) * 100))%").font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(OLEDTheme.cyanAccent)
+                }
+                ProgressView(value: min(max(progress, 0), 1)).tint(OLEDTheme.cyanAccent)
+                Text(subtitle).font(.caption).foregroundStyle(.white.opacity(0.6)).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(16)
+            .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+
+            Button(role: .destructive) { cancelCompression() } label: {
+                Text("Cancel Compression").font(.subheadline.weight(.semibold)).foregroundStyle(OLEDTheme.coralAccent)
+                    .frame(maxWidth: .infinity).padding(.vertical, 13)
+                    .background(OLEDTheme.coralAccent.opacity(0.15), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func completedView(orig: Int64, comp: Int64, fps: Double, origDur: TimeInterval, outDur: TimeInterval) -> some View {
+        let saved = max(0, orig - comp)
+        let pct = orig > 0 ? Int((Double(saved) / Double(orig) * 100.0).rounded()) : 0
+        let inTrash = libraryStore.trashQueueSet.contains(asset.localIdentifier) || queuedOriginal
+
+        return VStack(spacing: 16) {
+            VStack(spacing: 10) {
+                SweepBotView(mood: .celebrating, size: 130)
+                Text("Compressed Copy Saved!").font(.title3.bold()).foregroundStyle(.white)
+                Text("\(ByteSizeFormatter.format(orig)) → \(ByteSizeFormatter.format(comp))").font(.headline.monospacedDigit()).foregroundStyle(.white)
+                if abs(origDur - outDur) > 0.2 {
+                    Text("Duration \(Self.formatPrecise(origDur)) → \(Self.formatPrecise(outDur))")
+                        .font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(OLEDTheme.cyanAccent)
+                }
+                Text("Saved \(ByteSizeFormatter.format(saved)) (\(pct)%) • \(Int(fps.rounded())) fps kept")
+                    .font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(OLEDTheme.emeraldAccent)
+            }
+            .frame(maxWidth: .infinity).padding(18)
+            .background(Color(red: 0.08, green: 0.11, blue: 0.10), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+
+            if !inTrash {
+                Button {
+                    HapticsManager.shared.buttonTap()
+                    libraryStore.queueAssetsForTrash([asset.localIdentifier])
+                    queuedOriginal = true
+                    onOriginalQueued?()
+                } label: {
+                    Label("Queue Original for Trash", systemImage: "trash.fill")
+                        .font(.headline.weight(.bold)).foregroundStyle(.white)
+                        .frame(maxWidth: .infinity).padding(.vertical, 15)
+                        .background(OLEDTheme.coralAccent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button { dismiss() } label: {
+                Text("Done").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity).padding(.vertical, 13)
+                    .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func skippedView(reason: String, orig: Int64, attempted: Int64?) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "checkmark.seal.fill").font(.system(size: 36)).foregroundStyle(OLEDTheme.cyanAccent)
+            Text(reason).font(.headline).foregroundStyle(.white).multilineTextAlignment(.center)
+            Text(attempted.map { "Output (\(ByteSizeFormatter.format($0))) did not save at least 5% over \(ByteSizeFormatter.format(orig)), so nothing was saved." } ?? "Already lean HEVC without needing recompression.")
+                .font(.footnote).foregroundStyle(.white.opacity(0.68)).multilineTextAlignment(.center)
+            Button { phase = .ready } label: {
+                Text("Try Lower Resolution or Trim").font(.subheadline.weight(.semibold)).foregroundStyle(.black)
+                    .frame(maxWidth: .infinity).padding(.vertical, 13)
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(18).background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func failedView(message: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 34)).foregroundStyle(OLEDTheme.amberAccent)
+            Text("Compression Failed").font(.headline).foregroundStyle(.white)
+            Text(message).font(.footnote).foregroundStyle(.white.opacity(0.68)).multilineTextAlignment(.center)
+            Button { phase = .ready } label: {
+                Text("Try Again").font(.subheadline.weight(.semibold)).foregroundStyle(.black)
+                    .frame(maxWidth: .infinity).padding(.vertical, 13)
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(18).background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func loadSpecsAndFilmstrip() async {
+        let knownBytes = libraryStore.cachedFileSize(for: asset.localIdentifier)
+        let isRec = libraryStore.isScreenRecording(asset)
+        if let loaded = try? await VideoCompressorService.inspectSpecs(
+            for: asset,
+            knownByteSize: knownBytes,
+            isKnownScreenRecording: isRec,
+            cancellation: cancellationHandle
+        ) {
+            specs = loaded
+            let dur = max(loaded.duration, 0.5)
+            totalDuration = dur; trimStart = 0; trimEnd = dur; playheadSeconds = 0
+            if VideoCompressionPreset.fullHD1080p.isEnabled(for: loaded) { selectedPreset = .fullHD1080p }
+            else if VideoCompressionPreset.qhd1440p.isEnabled(for: loaded) { selectedPreset = .qhd1440p }
+            else { selectedPreset = .hd720p }
+        }
+        phase = .ready
+
+        let preview = await VideoCompressorService.loadTrimPreviewAndFilmstrip(for: asset, frameCount: 9, cancellation: cancellationHandle)
+        guard !Task.isCancelled else { return }
+        filmstrip = preview.thumbnails; isLoadingFilmstrip = false
+        if let item = preview.playerItem { setupPreviewPlayer(with: item) }
+    }
+
+    private func setupPreviewPlayer(with item: AVPlayerItem) {
+        teardownPreviewPlayer()
+        let p = AVPlayer(playerItem: item)
+        p.isMuted = libraryStore.isVideoMuted
+        previewTimeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.05, preferredTimescale: 600), queue: .main) { time in
+            Task { @MainActor in
+                let sec = time.seconds
+                guard sec.isFinite else { return }
+                playheadSeconds = sec
+                if isPlayingPreview && sec >= trimEnd { seekPreview(to: trimStart); previewPlayer?.play() }
+            }
+        }
+        previewPlayer = p
+    }
+
+    private func togglePreviewPlayback() {
+        guard let p = previewPlayer else { return }
+        HapticsManager.shared.buttonTap()
+        if isPlayingPreview { pausePreview() } else {
+            if !libraryStore.isVideoMuted {
+                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+                try? AVAudioSession.sharedInstance().setActive(true)
+            }
+            p.isMuted = libraryStore.isVideoMuted
+            if playheadSeconds < trimStart || playheadSeconds >= (trimEnd - 0.1) { seekPreview(to: trimStart) }
+            isPlayingPreview = true; p.play()
+        }
+    }
+
+    private func pausePreview() { isPlayingPreview = false; previewPlayer?.pause() }
+    private func seekPreview(to seconds: Double) {
+        let clamped = min(max(seconds, 0), totalDuration)
+        playheadSeconds = clamped
+        previewPlayer?.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+    private func teardownPreviewPlayer() {
+        isPlayingPreview = false
+        if let p = previewPlayer {
+            p.pause()
+            if let obs = previewTimeObserver { p.removeTimeObserver(obs); previewTimeObserver = nil }
+            p.replaceCurrentItem(with: nil)
+        }
+        previewPlayer = nil
+    }
+
+    private func startCompression() {
+        HapticsManager.shared.buttonTap()
+        pausePreview()
+        cancellationHandle = CompressionCancellationHandle()
+        phase = .transcoding(0)
+
+        let preset = selectedPreset
+        let knownBytes = specs?.fileSizeBytes ?? libraryStore.cachedFileSize(for: asset.localIdentifier) ?? 0
+        let isRec = specs?.isScreenRecording ?? libraryStore.isScreenRecording(asset)
+        let handle = cancellationHandle
+        let settings = libraryStore.compressionSettings
+        let trim: CMTimeRange? = isTrimmed ? CMTimeRange(start: CMTime(seconds: trimStart, preferredTimescale: 600), duration: CMTime(seconds: trimmedDuration, preferredTimescale: 600)) : nil
+
+        activeTask = Task {
+            do {
+                let result = try await VideoCompressorService.compressAndSave(
+                    phAsset: asset,
+                    preset: preset,
+                    settings: settings,
+                    isKnownScreenRecording: isRec,
+                    trimRange: trim,
+                    targetAlbumID: targetAlbumID,
+                    knownOriginalBytes: knownBytes,
+                    cancellation: handle
+                ) { prog in
+                    Task { @MainActor in
+                        switch prog {
+                        case .downloadingFromCloud(let v): phase = .downloading(v)
+                        case .transcoding(let v): phase = .transcoding(v)
+                        case .savingToLibrary: phase = .saving
+                        }
+                    }
+                }
+
+                switch result {
+                case .saved(let orig, let comp, let fps, let origDur, let outDur, let createdID):
+                    libraryStore.recordCompressionSaved(
+                        originalAssetID: asset.localIdentifier,
+                        createdAssetID: createdID,
+                        category: isRec ? .screenRecordings : .videos,
+                        originalBytes: orig,
+                        compressedBytes: comp,
+                        recordLedgerNow: true,
+                        ledgerTitle: isRec ? "Shrink Screen Recording" : "Shrink Video"
+                    )
+                    HapticsManager.shared.celebrationSequence()
+                    phase = .completed(originalBytes: orig, compressedBytes: comp, preservedFPS: fps, originalDuration: origDur, outputDuration: outDur)
+
+                case .skipped(let reason, let orig, let attempted):
+                    phase = .skipped(reason: reason, originalBytes: orig, attemptedBytes: attempted)
+                }
+            } catch is CancellationError {
+                phase = .ready
+            } catch {
+                HapticsManager.shared.deletionFailed()
+                phase = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func cancelCompression() {
+        HapticsManager.shared.buttonTap()
+        cancellationHandle.cancel(); activeTask?.cancel(); activeTask = nil; phase = .ready
+    }
+
+    private static func formatPrecise(_ seconds: Double) -> String {
+        guard seconds.isFinite && seconds >= 0 else { return "0:00.0" }
+        let m = Int(seconds) / 60
+        return String(format: "%d:%04.1f", m, seconds - Double(m * 60))
+    }
+}
+
+private struct TrimFilmstripSlider: View {
+    let thumbnails: [UIImage]
+    let isLoading: Bool
+    let totalDuration: Double
+    @Binding var trimStart: Double
+    @Binding var trimEnd: Double
+    let playheadSeconds: Double
+    let onScrubTime: (Double) -> Void
+
+    private let handleWidth: CGFloat = 18
+    private let minClipSeconds: Double = 0.5
+
+    var body: some View {
+        GeometryReader { geo in
+            let totalWidth = max(geo.size.width, handleWidth * 2 + 10)
+            let usableWidth = max(1, totalWidth - handleWidth * 2)
+            let safeTotal = max(totalDuration, 0.5)
+            let startX = min(max(trimStart / safeTotal, 0), 1) * usableWidth
+            let endX = min(max(trimEnd / safeTotal, 0), 1) * usableWidth
+            let playFrac = min(max(playheadSeconds / safeTotal, 0), 1)
+
+            ZStack(alignment: .leading) {
+                HStack(spacing: 0) {
+                    if thumbnails.isEmpty {
+                        Rectangle().fill(Color(red: 0.14, green: 0.14, blue: 0.17))
+                            .overlay { if isLoading { ProgressView().controlSize(.mini).tint(.white.opacity(0.5)) } }
+                    } else {
+                        ForEach(Array(thumbnails.enumerated()), id: \.offset) { _, thumb in
+                            Image(uiImage: thumb).resizable().aspectRatio(contentMode: .fill)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                        }
+                    }
+                }
+                .frame(width: totalWidth, height: geo.size.height)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                if startX > 0 {
+                    Rectangle().fill(Color.black.opacity(0.68)).frame(width: startX + handleWidth * 0.5, height: geo.size.height).allowsHitTesting(false)
+                }
+                let rightW = max(0, usableWidth - endX)
+                if rightW > 0 {
+                    Rectangle().fill(Color.black.opacity(0.68)).frame(width: rightW + handleWidth * 0.5, height: geo.size.height).offset(x: endX + handleWidth * 1.5).allowsHitTesting(false)
+                }
+
+                Capsule().fill(Color.white).frame(width: 2.5, height: geo.size.height - 6)
+                    .offset(x: handleWidth + playFrac * usableWidth - 1.25).allowsHitTesting(false)
+
+                RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(OLEDTheme.cyanAccent, lineWidth: 2.5)
+                    .frame(width: max(handleWidth * 2, (endX - startX) + handleWidth * 2), height: geo.size.height)
+                    .offset(x: startX).allowsHitTesting(false)
+
+                trimHandle(isLeft: true).frame(width: handleWidth, height: geo.size.height).offset(x: startX)
+                    .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("trimTrack")).onChanged { v in
+                        let px = min(max(0, v.location.x - handleWidth / 2), endX)
+                        let clamped = min(max(0, (px / usableWidth) * safeTotal), max(0, trimEnd - minClipSeconds))
+                        trimStart = clamped; onScrubTime(clamped)
+                    })
+
+                trimHandle(isLeft: false).frame(width: handleWidth, height: geo.size.height).offset(x: endX + handleWidth)
+                    .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("trimTrack")).onChanged { v in
+                        let px = min(max(startX, v.location.x - handleWidth * 1.5), usableWidth)
+                        let clamped = min(max(min(safeTotal, trimStart + minClipSeconds), (px / usableWidth) * safeTotal), safeTotal)
+                        trimEnd = clamped; onScrubTime(clamped)
+                    })
+            }
+            .coordinateSpace(name: "trimTrack")
+        }
+    }
+
+    private func trimHandle(isLeft: Bool) -> some View {
+        UnevenRoundedRectangle(
+            topLeadingRadius: isLeft ? 10 : 2,
+            bottomLeadingRadius: isLeft ? 10 : 2,
+            bottomTrailingRadius: isLeft ? 2 : 10,
+            topTrailingRadius: isLeft ? 2 : 10
+        )
+        .fill(OLEDTheme.cyanAccent)
+        .overlay { Capsule().fill(Color.black.opacity(0.65)).frame(width: 3, height: 18) }
+        .contentShape(Rectangle().inset(by: -10))
+    }
+}
+
+// MARK: - Single-Photo & ProRAW HEIC Shrink Sheet
+
+struct PhotoCompressSheet: View {
+    let asset: PHAsset
+    let libraryStore: PhotoLibraryStore
+    let targetAlbumID: String?
+    let onOriginalQueued: (() -> Void)?
+
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var specs: PhotoSourceSpecs?
+    @State private var selectedPreset: PhotoShrinkPreset = .visualMatch
+    @State private var phase: SheetPhase = .loadingSpecs
+    @State private var queuedOriginal = false
+    @State private var cancellationHandle = CompressionCancellationHandle()
+    @State private var activeTask: Task<Void, Never>?
+
+    private enum SheetPhase {
+        case loadingSpecs, ready
+        case downloading(Double)
+        case encoding, saving
+        case completed(originalBytes: Int64, compressedBytes: Int64, outW: Int, outH: Int)
+        case skipped(reason: String, originalBytes: Int64, attemptedBytes: Int64?)
+        case failed(String)
+
+        var isRunning: Bool {
+            switch self {
+            case .downloading, .encoding, .saving: return true
+            default: return false
+            }
+        }
+    }
+
+    init(asset: PHAsset, libraryStore: PhotoLibraryStore, targetAlbumID: String? = nil, onOriginalQueued: (() -> Void)? = nil) {
+        self.asset = asset
+        self.libraryStore = libraryStore
+        self.targetAlbumID = targetAlbumID
+        self.onOriginalQueued = onOriginalQueued
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        sourceCard
+                        if specs?.isLivePhoto == true || asset.mediaSubtypes.contains(.photoLive) {
+                            liveWarning
+                        }
+                        switch phase {
+                        case .loadingSpecs:
+                            HStack(spacing: 12) {
+                                ProgressView().tint(.white)
+                                Text("Inspecting photo format…").font(.subheadline).foregroundStyle(.white.opacity(0.68))
+                            }
+                            .frame(maxWidth: .infinity).padding(.vertical, 28)
+
+                        case .ready:
+                            presetPicker
+                            Button { startCompression() } label: {
+                                Label("Shrink & Save HEIC Copy", systemImage: "sparkles")
+                                    .font(.headline.weight(.bold)).foregroundStyle(.black)
+                                    .frame(maxWidth: .infinity).padding(.vertical, 16)
+                                    .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                        case .downloading(let p):
+                            progressBox(title: "Downloading from iCloud…", progress: p)
+                        case .encoding:
+                            progressBox(title: "Encoding Display-P3 HEIC…", progress: nil)
+                        case .saving:
+                            progressBox(title: "Saving HEIC & organizing albums…", progress: 1.0)
+                        case .completed(let orig, let comp, let w, let h):
+                            completedBox(orig: orig, comp: comp, w: w, h: h)
+                        case .skipped(let reason, let orig, let attempted):
+                            skippedBox(reason: reason, orig: orig, attempted: attempted)
+                        case .failed(let msg):
+                            failedBox(message: msg)
+                        }
+                    }
+                    .padding(18)
+                }
+            }
+            .navigationTitle(specs?.isRAW == true ? "Shrink ProRAW / RAW" : "Shrink Photo")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Color.black, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(phase.isRunning ? "Cancel" : "Done") {
+                        if phase.isRunning { cancelCompression() } else { dismiss() }
+                    }
+                    .fontWeight(.semibold).foregroundStyle(.white)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .interactiveDismissDisabled(phase.isRunning)
+        .task {
+            let loaded = await PhotoCompressorService.inspectSpecs(for: asset, knownByteSize: libraryStore.cachedFileSize(for: asset.localIdentifier))
+            specs = loaded
+            if loaded.isRAW { selectedPreset = .visualMatch }
+            else if loaded.isScreenshot { selectedPreset = .spaceSaver2_5K }
+            else if loaded.longEdge > 4032 { selectedPreset = .balanced12MP }
+            else { selectedPreset = .visualMatch }
+            phase = .ready
+        }
+        .onDisappear { cancellationHandle.cancel(); activeTask?.cancel() }
+    }
+
+    private var sourceCard: some View {
+        let isRAW = specs?.isRAW == true
+        let accent = isRAW ? OLEDTheme.amberAccent : OLEDTheme.emeraldAccent
+        return HStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous).fill(accent.opacity(0.20)).frame(width: 48, height: 48)
+                Image(systemName: isRAW ? "camera.aperture" : "photo.fill").font(.system(size: 20, weight: .bold)).foregroundStyle(accent)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(isRAW ? "ProRAW / RAW Source" : "Source Photo").font(.caption.weight(.semibold)).foregroundStyle(isRAW ? OLEDTheme.amberAccent : .white.opacity(0.55))
+                Text(specs?.summaryLine ?? "\(asset.pixelWidth)×\(asset.pixelHeight)").font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(.white)
+                Text("Display-P3 HEIC • Never upscales • Keeps date, GPS & albums").font(.caption2).foregroundStyle(.white.opacity(0.56))
+            }
+            Spacer()
+        }
+        .padding(14).background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var liveWarning: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "livephoto.badge.automatic").foregroundStyle(OLEDTheme.amberAccent)
+            Text("Live Photo Notice: Shrinking saves a still HEIC copy. The original Live Photo remains untouched unless you queue it for Trash.")
+                .font(.caption2).foregroundStyle(.white.opacity(0.76))
+        }
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(OLEDTheme.amberAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(OLEDTheme.amberAccent.opacity(0.38), lineWidth: 1))
+    }
+
+    private var presetPicker: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("HEIC Smart Cap Preset").font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.65))
+            ForEach(PhotoShrinkPreset.allCases) { preset in
+                let sel = selectedPreset == preset
+                Button { HapticsManager.shared.buttonTap(); selectedPreset = preset } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: sel ? "checkmark.circle.fill" : "circle").font(.title3)
+                            .foregroundStyle(sel ? OLEDTheme.emeraldAccent : .white.opacity(0.32))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(preset.title).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                            Text(preset.subtitle).font(.caption2).foregroundStyle(.white.opacity(0.60))
+                        }
+                        Spacer()
+                    }
+                    .padding(14)
+                    .background(sel ? OLEDTheme.emeraldAccent.opacity(0.14) : OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(sel ? OLEDTheme.emeraldAccent.opacity(0.65) : OLEDTheme.hairline, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func progressBox(title: String, progress: Double?) -> some View {
+        VStack(spacing: 14) {
+            HStack {
+                Text(title).font(.headline).foregroundStyle(.white)
+                Spacer()
+                if let progress {
+                    Text("\(Int(min(max(progress, 0), 1) * 100))%").font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(OLEDTheme.emeraldAccent)
+                } else {
+                    ProgressView().tint(OLEDTheme.emeraldAccent)
+                }
+            }
+            if let progress { ProgressView(value: min(max(progress, 0), 1)).tint(OLEDTheme.emeraldAccent) }
+        }
+        .padding(16).background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func completedBox(orig: Int64, comp: Int64, w: Int, h: Int) -> some View {
+        let saved = max(0, orig - comp)
+        let pct = orig > 0 ? Int((Double(saved) / Double(orig) * 100.0).rounded()) : 0
+        let inTrash = libraryStore.trashQueueSet.contains(asset.localIdentifier) || queuedOriginal
+        return VStack(spacing: 16) {
+            VStack(spacing: 10) {
+                SweepBotView(mood: .celebrating, size: 130)
+                Text("Compressed HEIC Saved!").font(.title3.bold()).foregroundStyle(.white)
+                Text("\(ByteSizeFormatter.format(orig)) → \(ByteSizeFormatter.format(comp))").font(.headline.monospacedDigit()).foregroundStyle(.white)
+                Text("Saved \(ByteSizeFormatter.format(saved)) (\(pct)%) • \(w)×\(h)")
+                    .font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(OLEDTheme.emeraldAccent)
+            }
+            .frame(maxWidth: .infinity).padding(18)
+            .background(Color(red: 0.08, green: 0.11, blue: 0.10), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+
+            if !inTrash {
+                Button {
+                    HapticsManager.shared.buttonTap()
+                    libraryStore.queueAssetsForTrash([asset.localIdentifier])
+                    queuedOriginal = true
+                    onOriginalQueued?()
+                } label: {
+                    Label("Queue Original for Trash", systemImage: "trash.fill")
+                        .font(.headline.weight(.bold)).foregroundStyle(.white)
+                        .frame(maxWidth: .infinity).padding(.vertical, 15)
+                        .background(OLEDTheme.coralAccent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button { dismiss() } label: {
+                Text("Done").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity).padding(.vertical, 13)
+                    .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func skippedBox(reason: String, orig: Int64, attempted: Int64?) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "checkmark.seal.fill").font(.system(size: 36)).foregroundStyle(OLEDTheme.cyanAccent)
+            Text(reason).font(.headline).foregroundStyle(.white)
+            Text(attempted.map { "Output (\(ByteSizeFormatter.format($0))) did not save at least 10% over \(ByteSizeFormatter.format(orig))." } ?? "Already stored cleanly as compact HEIC.")
+                .font(.footnote).foregroundStyle(.white.opacity(0.68)).multilineTextAlignment(.center)
+            Button { phase = .ready } label: {
+                Text("Try Another Preset").font(.subheadline.weight(.semibold)).foregroundStyle(.black)
+                    .frame(maxWidth: .infinity).padding(.vertical, 13)
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(18).background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func failedBox(message: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 34)).foregroundStyle(OLEDTheme.amberAccent)
+            Text("Compression Failed").font(.headline).foregroundStyle(.white)
+            Text(message).font(.footnote).foregroundStyle(.white.opacity(0.68)).multilineTextAlignment(.center)
+            Button { phase = .ready } label: {
+                Text("Try Again").font(.subheadline.weight(.semibold)).foregroundStyle(.black)
+                    .frame(maxWidth: .infinity).padding(.vertical, 13)
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(18).background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func startCompression() {
+        HapticsManager.shared.buttonTap()
+        cancellationHandle = CompressionCancellationHandle()
+        phase = .encoding
+        let preset = selectedPreset
+        let knownBytes = specs?.fileSizeBytes ?? libraryStore.cachedFileSize(for: asset.localIdentifier) ?? 0
+        let isShot = specs?.isScreenshot ?? asset.mediaSubtypes.contains(.photoScreenshot)
+        let settings = libraryStore.compressionSettings
+        let handle = cancellationHandle
+
+        activeTask = Task {
+            do {
+                let result = try await PhotoCompressorService.compressAndSave(
+                    phAsset: asset,
+                    settings: settings,
+                    overridePreset: preset,
+                    overrideIncludeLivePhotos: true,
+                    targetAlbumID: targetAlbumID,
+                    knownOriginalBytes: knownBytes,
+                    cancellation: handle
+                ) { prog in
+                    Task { @MainActor in
+                        switch prog {
+                        case .downloadingFromCloud(let p): phase = .downloading(p)
+                        case .encoding: phase = .encoding
+                        case .savingToLibrary: phase = .saving
+                        }
+                    }
+                }
+                switch result {
+                case .saved(let orig, let comp, let w, let h, let createdID):
+                    libraryStore.recordCompressionSaved(
+                        originalAssetID: asset.localIdentifier,
+                        createdAssetID: createdID,
+                        category: isShot ? .screenshots : .photosAndRAW,
+                        originalBytes: orig,
+                        compressedBytes: comp,
+                        recordLedgerNow: true,
+                        ledgerTitle: isShot ? "Shrink Screenshot" : "Shrink Photo"
+                    )
+                    HapticsManager.shared.celebrationSequence()
+                    phase = .completed(originalBytes: orig, compressedBytes: comp, outW: w, outH: h)
+                case .skipped(let reason, let orig, let attempted):
+                    phase = .skipped(reason: reason, originalBytes: orig, attemptedBytes: attempted)
+                }
+            } catch is CancellationError {
+                phase = .ready
+            } catch {
+                HapticsManager.shared.deletionFailed()
+                phase = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func cancelCompression() {
+        HapticsManager.shared.buttonTap()
+        cancellationHandle.cancel(); activeTask?.cancel(); activeTask = nil; phase = .ready
+    }
+}

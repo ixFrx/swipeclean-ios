@@ -1,0 +1,1614 @@
+import AVFoundation
+import Foundation
+import Observation
+import Photos
+import UIKit
+
+/// Result of attempting a single native PhotoKit batch deletion.
+enum BatchDeletionOutcome: Sendable {
+    case deleted(count: Int, bytesFreed: Int64, netAddedBytes: Int64, shrunkOriginalsCleared: Int)
+    case cancelled
+    case nothingToDelete
+    case failed(String)
+}
+
+/// Single actionable row in the Storage Command Center's Reclaimable Bloat Radar.
+struct BloatRadarTarget: Identifiable, Hashable, Sendable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let icon: String
+    let accentHex: String
+    let itemCount: Int
+    let totalBytes: Int64
+    let estimatedReclaimableBytes: Int64
+    let assetIDs: [String]
+}
+
+private struct SendableStoreFetchBox: @unchecked Sendable {
+    let fetchResult: PHFetchResult<PHAsset>
+}
+
+private struct SendableStoreAssetBox: @unchecked Sendable {
+    let asset: PHAsset
+}
+
+private struct SendableStoreAVBox: @unchecked Sendable {
+    let avAsset: AVAsset
+}
+
+private struct SendableStoreChangeBox: @unchecked Sendable {
+    let change: PHChange
+}
+
+private final class LibraryChangeObserverBridge: NSObject, PHPhotoLibraryChangeObserver {
+    private let onLibraryChange: @Sendable (SendableStoreChangeBox) -> Void
+
+    init(onLibraryChange: @escaping @Sendable (SendableStoreChangeBox) -> Void) {
+        self.onLibraryChange = onLibraryChange
+        super.init()
+    }
+
+    func photoLibraryDidChange(_ changeInstance: PHChange) {
+        onLibraryChange(SendableStoreChangeBox(change: changeInstance))
+    }
+
+    deinit {
+        PHPhotoLibrary.shared().unregisterChangeObserver(self)
+    }
+}
+
+/// Central `@MainActor` Command Center store for SwipeClean v5.
+/// Coordinates PhotoKit auth, 300ms-debounced change observation, off-main `LibraryIndexEngine`,
+/// Verified Exact v5+ Storage Ledger vs. Legacy Archive, Compression Studio preferences,
+/// `compressedOutputAssetIDs` tracking, Trash Queue, and native batch/micro-flush deletions.
+@MainActor
+@Observable
+final class PhotoLibraryStore {
+    private static let videoMutedDefaultsKey = "swipeclean_isVideoMuted"
+
+    // MARK: - Observed UI State
+
+    private(set) var authorizationStatus: PHAuthorizationStatus
+    private(set) var bucketCounts: [MediaBucketKind: Int] = [:]
+    private(set) var bucketIndexedBytes: [MediaBucketKind: Int64] = [:]
+    private(set) var yearSummaries: [YearBucketSummary] = []
+
+    private(set) var reviewedIDsByKey: [String: Set<String>] = [:]
+    private(set) var trashQueueOrder: [String] = []
+    private(set) var trashQueueSet: Set<String> = []
+    private(set) var trashQueueTotalBytes: Int64 = 0
+    private(set) var sortOrderByKey: [String: SortOrder] = [:]
+
+    private(set) var libraryChangeRevision: Int = 0
+    private(set) var indexRevision: Int = 0
+    private(set) var isInitialized: Bool = false
+    private(set) var isPerformingDeletion: Bool = false
+
+    // Background LibraryIndexEngine progress (non-blocking — Home renders immediately in <0.5s!)
+    private(set) var isIndexingLibrary: Bool = false
+    private(set) var indexCompleted: Int = 0
+    private(set) var indexTotal: Int = 0
+
+    // Sticky Video Audio & Compression Studio Preferences
+    private(set) var isVideoMuted: Bool = false
+    private(set) var compressionSettings: CompressionSettings = .default
+
+    // Verified Exact v5+ Storage Ledger vs. Legacy Archive
+    private(set) var legacyArchive: LegacyStorageArchive?
+    private(set) var verifiedDeletedBytes: Int64 = 0
+    private(set) var verifiedShrunkNetBytes: Int64 = 0
+    private(set) var verifiedItemsCleaned: Int = 0
+    private(set) var verifiedSavingsByCategory: [StorageCategory: Int64] = [:]
+    private(set) var cleanupLedger: [CleanupLedgerEntry] = []
+    private(set) var footprintSnapshots: [LibraryFootprintSnapshot] = []
+
+    // Files Cleaner Bookmarks
+    private(set) var savedFolderBookmarks: [SavedFolderBookmark] = []
+
+    // Floating Confirmation Banner
+    var deletionBannerMessage: String?
+
+    // MARK: - Non-Observed Caches (Zero 120Hz View Re-Evaluation Churn)
+
+    @ObservationIgnored private var metadataByID: [String: AssetMetadataRecord] = [:]
+    @ObservationIgnored private var screenRecordingIDs: Set<String> = []
+    @ObservationIgnored private var rawAssetIDs: Set<String> = []
+    @ObservationIgnored private var shrunkOriginalAssetIDs: Set<String> = []
+    @ObservationIgnored private var compressedOutputAssetIDs: Set<String> = []
+    @ObservationIgnored private var videoFPSMemoryCache: [String: Double] = [:]
+    @ObservationIgnored private var baselineAllMediaFetch: PHFetchResult<PHAsset>?
+    @ObservationIgnored private(set) var recentlyDeletedAssetIDs: Set<String> = []
+
+    @ObservationIgnored private let persistenceStore: PersistenceStore
+    @ObservationIgnored let indexEngine: LibraryIndexEngine
+    @ObservationIgnored let placesCacheStore: PlacesCacheStore
+    @ObservationIgnored let wavePlanStore: WavePlanStore
+
+    @ObservationIgnored private var changeObserver: LibraryChangeObserverBridge?
+    @ObservationIgnored private var debouncedChangeTask: Task<Void, Never>?
+    @ObservationIgnored private var indexingTask: Task<Void, Never>?
+    @ObservationIgnored private var bannerDismissTask: Task<Void, Never>?
+    @ObservationIgnored private var isRegisteredObserver = false
+
+    // MARK: - Computed Properties
+
+    var hasPhotoAccess: Bool {
+        authorizationStatus == .authorized || authorizationStatus == .limited
+    }
+
+    var isLimitedAccess: Bool {
+        authorizationStatus == .limited
+    }
+
+    var trashCount: Int {
+        trashQueueOrder.count
+    }
+
+    var totalLibraryCount: Int {
+        bucketCounts[.allMedia] ?? 0
+    }
+
+    /// 100% Verified Exact v5+ Net Freed Bytes (`verifiedDeletedBytes + verifiedShrunkNetBytes`).
+    var verifiedTotalBytesFreed: Int64 {
+        verifiedDeletedBytes + verifiedShrunkNetBytes
+    }
+
+    /// Combined estimate when user selects Combined mode in Settings.
+    var combinedEstimatedBytesFreed: Int64 {
+        verifiedTotalBytesFreed + (legacyArchive?.estimatedLegacyNetFreedBytes ?? 0)
+    }
+
+    /// Primary headline byte count displayed on the Home Hero Card based on user preference.
+    var heroDisplayedBytesFreed: Int64 {
+        switch compressionSettings.homeHeroDisplayMode {
+        case .verifiedOnly:
+            return verifiedTotalBytesFreed
+        case .combinedWithLegacyEstimate:
+            return combinedEstimatedBytesFreed
+        }
+    }
+
+    /// Compatibility aliases used across Views.
+    var totalBytesFreed: Int64 { verifiedTotalBytesFreed }
+    var deletedBytes: Int64 { verifiedDeletedBytes }
+    var totalCompressionBytesSaved: Int64 { verifiedShrunkNetBytes }
+    var totalItemsCleaned: Int { verifiedItemsCleaned }
+
+    var latestFootprintSnapshot: LibraryFootprintSnapshot? {
+        footprintSnapshots.last
+    }
+
+    var totalIndexedLibraryBytes: Int64 {
+        latestFootprintSnapshot?.totalIndexedBytes ?? (bucketIndexedBytes[.allMedia] ?? 0)
+    }
+
+    // MARK: - Init & Bootstrap (<0.5s Cold Start)
+
+    init(
+        persistenceStore: PersistenceStore = PersistenceStore(),
+        indexEngine: LibraryIndexEngine = LibraryIndexEngine(),
+        placesCacheStore: PlacesCacheStore = PlacesCacheStore(),
+        wavePlanStore: WavePlanStore = WavePlanStore()
+    ) {
+        self.persistenceStore = persistenceStore
+        self.indexEngine = indexEngine
+        self.placesCacheStore = placesCacheStore
+        self.wavePlanStore = wavePlanStore
+        self.authorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+
+        if UserDefaults.standard.object(forKey: Self.videoMutedDefaultsKey) != nil {
+            self.isVideoMuted = UserDefaults.standard.bool(forKey: Self.videoMutedDefaultsKey)
+        } else {
+            self.isVideoMuted = false
+        }
+    }
+
+    func bootstrap() async {
+        guard !isInitialized else { return }
+
+        async let savedStateTask = persistenceStore.load()
+        async let savedMetaTask = indexEngine.loadAll()
+
+        let savedState = await savedStateTask
+        let savedMeta = await savedMetaTask
+
+        metadataByID = savedMeta
+        applyLoadedState(savedState)
+        recomputeQuickStatsFromCachedMetadata()
+        recomputeTrashQueueBytes()
+        isInitialized = true
+
+        // Flush immediately if v1–v4 -> v5 migration occurred so Legacy Archive is safely persisted.
+        if savedState.schemaVersion < PersistedState.currentSchemaVersion {
+            schedulePersistence()
+        }
+
+        refreshAuthorizationStatus()
+        if hasPhotoAccess {
+            registerChangeObserverIfNeeded()
+            refreshQuickBucketCounts()
+            startBackgroundLibraryIndex()
+            Task {
+                await hydrateMissingTrashQueueSizes()
+                await pruneExternallyDeletedIDsIfAuthorized()
+            }
+        }
+    }
+
+    // MARK: - Preferences & Settings Mutations
+
+    func setVideoMuted(_ muted: Bool) {
+        guard isVideoMuted != muted else { return }
+        isVideoMuted = muted
+        UserDefaults.standard.set(muted, forKey: Self.videoMutedDefaultsKey)
+        schedulePersistence()
+    }
+
+    func toggleVideoMuted() {
+        setVideoMuted(!isVideoMuted)
+    }
+
+    func updateCompressionSettings(_ settings: CompressionSettings) {
+        guard compressionSettings != settings else { return }
+        compressionSettings = settings
+        schedulePersistence()
+    }
+
+    func setManualBaselineBytes(_ bytes: Int64?) {
+        var updated = compressionSettings
+        updated.manualBaselineBytes = bytes.flatMap { $0 > 0 ? $0 : nil }
+        updateCompressionSettings(updated)
+    }
+
+    // MARK: - Authorization & 300ms Debounced Change Observer
+
+    func refreshAuthorizationStatus() {
+        let updated = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        let accessChanged = updated != authorizationStatus
+        authorizationStatus = updated
+
+        if hasPhotoAccess {
+            registerChangeObserverIfNeeded()
+            if accessChanged || (bucketCounts[.allMedia] ?? 0) == 0 {
+                refreshQuickBucketCounts()
+                libraryChangeRevision += 1
+            }
+        }
+    }
+
+    func requestAuthorization() async {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        authorizationStatus = status
+        if hasPhotoAccess {
+            registerChangeObserverIfNeeded()
+            refreshQuickBucketCounts()
+            startBackgroundLibraryIndex()
+            await hydrateMissingTrashQueueSizes()
+            await pruneExternallyDeletedIDsIfAuthorized()
+            libraryChangeRevision += 1
+        }
+    }
+
+    func openAppSettings() {
+        guard let settingsURL = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(settingsURL)
+    }
+
+    private func registerChangeObserverIfNeeded() {
+        guard !isRegisteredObserver else { return }
+        if baselineAllMediaFetch == nil && hasPhotoAccess {
+            baselineAllMediaFetch = fetchAllMediaBaseline()
+        }
+        let observer = LibraryChangeObserverBridge { [weak self] changeBox in
+            Task { @MainActor [weak self] in
+                self?.handleExternalLibraryChange(changeBox.change)
+            }
+        }
+        PHPhotoLibrary.shared().register(observer)
+        self.changeObserver = observer
+        self.isRegisteredObserver = true
+    }
+
+    /// 300ms-debounced handler ignoring iCloud download metadata updates (`changedIndexes` only)
+    /// so massive deletions or background edits never cause UI stutter or reset Shuffle decks.
+    private func handleExternalLibraryChange(_ change: PHChange) {
+        let previousStatus = authorizationStatus
+        refreshAuthorizationStatus()
+        guard hasPhotoAccess else { return }
+
+        if previousStatus != authorizationStatus {
+            baselineAllMediaFetch = fetchAllMediaBaseline()
+            scheduleDebouncedStructuralRefresh()
+            return
+        }
+
+        if let baseline = baselineAllMediaFetch {
+            guard let details = change.changeDetails(for: baseline) else { return }
+            baselineAllMediaFetch = details.fetchResultAfterChanges
+
+            let hasInsertions = (details.insertedIndexes?.isEmpty == false)
+            let hasRemovals = (details.removedIndexes?.isEmpty == false)
+            let isNonIncrementalReset = !details.hasIncrementalChanges
+            guard hasInsertions || hasRemovals || isNonIncrementalReset else { return }
+
+            if !details.removedObjects.isEmpty {
+                recentlyDeletedAssetIDs.formUnion(details.removedObjects.map(\.localIdentifier))
+            }
+        } else {
+            baselineAllMediaFetch = fetchAllMediaBaseline()
+        }
+
+        scheduleDebouncedStructuralRefresh()
+    }
+
+    private func scheduleDebouncedStructuralRefresh() {
+        debouncedChangeTask?.cancel()
+        debouncedChangeTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 300_000_000)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.refreshQuickBucketCounts()
+            self.libraryChangeRevision += 1
+            await self.pruneExternallyDeletedIDsIfAuthorized()
+        }
+    }
+
+    // MARK: - Background Library Indexing & Instant Counts
+
+    func startBackgroundLibraryIndex(force: Bool = false) {
+        guard hasPhotoAccess else { return }
+        if isIndexingLibrary && !force { return }
+        indexingTask?.cancel()
+        isIndexingLibrary = true
+        indexCompleted = 0
+        indexTotal = max(1, bucketCounts[.allMedia] ?? 1)
+
+        indexingTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.indexEngine.runFullIndexPass { completed, total in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.indexCompleted = completed
+                    self.indexTotal = max(1, total)
+                }
+            }
+            guard !Task.isCancelled else { return }
+
+            self.metadataByID = result.records
+            self.screenRecordingIDs = result.summary.screenRecordingIDs
+            self.rawAssetIDs = result.summary.rawIDs
+            self.yearSummaries = result.summary.yearSummaries
+            self.bucketIndexedBytes[.allMedia] = result.summary.totalIndexedBytes
+            self.bucketIndexedBytes[.videos] = result.summary.videosBytes
+            self.bucketIndexedBytes[.photos] = result.summary.photosBytes
+            self.bucketIndexedBytes[.screenshots] = result.summary.screenshotsBytes
+            self.bucketIndexedBytes[.screenRecordings] = result.summary.screenRecordingsBytes
+            self.bucketIndexedBytes[.rawPhotos] = result.summary.rawBytes
+            self.bucketCounts[.screenRecordings] = result.summary.screenRecordingIDs.count
+            self.bucketCounts[.rawPhotos] = max(self.bucketCounts[.rawPhotos] ?? 0, result.summary.rawIDs.count)
+
+            self.recordDailyFootprintSnapshot(from: result.summary)
+            self.recomputeTrashQueueBytes()
+            self.isIndexingLibrary = false
+            self.indexRevision += 1
+        }
+    }
+
+    private func recordDailyFootprintSnapshot(from summary: LibraryIndexSummary) {
+        guard summary.totalItems > 0, summary.totalIndexedBytes > 0 else { return }
+        let snapshot = LibraryFootprintSnapshot(
+            date: Date(),
+            totalItems: summary.totalItems,
+            totalIndexedBytes: summary.totalIndexedBytes,
+            videosBytes: summary.videosBytes,
+            photosBytes: summary.photosBytes,
+            screenshotsBytes: summary.screenshotsBytes,
+            screenRecordingsBytes: summary.screenRecordingsBytes
+        )
+        if let idx = footprintSnapshots.firstIndex(where: { $0.id == snapshot.id }) {
+            footprintSnapshots[idx] = snapshot
+        } else {
+            footprintSnapshots.append(snapshot)
+            if footprintSnapshots.count > 120 {
+                footprintSnapshots.removeFirst(footprintSnapshots.count - 120)
+            }
+        }
+        schedulePersistence()
+    }
+
+    private func recomputeQuickStatsFromCachedMetadata() {
+        guard !metadataByID.isEmpty else { return }
+        var totalBytes: Int64 = 0
+        var videosBytes: Int64 = 0
+        var photosBytes: Int64 = 0
+        var screenshotsBytes: Int64 = 0
+        var screenRecBytes: Int64 = 0
+        var rawBytes: Int64 = 0
+        var yearMap: [Int: (count: Int, bytes: Int64)] = [:]
+        var recIDs = Set<String>()
+        var rIDs = Set<String>()
+        let calendar = Calendar.current
+
+        for (id, rec) in metadataByID {
+            totalBytes += rec.fileSizeBytes
+            if rec.isScreenRecording {
+                recIDs.insert(id)
+                screenRecBytes += rec.fileSizeBytes
+                videosBytes += rec.fileSizeBytes
+            } else if rec.isVideo {
+                videosBytes += rec.fileSizeBytes
+            } else if rec.isScreenshot {
+                screenshotsBytes += rec.fileSizeBytes
+                photosBytes += rec.fileSizeBytes
+            } else if rec.isPhoto {
+                photosBytes += rec.fileSizeBytes
+                if rec.isRAW {
+                    rIDs.insert(id)
+                    rawBytes += rec.fileSizeBytes
+                }
+            }
+            if let ts = rec.creationTimestamp {
+                let year = calendar.component(.year, from: Date(timeIntervalSince1970: ts))
+                var entry = yearMap[year] ?? (0, 0)
+                entry.count += 1
+                entry.bytes += rec.fileSizeBytes
+                yearMap[year] = entry
+            }
+        }
+
+        screenRecordingIDs = recIDs
+        rawAssetIDs = rIDs
+        bucketIndexedBytes[.allMedia] = totalBytes
+        bucketIndexedBytes[.videos] = videosBytes
+        bucketIndexedBytes[.photos] = photosBytes
+        bucketIndexedBytes[.screenshots] = screenshotsBytes
+        bucketIndexedBytes[.screenRecordings] = screenRecBytes
+        bucketIndexedBytes[.rawPhotos] = rawBytes
+        yearSummaries = yearMap.keys.sorted(by: >).map { y in
+            let entry = yearMap[y] ?? (0, 0)
+            return YearBucketSummary(year: y, itemCount: entry.count, totalBytes: entry.bytes)
+        }
+    }
+
+    /// Fast lazy `PHFetchResult.count` refresh for all 6 Core Bento + 8 More Media Types buckets.
+    func refreshQuickBucketCounts() {
+        guard hasPhotoAccess else { return }
+        let allBuckets = MediaBucket.coreBentoBuckets + MediaBucket.moreMediaTypeBuckets
+        for bucket in allBuckets {
+            let result = fetchAssets(for: bucket, sortOrder: .newestFirst, timeFilter: .allTime)
+            if bucket.bucketKind == .screenRecordings {
+                bucketCounts[.screenRecordings] = max(result.count, screenRecordingIDs.count)
+            } else {
+                bucketCounts[bucket.bucketKind] = result.count
+            }
+            if bucket.bucketKind == .allMedia {
+                baselineAllMediaFetch = result
+            }
+        }
+    }
+
+    private func fetchAllMediaBaseline() -> PHFetchResult<PHAsset> {
+        let options = makeBaseFetchOptions(sortOrder: .newestFirst)
+        options.predicate = NSPredicate(
+            format: "mediaType == %d OR mediaType == %d",
+            PHAssetMediaType.image.rawValue,
+            PHAssetMediaType.video.rawValue
+        )
+        return PHAsset.fetchAssets(with: options)
+    }
+
+    // MARK: - Unified Lazy `PHFetchResult<PHAsset>` Resolution for Any `MediaBucket`
+
+    private func makeBaseFetchOptions(sortOrder: SortOrder) -> PHFetchOptions {
+        let options = PHFetchOptions()
+        options.sortDescriptors = [
+            NSSortDescriptor(key: "creationDate", ascending: sortOrder.isAscendingDate)
+        ]
+        options.includeHiddenAssets = false
+        options.includeAllBurstAssets = false
+        return options
+    }
+
+    private func combinePredicates(_ predicates: [NSPredicate?]) -> NSPredicate? {
+        let active = predicates.compactMap { $0 }
+        guard !active.isEmpty else { return nil }
+        if active.count == 1 { return active[0] }
+        return NSCompoundPredicate(andPredicateWithSubpredicates: active)
+    }
+
+    /// Resolves ANY `MediaBucket` lazily into a `PHFetchResult<PHAsset>`.
+    func fetchAssets(
+        for bucket: MediaBucket,
+        sortOrder: SortOrder = .newestFirst,
+        timeFilter: TimeFilter = .allTime
+    ) -> PHFetchResult<PHAsset> {
+        let options = makeBaseFetchOptions(sortOrder: sortOrder)
+        let datePredicate = timeFilter.makeDatePredicate()
+
+        // Explicit asset-ID buckets (sub-folders, Places, Heavy Days, Bloat Radar, Saved Junk snapshots)
+        if let explicitIDs = bucket.assetIdentifiers {
+            guard !explicitIDs.isEmpty else {
+                return PHAsset.fetchAssets(withLocalIdentifiers: [], options: options)
+            }
+            options.predicate = datePredicate
+            return PHAsset.fetchAssets(withLocalIdentifiers: explicitIDs, options: options)
+        }
+
+        switch bucket.bucketKind {
+        case .allMedia:
+            let mediaPred = NSPredicate(
+                format: "mediaType == %d OR mediaType == %d",
+                PHAssetMediaType.image.rawValue,
+                PHAssetMediaType.video.rawValue
+            )
+            options.predicate = combinePredicates([mediaPred, datePredicate])
+            return PHAsset.fetchAssets(with: options)
+
+        case .videos:
+            options.predicate = datePredicate
+            return PHAsset.fetchAssets(with: .video, options: options)
+
+        case .photos:
+            options.predicate = datePredicate
+            return PHAsset.fetchAssets(with: .image, options: options)
+
+        case .screenshots:
+            let collections = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumScreenshots, options: nil)
+            if let album = collections.firstObject {
+                let smartOpts = makeBaseFetchOptions(sortOrder: sortOrder)
+                smartOpts.predicate = datePredicate
+                let res = PHAsset.fetchAssets(in: album, options: smartOpts)
+                if res.count > 0 || PHAsset.fetchAssets(in: album, options: nil).count > 0 {
+                    return res
+                }
+            }
+            let fallbackPred = NSPredicate(format: "(mediaSubtype & %d) != 0", PHAssetMediaSubtype.photoScreenshot.rawValue)
+            options.predicate = combinePredicates([fallbackPred, datePredicate])
+            return PHAsset.fetchAssets(with: .image, options: options)
+
+        case .screenRecordings:
+            // Combine native smartAlbumScreenRecordings + RPReplay filename-indexed IDs so ZERO recordings are missed!
+            var combinedIDs = screenRecordingIDs
+            let smartCollections = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumScreenRecordings, options: nil)
+            if let smartAlbum = smartCollections.firstObject {
+                if combinedIDs.isEmpty {
+                    options.predicate = datePredicate
+                    return PHAsset.fetchAssets(in: smartAlbum, options: options)
+                }
+                let smartAssets = PHAsset.fetchAssets(in: smartAlbum, options: nil)
+                smartAssets.enumerateObjects { asset, _, _ in
+                    combinedIDs.insert(asset.localIdentifier)
+                }
+            }
+            guard !combinedIDs.isEmpty else {
+                return PHAsset.fetchAssets(withLocalIdentifiers: [], options: options)
+            }
+            options.predicate = datePredicate
+            return PHAsset.fetchAssets(withLocalIdentifiers: Array(combinedIDs), options: options)
+
+        case .rawPhotos, .livePhotos, .slomoVideos, .timelapses, .cinematic, .portraits, .panoramas, .bursts, .favorites:
+            if let subtype = bucket.bucketKind.smartAlbumSubtype {
+                let collections = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: subtype, options: nil)
+                if let smartAlbum = collections.firstObject {
+                    options.predicate = datePredicate
+                    return PHAsset.fetchAssets(in: smartAlbum, options: options)
+                }
+            }
+            return PHAsset.fetchAssets(withLocalIdentifiers: [], options: options)
+
+        case .year:
+            guard let year = bucket.filterYear else {
+                return PHAsset.fetchAssets(withLocalIdentifiers: [], options: options)
+            }
+            let yearPred = TimeFilter.year(year).makeDatePredicate()
+            let mediaPred = NSPredicate(
+                format: "mediaType == %d OR mediaType == %d",
+                PHAssetMediaType.image.rawValue,
+                PHAssetMediaType.video.rawValue
+            )
+            options.predicate = combinePredicates([mediaPred, yearPred, datePredicate])
+            return PHAsset.fetchAssets(with: options)
+
+        case .yearMonth:
+            guard let year = bucket.filterYear, let month = bucket.filterMonth else {
+                return PHAsset.fetchAssets(withLocalIdentifiers: [], options: options)
+            }
+            let ymPred = TimeFilter.yearMonth(year: year, month: month).makeDatePredicate()
+            let mediaPred = NSPredicate(
+                format: "mediaType == %d OR mediaType == %d",
+                PHAssetMediaType.image.rawValue,
+                PHAssetMediaType.video.rawValue
+            )
+            options.predicate = combinePredicates([mediaPred, ymPred, datePredicate])
+            return PHAsset.fetchAssets(with: options)
+
+        case .userAlbum:
+            guard let albumID = bucket.albumIdentifier,
+                  let album = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [albumID], options: nil).firstObject
+            else {
+                return PHAsset.fetchAssets(withLocalIdentifiers: [], options: options)
+            }
+            options.predicate = datePredicate
+            return PHAsset.fetchAssets(in: album, options: options)
+
+        case .heavyDay:
+            guard let ts = bucket.heavyDayTimestamp else {
+                return PHAsset.fetchAssets(withLocalIdentifiers: [], options: options)
+            }
+            let calendar = Calendar.current
+            let dayStart = calendar.startOfDay(for: Date(timeIntervalSince1970: ts))
+            let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart.addingTimeInterval(86_400)
+            options.predicate = NSPredicate(
+                format: "(mediaType == %d OR mediaType == %d) AND creationDate >= %@ AND creationDate < %@",
+                PHAssetMediaType.image.rawValue,
+                PHAssetMediaType.video.rawValue,
+                dayStart as NSDate,
+                dayEnd as NSDate
+            )
+            return PHAsset.fetchAssets(with: options)
+
+        case .noGPSJunk, .place, .subFolder, .bloatRadar:
+            return PHAsset.fetchAssets(withLocalIdentifiers: [], options: options)
+        }
+    }
+
+    // MARK: - Telemetry & Bloat Radar Computations
+
+    func buildBucketTelemetry(for bucket: MediaBucket) async -> (telemetry: BucketTelemetry, assetIDs: [String]) {
+        let fetchResult = fetchAssets(for: bucket, sortOrder: .newestFirst, timeFilter: .allTime)
+        let box = SendableStoreFetchBox(fetchResult: fetchResult)
+        let metaSnapshot = metadataByID
+        let reviewed = reviewedIDs(for: bucket)
+        let compressedIDs = compressedOutputAssetIDs
+        let screenRecSet = screenRecordingIDs
+        let rawSet = rawAssetIDs
+
+        return await Task.detached(priority: .userInitiated) {
+            let total = box.fetchResult.count
+            var ids: [String] = []
+            ids.reserveCapacity(total)
+            var totalBytes: Int64 = 0
+            var reclaimable: Int64 = 0
+            var reviewedCount = 0
+            var shrunkCount = 0
+            var videoCount = 0
+            var photoCount = 0
+
+            var idx = 0
+            while idx < total {
+                let end = min(idx + 300, total)
+                autoreleasepool {
+                    for i in idx..<end {
+                        let asset = box.fetchResult.object(at: i)
+                        let id = asset.localIdentifier
+                        ids.append(id)
+                        if reviewed.contains(id) { reviewedCount += 1 }
+                        let isShrunk = compressedIDs.contains(id)
+                        if isShrunk { shrunkCount += 1 }
+                        if asset.mediaType == .video { videoCount += 1 } else { photoCount += 1 }
+
+                        let rec = metaSnapshot[id] ?? AssetMetadataRecord(
+                            fileSizeBytes: 0,
+                            pixelWidth: asset.pixelWidth,
+                            pixelHeight: asset.pixelHeight,
+                            duration: asset.duration,
+                            mediaTypeRaw: asset.mediaType.rawValue,
+                            mediaSubtypesRaw: asset.mediaSubtypes.rawValue,
+                            isScreenRecording: screenRecSet.contains(id),
+                            isRAW: rawSet.contains(id),
+                            isLivePhoto: asset.mediaSubtypes.contains(.photoLive),
+                            creationTimestamp: asset.creationDate?.timeIntervalSince1970,
+                            hasLocation: asset.location != nil,
+                            nominalFPS: asset.mediaType == .video ? 30 : 0,
+                            isEnriched: false
+                        )
+                        totalBytes += rec.fileSizeBytes
+                        reclaimable += rec.estimatedReclaimableBytes(isAlreadyShrunk: isShrunk)
+                    }
+                }
+                idx = end
+            }
+
+            let telemetry = BucketTelemetry(
+                totalItems: total,
+                totalBytes: totalBytes,
+                estimatedReclaimableBytes: reclaimable,
+                reviewedCount: reviewedCount,
+                shrunkCount: shrunkCount,
+                videoCount: videoCount,
+                photoCount: photoCount
+            )
+            return (telemetry, ids)
+        }.value
+    }
+
+    /// Computes live Reclaimable Bloat Radar buckets for the Storage Command Center.
+    func computeBloatRadarTargets() async -> [BloatRadarTarget] {
+        let snapshot = metadataByID
+        let compressedIDs = compressedOutputAssetIDs
+        let trashedIDs = trashQueueSet
+
+        return await Task.detached(priority: .userInitiated) {
+            var fourK60IDs: [String] = []; var fourK60Bytes: Int64 = 0; var fourK60Reclaim: Int64 = 0
+            var screenRecIDs: [String] = []; var screenRecBytes: Int64 = 0; var screenRecReclaim: Int64 = 0
+            var rawIDs: [String] = []; var rawBytes: Int64 = 0; var rawReclaim: Int64 = 0
+            var pngShotIDs: [String] = []; var pngShotBytes: Int64 = 0; var pngShotReclaim: Int64 = 0
+
+            for (id, rec) in snapshot {
+                if compressedIDs.contains(id) || trashedIDs.contains(id) { continue }
+                let reclaim = rec.estimatedReclaimableBytes(isAlreadyShrunk: false)
+                guard reclaim > 0 else { continue }
+
+                if rec.isRAW {
+                    rawIDs.append(id); rawBytes += rec.fileSizeBytes; rawReclaim += reclaim
+                } else if rec.isScreenRecording {
+                    screenRecIDs.append(id); screenRecBytes += rec.fileSizeBytes; screenRecReclaim += reclaim
+                } else if rec.isVideo && rec.is4K {
+                    fourK60IDs.append(id); fourK60Bytes += rec.fileSizeBytes; fourK60Reclaim += reclaim
+                } else if rec.isPNG || rec.isScreenshot {
+                    pngShotIDs.append(id); pngShotBytes += rec.fileSizeBytes; pngShotReclaim += reclaim
+                }
+            }
+
+            var targets: [BloatRadarTarget] = []
+            if !fourK60IDs.isEmpty {
+                targets.append(BloatRadarTarget(
+                    id: "bloat:4k",
+                    title: "Heavy 4K Videos",
+                    subtitle: "Smart-cap to 2K or 1080p • Keeps native 60fps",
+                    icon: "video.badge.waveform.fill",
+                    accentHex: "#57DCFF",
+                    itemCount: fourK60IDs.count,
+                    totalBytes: fourK60Bytes,
+                    estimatedReclaimableBytes: fourK60Reclaim,
+                    assetIDs: fourK60IDs
+                ))
+            }
+            if !screenRecIDs.isEmpty {
+                targets.append(BloatRadarTarget(
+                    id: "bloat:screenRecordings",
+                    title: "Unshrunk Screen Recordings",
+                    subtitle: "Tailored 1.4–3.8 Mbps HEVC crushes UI video size",
+                    icon: "record.circle.fill",
+                    accentHex: "#FF576B",
+                    itemCount: screenRecIDs.count,
+                    totalBytes: screenRecBytes,
+                    estimatedReclaimableBytes: screenRecReclaim,
+                    assetIDs: screenRecIDs
+                ))
+            }
+            if !rawIDs.isEmpty {
+                targets.append(BloatRadarTarget(
+                    id: "bloat:raw",
+                    title: "Uncompressed RAW / ProRAW",
+                    subtitle: "Display-P3 HEIC cuts 65 MB DNGs down to ~5 MB",
+                    icon: "camera.aperture",
+                    accentHex: "#FFB83D",
+                    itemCount: rawIDs.count,
+                    totalBytes: rawBytes,
+                    estimatedReclaimableBytes: rawReclaim,
+                    assetIDs: rawIDs
+                ))
+            }
+            if !pngShotIDs.isEmpty {
+                targets.append(BloatRadarTarget(
+                    id: "bloat:screenshots",
+                    title: "Oversized PNG & Screenshots",
+                    subtitle: "Convert lossless PNG screenshots to ultra-lean HEIC",
+                    icon: "camera.viewfinder",
+                    accentHex: "#38E0B4",
+                    itemCount: pngShotIDs.count,
+                    totalBytes: pngShotBytes,
+                    estimatedReclaimableBytes: pngShotReclaim,
+                    assetIDs: pngShotIDs
+                ))
+            }
+            return targets.sorted { $0.estimatedReclaimableBytes > $1.estimatedReclaimableBytes }
+        }.value
+    }
+
+    // MARK: - Time-Machine Index Builder (Works on Any Bucket)
+
+    func buildTimeMachineIndex(for bucket: MediaBucket) async -> TimeMachineIndex {
+        let allResult = fetchAssets(for: bucket, sortOrder: .newestFirst, timeFilter: .allTime)
+        let reviewedSet = reviewedIDs(for: bucket)
+        let box = SendableStoreFetchBox(fetchResult: allResult)
+
+        let computed = await Task.detached(priority: .userInitiated) {
+            let calendar = Calendar.current
+            let now = Date()
+            let nowComps = calendar.dateComponents([.year, .month, .day], from: now)
+            let currentYear = nowComps.year ?? 0
+            let currentMonth = nowComps.month ?? 0
+            let currentDay = nowComps.day ?? 0
+            let throwbackCutoff = calendar.date(byAdding: .year, value: -3, to: now) ?? now
+
+            var monthBuckets: [Int: [Int: (total: Int, reviewed: Int)]] = [:]
+            var allTime = 0
+            var thisMonth = 0
+            var onThisDay = 0
+            var throwback = 0
+
+            let total = box.fetchResult.count
+            var idx = 0
+            while idx < total {
+                if Task.isCancelled { break }
+                let end = min(idx + 500, total)
+                autoreleasepool {
+                    for i in idx..<end {
+                        let asset = box.fetchResult.object(at: i)
+                        allTime += 1
+                        guard let date = asset.creationDate else { continue }
+                        let comps = calendar.dateComponents([.year, .month, .day], from: date)
+                        guard let year = comps.year, let month = comps.month else { continue }
+
+                        if year == currentYear && month == currentMonth { thisMonth += 1 }
+                        if year < currentYear && month == currentMonth && comps.day == currentDay { onThisDay += 1 }
+                        if date < throwbackCutoff { throwback += 1 }
+
+                        var yearMap = monthBuckets[year] ?? [:]
+                        var entry = yearMap[month] ?? (0, 0)
+                        entry.total += 1
+                        if reviewedSet.contains(asset.localIdentifier) { entry.reviewed += 1 }
+                        yearMap[month] = entry
+                        monthBuckets[year] = yearMap
+                    }
+                }
+                idx = end
+            }
+
+            let years = monthBuckets.keys.sorted(by: >).map { year -> TimeMachineYearStats in
+                let monthsMap = monthBuckets[year] ?? [:]
+                let monthStats = monthsMap.keys.sorted(by: >).map { month in
+                    let counts = monthsMap[month] ?? (0, 0)
+                    return TimeMachineMonthStats(year: year, month: month, totalCount: counts.total, reviewedCount: counts.reviewed)
+                }
+                return TimeMachineYearStats(
+                    year: year,
+                    totalCount: monthStats.reduce(0) { $0 + $1.totalCount },
+                    reviewedCount: monthStats.reduce(0) { $0 + $1.reviewedCount },
+                    months: monthStats
+                )
+            }
+            return TimeMachineIndex(
+                allTimeCount: allTime,
+                thisMonthCount: thisMonth,
+                onThisDayCount: onThisDay,
+                throwbackCount: throwback,
+                years: years
+            )
+        }.value
+
+        return computed
+    }
+
+    // MARK: - Metadata & Size Cache Accessors
+
+    func cachedMetadata(for assetID: String) -> AssetMetadataRecord? {
+        metadataByID[assetID]
+    }
+
+    func allMetadataSnapshot() -> [String: AssetMetadataRecord] {
+        metadataByID
+    }
+
+    func allCachedFileSizesSnapshot() -> [String: Int64] {
+        var map: [String: Int64] = [:]
+        map.reserveCapacity(metadataByID.count)
+        for (id, rec) in metadataByID where rec.fileSizeBytes > 0 {
+            map[id] = rec.fileSizeBytes
+        }
+        return map
+    }
+
+    func cachedFileSize(for assetID: String) -> Int64? {
+        guard let bytes = metadataByID[assetID]?.fileSizeBytes, bytes > 0 else { return nil }
+        return bytes
+    }
+
+    func isCompressedOutput(_ assetID: String) -> Bool {
+        compressedOutputAssetIDs.contains(assetID)
+    }
+
+    func compressedOutputIDsSnapshot() -> Set<String> {
+        compressedOutputAssetIDs
+    }
+
+    func isScreenRecording(_ asset: PHAsset) -> Bool {
+        if let rec = metadataByID[asset.localIdentifier], rec.isEnriched {
+            return rec.isScreenRecording
+        }
+        return LibraryIndexEngine.isScreenRecordingAsset(asset, knownSmartAlbumIDs: screenRecordingIDs)
+    }
+
+    func resolveFileSize(for asset: PHAsset) async -> Int64 {
+        let assetID = asset.localIdentifier
+        if let cached = metadataByID[assetID]?.fileSizeBytes, cached > 0 {
+            return cached
+        }
+        let box = SendableStoreAssetBox(asset: asset)
+        let screenRecs = screenRecordingIDs
+        let raws = rawAssetIDs
+        let record = await Task.detached(priority: .utility) {
+            LibraryIndexEngine.inspectAssetMetadata(
+                box.asset,
+                knownScreenRecordingIDs: screenRecs,
+                knownRAWIDs: raws
+            )
+        }.value
+
+        metadataByID[assetID] = record
+        if record.isScreenRecording { screenRecordingIDs.insert(assetID) }
+        if record.isRAW { rawAssetIDs.insert(assetID) }
+        if record.fileSizeBytes > 0 && trashQueueSet.contains(assetID) {
+            recomputeTrashQueueBytes()
+        }
+        Task {
+            await indexEngine.mergeRecords([assetID: record])
+        }
+        return record.fileSizeBytes
+    }
+
+    func mergeComputedFileSizes(_ entries: [String: Int64]) {
+        guard !entries.isEmpty else { return }
+        var trashTouched = false
+        for (id, bytes) in entries where bytes > 0 {
+            if var existing = metadataByID[id] {
+                existing.fileSizeBytes = bytes
+                metadataByID[id] = existing
+            } else {
+                metadataByID[id] = AssetMetadataRecord(fileSizeBytes: bytes, isEnriched: false)
+            }
+            if trashQueueSet.contains(id) { trashTouched = true }
+        }
+        if trashTouched { recomputeTrashQueueBytes() }
+        Task {
+            await indexEngine.mergeSizes(entries)
+        }
+    }
+
+    func cachedFileSizeEntryCount() async -> Int {
+        await indexEngine.cachedCount()
+    }
+
+    func clearFileSizeCache() async {
+        metadataByID.removeAll()
+        await indexEngine.clearAll()
+        recomputeTrashQueueBytes()
+        await hydrateMissingTrashQueueSizes()
+        startBackgroundLibraryIndex(force: true)
+    }
+
+    func cachedPlacesEntryCount() async -> Int {
+        await placesCacheStore.count()
+    }
+
+    func clearPlacesCache() async {
+        await placesCacheStore.clearAll()
+    }
+
+    func cachedVideoFPS(for assetID: String) -> Double? {
+        if let cached = videoFPSMemoryCache[assetID], cached > 0 { return cached }
+        if let metaFPS = metadataByID[assetID]?.nominalFPS, metaFPS > 0 { return metaFPS }
+        return nil
+    }
+
+    func resolveVideoFPS(for asset: PHAsset) async -> Double? {
+        guard asset.mediaType == .video else { return nil }
+        let assetID = asset.localIdentifier
+        if let cached = videoFPSMemoryCache[assetID] { return cached }
+
+        let box = SendableStoreAssetBox(asset: asset)
+        let fps: Double? = await withCheckedContinuation { continuation in
+            let options = PHVideoRequestOptions()
+            options.isNetworkAccessAllowed = false
+            options.deliveryMode = .fastFormat
+            options.version = .current
+
+            PHImageManager.default().requestAVAsset(forVideo: box.asset, options: options) { avAsset, _, _ in
+                guard let avAsset else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let avBox = SendableStoreAVBox(avAsset: avAsset)
+                Task {
+                    do {
+                        let tracks = try await avBox.avAsset.loadTracks(withMediaType: .video)
+                        if let track = tracks.first {
+                            let nominal = try await track.load(.nominalFrameRate)
+                            continuation.resume(returning: nominal > 0 ? Double(nominal) : nil)
+                            return
+                        }
+                    } catch {}
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+
+        if let fps, fps > 0 {
+            videoFPSMemoryCache[assetID] = fps
+            if var rec = metadataByID[assetID] {
+                rec.nominalFPS = fps
+                metadataByID[assetID] = rec
+            }
+            Task { await indexEngine.updateVideoFPS(fps, for: assetID) }
+        }
+        return fps
+    }
+
+    // MARK: - Bucket Progress, Sort & Swipe Mutations
+
+    func count(for kind: MediaBucketKind) -> Int {
+        bucketCounts[kind] ?? 0
+    }
+
+    func indexedBytes(for kind: MediaBucketKind) -> Int64 {
+        bucketIndexedBytes[kind] ?? 0
+    }
+
+    func reviewedCount(for bucket: MediaBucket, total: Int) -> Int {
+        let raw = reviewedIDsByKey[bucket.progressKey]?.count ?? 0
+        return min(raw, total)
+    }
+
+    func reviewedIDs(for bucket: MediaBucket) -> Set<String> {
+        reviewedIDsByKey[bucket.progressKey] ?? []
+    }
+
+    func sortOrder(for bucket: MediaBucket) -> SortOrder {
+        sortOrderByKey[bucket.progressKey] ?? bucket.bucketKind.defaultSortOrder
+    }
+
+    func setSortOrder(_ order: SortOrder, for bucket: MediaBucket) {
+        let key = bucket.progressKey
+        guard sortOrderByKey[key] != order else { return }
+        sortOrderByKey[key] = order
+        schedulePersistence()
+    }
+
+    func isExcludedFromDeck(assetID: String, bucket: MediaBucket) -> Bool {
+        if trashQueueSet.contains(assetID) { return true }
+        if reviewedIDsByKey[bucket.progressKey]?.contains(assetID) == true { return true }
+        return false
+    }
+
+    func recordSwipe(assetID: String, decision: SwipeDecision, in bucket: MediaBucket, asset: PHAsset? = nil) {
+        let key = bucket.progressKey
+        var set = reviewedIDsByKey[key] ?? []
+        set.insert(assetID)
+        reviewedIDsByKey[key] = set
+
+        if decision == .trash && !trashQueueSet.contains(assetID) {
+            trashQueueSet.insert(assetID)
+            trashQueueOrder.append(assetID)
+            if let known = metadataByID[assetID]?.fileSizeBytes, known > 0 {
+                trashQueueTotalBytes += known
+            } else if let asset {
+                Task { _ = await resolveFileSize(for: asset) }
+            } else {
+                Task { await hydrateMissingTrashQueueSizes() }
+            }
+        }
+        schedulePersistence()
+    }
+
+    func revertSwipe(assetID: String, decision: SwipeDecision, in bucket: MediaBucket) {
+        let key = bucket.progressKey
+        var set = reviewedIDsByKey[key] ?? []
+        set.remove(assetID)
+        reviewedIDsByKey[key] = set
+        if decision == .trash {
+            removeFromTrashQueue(assetID: assetID, persist: false)
+        }
+        schedulePersistence()
+    }
+
+    func resetProgress(for bucket: MediaBucket) {
+        reviewedIDsByKey[bucket.progressKey] = []
+        schedulePersistence()
+    }
+
+    // MARK: - Trash Queue & Native Batch Deletion (Zero Double-Counting!)
+
+    func queueAssetsForTrash(_ assetIDs: [String]) {
+        var addedAny = false
+        for id in assetIDs where !trashQueueSet.contains(id) {
+            trashQueueSet.insert(id)
+            trashQueueOrder.append(id)
+            addedAny = true
+        }
+        guard addedAny else { return }
+        recomputeTrashQueueBytes()
+        schedulePersistence()
+        Task { await hydrateMissingTrashQueueSizes() }
+    }
+
+    func removeFromTrashQueue(assetID: String, persist: Bool = true) {
+        guard trashQueueSet.remove(assetID) != nil else { return }
+        trashQueueOrder.removeAll { $0 == assetID }
+        recomputeTrashQueueBytes()
+        if persist { schedulePersistence() }
+    }
+
+    func clearTrashQueue() {
+        guard !trashQueueOrder.isEmpty else { return }
+        trashQueueOrder.removeAll()
+        trashQueueSet.removeAll()
+        trashQueueTotalBytes = 0
+        schedulePersistence()
+    }
+
+    func fetchQueuedTrashAssets() -> [PHAsset] {
+        guard !trashQueueOrder.isEmpty else { return [] }
+        let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: trashQueueOrder, options: nil)
+        var byID: [String: PHAsset] = [:]
+        byID.reserveCapacity(fetchResult.count)
+        fetchResult.enumerateObjects { asset, _, _ in
+            byID[asset.localIdentifier] = asset
+        }
+        return trashQueueOrder.compactMap { byID[$0] }
+    }
+
+    func deleteQueuedTrashAssets() async -> BatchDeletionOutcome {
+        await deleteAssetsByIdentifiers(
+            trashQueueOrder,
+            removeAllRequestedFromQueue: true,
+            ledgerTitle: "Trash Queue Flush"
+        )
+    }
+
+    func deleteSpecificAssets(
+        _ assetIDs: [String],
+        ledgerTitle: String = "Batch Delete"
+    ) async -> BatchDeletionOutcome {
+        await deleteAssetsByIdentifiers(
+            assetIDs,
+            removeAllRequestedFromQueue: false,
+            ledgerTitle: ledgerTitle
+        )
+    }
+
+    private func deleteAssetsByIdentifiers(
+        _ targetIDs: [String],
+        removeAllRequestedFromQueue: Bool,
+        ledgerTitle: String
+    ) async -> BatchDeletionOutcome {
+        guard !isPerformingDeletion else { return .cancelled }
+        guard !targetIDs.isEmpty else { return .nothingToDelete }
+
+        let assetsToDelete = PHAsset.fetchAssets(withLocalIdentifiers: targetIDs, options: nil)
+        let deletableCount = assetsToDelete.count
+
+        guard deletableCount > 0 else {
+            if removeAllRequestedFromQueue {
+                purgeIDsFromAllState(Set(targetIDs))
+                await flushPersistenceImmediately()
+                refreshQuickBucketCounts()
+                libraryChangeRevision += 1
+            }
+            return .nothingToDelete
+        }
+
+        let metaSnapshot = metadataByID
+        let shrunkSnapshot = shrunkOriginalAssetIDs
+        let screenRecSet = screenRecordingIDs
+        let box = SendableStoreFetchBox(fetchResult: assetsToDelete)
+
+        let breakdown: (
+            totalDiskBytes: Int64,
+            nonShrunkBytes: Int64,
+            shrunkCount: Int,
+            categoryBytes: [StorageCategory: Int64]
+        ) = await Task.detached(priority: .userInitiated) {
+            var totalDisk: Int64 = 0
+            var nonShrunk: Int64 = 0
+            var shrunkOriginals = 0
+            var byCategory: [StorageCategory: Int64] = [:]
+
+            box.fetchResult.enumerateObjects { asset, _, _ in
+                let id = asset.localIdentifier
+                let cached = metaSnapshot[id]
+                let itemBytes: Int64
+                if let b = cached?.fileSizeBytes, b > 0 {
+                    itemBytes = b
+                } else {
+                    itemBytes = LibraryIndexEngine.computeAssetByteSize(asset)
+                }
+                totalDisk += max(0, itemBytes)
+
+                if shrunkSnapshot.contains(id) {
+                    shrunkOriginals += 1
+                } else {
+                    nonShrunk += max(0, itemBytes)
+                    let cat: StorageCategory
+                    if let cached, cached.isEnriched {
+                        cat = cached.storageCategory
+                    } else if LibraryIndexEngine.isScreenRecordingAsset(asset, knownSmartAlbumIDs: screenRecSet) {
+                        cat = .screenRecordings
+                    } else if asset.mediaType == .video {
+                        cat = .videos
+                    } else if asset.mediaSubtypes.contains(.photoScreenshot) {
+                        cat = .screenshots
+                    } else {
+                        cat = .photosAndRAW
+                    }
+                    byCategory[cat, default: 0] += max(0, itemBytes)
+                }
+            }
+            return (totalDisk, nonShrunk, shrunkOriginals, byCategory)
+        }.value
+
+        isPerformingDeletion = true
+        defer { isPerformingDeletion = false }
+
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.deleteAssets(assetsToDelete)
+            }
+
+            let deletedSet = Set(targetIDs)
+            recentlyDeletedAssetIDs.formUnion(deletedSet)
+            shrunkOriginalAssetIDs.subtract(deletedSet)
+            compressedOutputAssetIDs.subtract(deletedSet)
+            purgeIDsFromAllState(deletedSet)
+            for id in deletedSet {
+                metadataByID.removeValue(forKey: id)
+            }
+            Task { await indexEngine.removeRecords(for: deletedSet) }
+
+            // STRICT ZERO DOUBLE-COUNTING: add ONLY non-shrunk items to Verified Exact counters!
+            let nonShrunkCount = max(0, deletableCount - breakdown.shrunkCount)
+            verifiedDeletedBytes += max(0, breakdown.nonShrunkBytes)
+            verifiedItemsCleaned += nonShrunkCount
+            for (cat, bytes) in breakdown.categoryBytes where bytes > 0 {
+                verifiedSavingsByCategory[cat, default: 0] += bytes
+            }
+
+            if breakdown.nonShrunkBytes > 0 && nonShrunkCount > 0 {
+                let dominantCategory = breakdown.categoryBytes.max(by: { $0.value < $1.value })?.key ?? .photosAndRAW
+                appendLedgerEntry(
+                    CleanupLedgerEntry(
+                        title: ledgerTitle,
+                        category: dominantCategory,
+                        itemCount: nonShrunkCount,
+                        beforeBytes: breakdown.nonShrunkBytes,
+                        afterBytes: 0,
+                        netSavedBytes: breakdown.nonShrunkBytes,
+                        kind: .delete
+                    )
+                )
+            }
+
+            await flushPersistenceImmediately()
+            refreshQuickBucketCounts()
+            libraryChangeRevision += 1
+
+            let noun = deletableCount == 1 ? "item" : "items"
+            let sizeDetail = breakdown.totalDiskBytes > 0 ? " (\(ByteSizeFormatter.format(breakdown.totalDiskBytes)))" : ""
+            showDeletionBanner(
+                "Deleted \(deletableCount) \(noun)\(sizeDetail) — Moved to Recently Deleted. Empty Recently Deleted in Apple Photos to reclaim space immediately."
+            )
+            HapticsManager.shared.deletionSucceeded()
+            return .deleted(
+                count: deletableCount,
+                bytesFreed: breakdown.totalDiskBytes,
+                netAddedBytes: breakdown.nonShrunkBytes,
+                shrunkOriginalsCleared: breakdown.shrunkCount
+            )
+        } catch {
+            if isUserCancelledError(error) { return .cancelled }
+            HapticsManager.shared.deletionFailed()
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    private func isUserCancelledError(_ error: Error) -> Bool {
+        if let phError = error as? PHPhotosError, phError.code == .userCancelled { return true }
+        let nsError = error as NSError
+        return nsError.domain == PHPhotosError.errorDomain
+            && nsError.code == PHPhotosError.Code.userCancelled.rawValue
+    }
+
+    // MARK: - Verified Exact Storage Ledger Mutations
+
+    /// Records net savings for a single compressed photo/video, marks `originalAssetID` in
+    /// `shrunkOriginalAssetIDs` (preventing double-counting on Trash delete), and records
+    /// `createdAssetID` in `compressedOutputAssetIDs` (so future waves skip it automatically).
+    func recordCompressionSaved(
+        originalAssetID: String,
+        createdAssetID: String? = nil,
+        category: StorageCategory,
+        originalBytes: Int64,
+        compressedBytes: Int64,
+        recordLedgerNow: Bool = true,
+        ledgerTitle: String? = nil
+    ) {
+        let netSaved = max(0, originalBytes - compressedBytes)
+        if let createdAssetID, !createdAssetID.isEmpty, compressionSettings.recordCompressedIDs {
+            compressedOutputAssetIDs.insert(createdAssetID)
+        }
+        guard netSaved > 0 else { return }
+
+        verifiedShrunkNetBytes += netSaved
+        verifiedItemsCleaned += 1
+        verifiedSavingsByCategory[category, default: 0] += netSaved
+        shrunkOriginalAssetIDs.insert(originalAssetID)
+
+        if recordLedgerNow {
+            appendLedgerEntry(
+                CleanupLedgerEntry(
+                    title: ledgerTitle ?? "Shrink \(category.title)",
+                    category: category,
+                    itemCount: 1,
+                    beforeBytes: originalBytes,
+                    afterBytes: compressedBytes,
+                    netSavedBytes: netSaved,
+                    kind: .shrink
+                )
+            )
+        }
+        schedulePersistence()
+    }
+
+    /// Appends a single consolidated Cleanup History Ledger row when a Wave or Batch Shrink finishes.
+    func recordBatchWaveLedgerEntry(
+        title: String,
+        category: StorageCategory,
+        itemCount: Int,
+        beforeBytes: Int64,
+        afterBytes: Int64
+    ) {
+        let netSaved = max(0, beforeBytes - afterBytes)
+        guard itemCount > 0 && netSaved > 0 else { return }
+        appendLedgerEntry(
+            CleanupLedgerEntry(
+                title: title,
+                category: category,
+                itemCount: itemCount,
+                beforeBytes: beforeBytes,
+                afterBytes: afterBytes,
+                netSavedBytes: netSaved,
+                kind: .shrink
+            )
+        )
+        schedulePersistence()
+    }
+
+    func recordFilesCleanerDeletion(count: Int, bytesFreed: Int64) {
+        guard count > 0 else { return }
+        let safeBytes = max(0, bytesFreed)
+        verifiedDeletedBytes += safeBytes
+        verifiedItemsCleaned += count
+        verifiedSavingsByCategory[.files, default: 0] += safeBytes
+        appendLedgerEntry(
+            CleanupLedgerEntry(
+                title: "Files Cleaner",
+                category: .files,
+                itemCount: count,
+                beforeBytes: safeBytes,
+                afterBytes: 0,
+                netSavedBytes: safeBytes,
+                kind: .delete
+            )
+        )
+        schedulePersistence()
+    }
+
+    func resetVerifiedStorageStats() {
+        verifiedDeletedBytes = 0
+        verifiedShrunkNetBytes = 0
+        verifiedItemsCleaned = 0
+        verifiedSavingsByCategory.removeAll()
+        cleanupLedger.removeAll()
+        Task { await flushPersistenceImmediately() }
+    }
+
+    private func appendLedgerEntry(_ entry: CleanupLedgerEntry) {
+        cleanupLedger.insert(entry, at: 0)
+        if cleanupLedger.count > 250 {
+            cleanupLedger.removeLast(cleanupLedger.count - 250)
+        }
+    }
+
+    // MARK: - Saved Folder Bookmarks (Files Cleaner)
+
+    func addFolderBookmark(_ bookmark: SavedFolderBookmark) {
+        savedFolderBookmarks.removeAll { $0.name == bookmark.name && $0.bookmarkData == bookmark.bookmarkData }
+        savedFolderBookmarks.insert(bookmark, at: 0)
+        schedulePersistence()
+    }
+
+    func updateFolderBookmark(_ bookmark: SavedFolderBookmark) {
+        if let idx = savedFolderBookmarks.firstIndex(where: { $0.id == bookmark.id }) {
+            savedFolderBookmarks[idx] = bookmark
+            schedulePersistence()
+        }
+    }
+
+    func removeFolderBookmark(id: UUID) {
+        savedFolderBookmarks.removeAll { $0.id == id }
+        schedulePersistence()
+    }
+
+    // MARK: - Banners
+
+    func showDeletionBanner(_ message: String) {
+        deletionBannerMessage = message
+        bannerDismissTask?.cancel()
+        bannerDismissTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 6_000_000_000)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self?.deletionBannerMessage = nil
+        }
+    }
+
+    func dismissDeletionBanner() {
+        bannerDismissTask?.cancel()
+        bannerDismissTask = nil
+        deletionBannerMessage = nil
+    }
+
+    // MARK: - Persistence & Pruning
+
+    func flushPersistenceImmediately() async {
+        await persistenceStore.saveImmediately(snapshotState())
+        await indexEngine.saveImmediately()
+    }
+
+    private func schedulePersistence() {
+        let state = snapshotState()
+        Task { await persistenceStore.scheduleSave(state) }
+    }
+
+    private func snapshotState() -> PersistedState {
+        var reviewedDict: [String: [String]] = [:]
+        for (key, ids) in reviewedIDsByKey where !ids.isEmpty {
+            reviewedDict[key] = Array(ids)
+        }
+        var catDict: [String: Int64] = [:]
+        for (cat, bytes) in verifiedSavingsByCategory where bytes > 0 {
+            catDict[cat.rawValue] = bytes
+        }
+        return PersistedState(
+            schemaVersion: PersistedState.currentSchemaVersion,
+            reviewedBySection: reviewedDict,
+            trashQueue: trashQueueOrder,
+            sortOrderBySection: sortOrderByKey,
+            shrunkOriginalAssetIDs: Array(shrunkOriginalAssetIDs),
+            compressedOutputAssetIDs: Array(compressedOutputAssetIDs),
+            savedFolderBookmarks: savedFolderBookmarks,
+            isVideoMuted: isVideoMuted,
+            legacyArchive: legacyArchive,
+            verifiedDeletedBytes: verifiedDeletedBytes,
+            verifiedShrunkNetBytes: verifiedShrunkNetBytes,
+            verifiedItemsCleaned: verifiedItemsCleaned,
+            verifiedSavingsByCategory: catDict,
+            cleanupLedger: cleanupLedger,
+            footprintSnapshots: footprintSnapshots,
+            compressionSettings: compressionSettings
+        )
+    }
+
+    private func applyLoadedState(_ state: PersistedState) {
+        var mergedReviewed: [String: Set<String>] = [:]
+        for (key, ids) in state.reviewedBySection {
+            mergedReviewed[key] = Set(ids)
+        }
+        reviewedIDsByKey = mergedReviewed
+        sortOrderByKey = state.sortOrderBySection
+
+        var seen = Set<String>()
+        var ordered: [String] = []
+        for id in state.trashQueue where seen.insert(id).inserted {
+            ordered.append(id)
+        }
+        trashQueueOrder = ordered
+        trashQueueSet = seen
+
+        legacyArchive = state.legacyArchive
+        verifiedDeletedBytes = state.verifiedDeletedBytes
+        verifiedShrunkNetBytes = state.verifiedShrunkNetBytes
+        verifiedItemsCleaned = state.verifiedItemsCleaned
+
+        var parsedCats: [StorageCategory: Int64] = [:]
+        for (raw, bytes) in state.verifiedSavingsByCategory {
+            if let cat = StorageCategory(rawValue: raw), bytes > 0 {
+                parsedCats[cat] = bytes
+            }
+        }
+        verifiedSavingsByCategory = parsedCats
+
+        shrunkOriginalAssetIDs = Set(state.shrunkOriginalAssetIDs)
+        compressedOutputAssetIDs = Set(state.compressedOutputAssetIDs)
+        cleanupLedger = state.cleanupLedger
+        footprintSnapshots = state.footprintSnapshots
+        compressionSettings = state.compressionSettings
+        savedFolderBookmarks = state.savedFolderBookmarks
+
+        isVideoMuted = state.isVideoMuted
+        UserDefaults.standard.set(state.isVideoMuted, forKey: Self.videoMutedDefaultsKey)
+    }
+
+    private func recomputeTrashQueueBytes() {
+        var total: Int64 = 0
+        for id in trashQueueOrder {
+            if let size = metadataByID[id]?.fileSizeBytes, size > 0 {
+                total += size
+            }
+        }
+        trashQueueTotalBytes = total
+    }
+
+    private func hydrateMissingTrashQueueSizes() async {
+        let missingIDs = trashQueueOrder.filter { (metadataByID[$0]?.fileSizeBytes ?? 0) <= 0 }
+        guard !missingIDs.isEmpty else {
+            recomputeTrashQueueBytes()
+            return
+        }
+        let computed: [String: Int64] = await Task.detached(priority: .utility) {
+            var results: [String: Int64] = [:]
+            let fetched = PHAsset.fetchAssets(withLocalIdentifiers: missingIDs, options: nil)
+            fetched.enumerateObjects { asset, _, _ in
+                let bytes = LibraryIndexEngine.computeAssetByteSize(asset)
+                if bytes > 0 { results[asset.localIdentifier] = bytes }
+            }
+            return results
+        }.value
+
+        if !computed.isEmpty { mergeComputedFileSizes(computed) }
+        recomputeTrashQueueBytes()
+    }
+
+    private func purgeIDsFromAllState(_ removedIDs: Set<String>) {
+        guard !removedIDs.isEmpty else { return }
+        trashQueueSet.subtract(removedIDs)
+        trashQueueOrder.removeAll { removedIDs.contains($0) }
+        shrunkOriginalAssetIDs.subtract(removedIDs)
+        compressedOutputAssetIDs.subtract(removedIDs)
+        recomputeTrashQueueBytes()
+
+        for key in Array(reviewedIDsByKey.keys) {
+            if var set = reviewedIDsByKey[key], !set.isEmpty {
+                set.subtract(removedIDs)
+                reviewedIDsByKey[key] = set
+            }
+        }
+    }
+
+    private func pruneExternallyDeletedIDsIfAuthorized() async {
+        guard authorizationStatus == .authorized else { return }
+        var allTrackedIDs = trashQueueSet
+        for set in reviewedIDsByKey.values { allTrackedIDs.formUnion(set) }
+        guard !allTrackedIDs.isEmpty else { return }
+
+        let idsToCheck = Array(allTrackedIDs)
+        let survivingIDs: Set<String> = await Task.detached(priority: .utility) {
+            var existing = Set<String>()
+            let chunkSize = 2_000
+            var start = 0
+            while start < idsToCheck.count {
+                let end = min(start + chunkSize, idsToCheck.count)
+                let slice = Array(idsToCheck[start..<end])
+                let result = PHAsset.fetchAssets(withLocalIdentifiers: slice, options: nil)
+                result.enumerateObjects { asset, _, _ in
+                    existing.insert(asset.localIdentifier)
+                }
+                start = end
+            }
+            return existing
+        }.value
+
+        let staleIDs = allTrackedIDs.subtracting(survivingIDs)
+        guard !staleIDs.isEmpty else { return }
+        purgeIDsFromAllState(staleIDs)
+        schedulePersistence()
+    }
+}
