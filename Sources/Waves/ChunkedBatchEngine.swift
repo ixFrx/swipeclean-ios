@@ -281,7 +281,8 @@ struct BatchProgressCursor: Codable, Hashable, Sendable {
         paceMode: CompressionPaceMode,
         autoPauseFlushInterval: AutoPauseFlushInterval,
         pauseReason: BatchPauseReason?,
-        lastSavedTimestamp: Date = Date()
+        lastSavedTimestamp: Date = Date(),
+        respectSkipAlreadyShrunk: Bool = true
     ) {
         self.batchID = batchID
         self.currentIndex = max(0, currentIndex)
@@ -297,6 +298,7 @@ struct BatchProgressCursor: Codable, Hashable, Sendable {
         self.autoPauseFlushInterval = autoPauseFlushInterval
         self.pauseReason = pauseReason
         self.lastSavedTimestamp = lastSavedTimestamp
+        self.respectSkipAlreadyShrunk = respectSkipAlreadyShrunk
     }
 
     init(from decoder: Decoder) throws {
@@ -316,6 +318,7 @@ struct BatchProgressCursor: Codable, Hashable, Sendable {
         self.autoPauseFlushInterval = try c.decodeIfPresent(AutoPauseFlushInterval.self, forKey: .autoPauseFlushInterval) ?? .off
         self.pauseReason = try c.decodeIfPresent(BatchPauseReason.self, forKey: .pauseReason)
         self.lastSavedTimestamp = try c.decodeIfPresent(Date.self, forKey: .lastSavedTimestamp) ?? Date()
+        self.respectSkipAlreadyShrunk = try c.decodeIfPresent(Bool.self, forKey: .respectSkipAlreadyShrunk) ?? true
     }
 }
 
@@ -372,7 +375,8 @@ actor BatchQueuePersistenceStore {
                 paceMode: state.paceMode,
                 autoPauseFlushInterval: state.autoPauseFlushInterval,
                 pauseReason: state.pauseReason,
-                lastSavedTimestamp: Date()
+                lastSavedTimestamp: Date(),
+                respectSkipAlreadyShrunk: state.respectSkipAlreadyShrunk
             )
             let cursorData = try encoder.encode(initialCursor)
             try cursorData.write(to: cursorURL, options: [.atomic])
@@ -1634,7 +1638,8 @@ final class ChunkedBatchEngine {
             paceMode: paceMode,
             autoPauseFlushInterval: autoPauseFlushInterval,
             pauseReason: pauseReason,
-            lastSavedTimestamp: Date()
+            lastSavedTimestamp: Date(),
+            respectSkipAlreadyShrunk: respectSkipAlreadyShrunk
         )
         await queuePersistence.saveCursor(cursor, appendedOriginalID: appendedOriginalID)
     }
