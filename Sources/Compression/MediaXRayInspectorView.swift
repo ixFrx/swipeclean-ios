@@ -17,6 +17,8 @@ private struct SendableXRayAVBox: @unchecked Sendable {
 private enum BloatLevel: Sendable {
     case highBloat
     case moderate
+    case lightSavings
+    case skippedLivePhoto
     case alreadyLean
     case compressedBySwipeClean
 
@@ -24,6 +26,8 @@ private enum BloatLevel: Sendable {
         switch self {
         case .highBloat: return "High Bloat"
         case .moderate: return "Moderate"
+        case .lightSavings: return "Light Savings"
+        case .skippedLivePhoto: return "Skipped in Batch (Live Photo)"
         case .alreadyLean: return "Already Lean"
         case .compressedBySwipeClean: return "Compressed by SwipeClean ✓"
         }
@@ -33,6 +37,8 @@ private enum BloatLevel: Sendable {
         switch self {
         case .highBloat: return Color(red: 1.0, green: 0.36, blue: 0.38)
         case .moderate: return Color(red: 1.0, green: 0.72, blue: 0.24)
+        case .lightSavings: return Color(red: 0.34, green: 0.86, blue: 1.0)
+        case .skippedLivePhoto: return Color(red: 1.0, green: 0.74, blue: 0.22)
         case .alreadyLean: return Color(red: 0.34, green: 0.86, blue: 1.0)
         case .compressedBySwipeClean: return Color(red: 0.22, green: 0.90, blue: 0.56)
         }
@@ -41,7 +47,11 @@ private enum BloatLevel: Sendable {
 
 private struct MediaXRayReport: Sendable {
     let fileSizeBytes: Int64
+    let stillPhotoBytes: Int64?
+    let pairedVideoBytes: Int64?
     let bloatLevel: BloatLevel
+    let compressionPlan: CompressionPlan
+    let activePresetSummary: String
     let formatCodecLabel: String
     let resolutionLabel: String
     let fpsBitrateLabel: String?
@@ -52,10 +62,9 @@ private struct MediaXRayReport: Sendable {
     let cameraLensLabel: String?
     let latitude: Double?
     let longitude: Double?
-    let estimatedOutputBytes: Int64
-    let estimatedSavingsPercent: Int
     let isScreenRecording: Bool
     let isRAW: Bool
+    let isLivePhoto: Bool
 
     var coordinate: CLLocationCoordinate2D? {
         guard let latitude, let longitude else { return nil }
@@ -80,6 +89,7 @@ struct MediaXRayInspectorView: View {
     @State private var isLoading = true
     @State private var showVideoShrink = false
     @State private var showPhotoShrink = false
+    @State private var showTuningSheet = false
 
     private let specColumns = [
         GridItem(.flexible(), spacing: 10),
@@ -160,6 +170,19 @@ struct MediaXRayInspectorView: View {
         .sheet(isPresented: $showPhotoShrink) {
             PhotoCompressSheet(asset: asset, libraryStore: libraryStore)
         }
+        .sheet(isPresented: $showTuningSheet, onDismiss: {
+            Task {
+                report = await buildXRayReport()
+            }
+        }) {
+            CompressionTuningSheet(
+                settings: Binding(
+                    get: { libraryStore.compressionSettings },
+                    set: { libraryStore.updateCompressionSettings($0) }
+                ),
+                mediaScope: asset.mediaType == .video ? .videosOnly : .photosOnly
+            )
+        }
     }
 
     // MARK: - Hero Header
@@ -210,49 +233,112 @@ struct MediaXRayInspectorView: View {
         }
     }
 
-    // MARK: - Live Shrink Estimator
+    // MARK: - Live Shrink Estimator (100% Unified with CompressionPlanner & Active Settings)
 
     private func liveShrinkEstimatorCard(_ report: MediaXRayReport) -> some View {
-        let canSave = report.estimatedSavingsPercent >= 10 && report.bloatLevel != .compressedBySwipeClean
-        return HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(
-                        (canSave ? Color(red: 0.20, green: 0.88, blue: 0.56) : Color(red: 0.34, green: 0.86, blue: 1.0))
-                            .opacity(0.18)
-                    )
-                    .frame(width: 40, height: 40)
-                Image(systemName: canSave ? "sparkles" : "checkmark.seal.fill")
-                    .font(.body.weight(.bold))
-                    .foregroundStyle(canSave ? Color(red: 0.20, green: 0.88, blue: 0.56) : Color(red: 0.34, green: 0.86, blue: 1.0))
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("LIVE SHRINK ESTIMATE")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .tracking(0.7)
-                    .foregroundStyle(.white.opacity(0.5))
-
-                if report.bloatLevel == .compressedBySwipeClean {
-                    Text("Already optimized by SwipeClean")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(Color(red: 0.22, green: 0.90, blue: 0.56))
-                } else if canSave && report.fileSizeBytes > 0 {
-                    Text("\(ByteSizeFormatter.format(report.fileSizeBytes)) → ~\(ByteSizeFormatter.format(report.estimatedOutputBytes)) (-\(report.estimatedSavingsPercent)%)")
-                        .font(.subheadline.weight(.bold).monospacedDigit())
-                        .foregroundStyle(.white)
-                } else {
-                    Text("Already lean under current presets")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.84))
+        let accent: Color = {
+            switch report.compressionPlan {
+            case .willCompress:
+                return Color(red: 0.20, green: 0.88, blue: 0.56)
+            case .willSkip(let reason):
+                switch reason {
+                case .livePhotoProtected:
+                    return Color(red: 1.0, green: 0.74, blue: 0.22)
+                case .alreadyShrunkBySwipeClean:
+                    return Color(red: 0.22, green: 0.90, blue: 0.56)
+                case .alreadyLean, .outputWithinThreshold:
+                    return Color(red: 0.34, green: 0.86, blue: 1.0)
                 }
             }
+        }()
 
-            Spacer(minLength: 0)
+        let iconName: String = {
+            switch report.compressionPlan {
+            case .willCompress:
+                return "sparkles"
+            case .willSkip(let reason):
+                switch reason {
+                case .livePhotoProtected: return "livephoto.slash"
+                case .alreadyShrunkBySwipeClean: return "checkmark.seal.fill"
+                case .alreadyLean, .outputWithinThreshold: return "checkmark.circle.fill"
+                }
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(accent.opacity(0.18))
+                        .frame(width: 40, height: 40)
+                    Image(systemName: iconName)
+                        .font(.body.weight(.bold))
+                        .foregroundStyle(accent)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("LIVE SHRINK ESTIMATE • \(report.activePresetSummary.uppercased())")
+                        .font(.system(size: 9.2, weight: .bold))
+                        .tracking(0.6)
+                        .foregroundStyle(.white.opacity(0.5))
+                        .lineLimit(1)
+
+                    switch report.compressionPlan {
+                    case .willCompress(let estOutput, let estPct, let actionSummary):
+                        if report.fileSizeBytes > 0 && estOutput > 0 {
+                            Text("\(ByteSizeFormatter.format(report.fileSizeBytes)) → ~\(ByteSizeFormatter.format(estOutput)) (-\(estPct)%)")
+                                .font(.subheadline.weight(.bold).monospacedDigit())
+                                .foregroundStyle(.white)
+                        } else {
+                            Text("Estimated savings: ~\(estPct)%")
+                                .font(.subheadline.weight(.bold).monospacedDigit())
+                                .foregroundStyle(.white)
+                        }
+                        Text(actionSummary)
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.62))
+
+                    case .willSkip(let reason):
+                        Text(reason.xrayBadgeTitle)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(accent)
+                        Text(reason.xrayExplanation)
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.66))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                Spacer(minLength: 0)
+            }
+
+            if case .willSkip(.livePhotoProtected) = report.compressionPlan {
+                HStack(spacing: 8) {
+                    Button {
+                        HapticsManager.shared.buttonTap()
+                        showTuningSheet = true
+                    } label: {
+                        Label("Change Live Photo Mode", systemImage: "slider.horizontal.3")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Color(red: 1.0, green: 0.74, blue: 0.22), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    if let still = report.stillPhotoBytes, let paired = report.pairedVideoBytes, still > 0, paired > 0 {
+                        Text("Still \(ByteSizeFormatter.format(still)) + Clip \(ByteSizeFormatter.format(paired))")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.55))
+                            .lineLimit(1)
+                    }
+                }
+            }
         }
         .padding(13)
         .background(Color(red: 0.08, green: 0.105, blue: 0.105), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.09), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(accent.opacity(0.24), lineWidth: 1))
     }
 
     // MARK: - Technical Specs 2-Column OLED Grid
@@ -414,6 +500,7 @@ struct MediaXRayInspectorView: View {
 
         // Inspect AVAsset tracks asynchronously if video
         var videoCodecName = "Video"
+        var videoIsHEVC: Bool? = nil
         var videoFPS: Double = 0
         var videoBitrate: Double = 0
         var videoAudioLabel: String? = nil
@@ -437,11 +524,18 @@ struct MediaXRayInspectorView: View {
                     if let descs = try? await vTrack.load(.formatDescriptions), let first = descs.first {
                         let subType = CMFormatDescriptionGetMediaSubType(first)
                         switch subType {
-                        case kCMVideoCodecType_HEVC: videoCodecName = "HEVC (H.265)"
-                        case kCMVideoCodecType_H264: videoCodecName = "H.264 / AVC"
+                        case kCMVideoCodecType_HEVC:
+                            videoCodecName = "HEVC (H.265)"
+                            videoIsHEVC = true
+                        case kCMVideoCodecType_H264:
+                            videoCodecName = "H.264 / AVC"
+                            videoIsHEVC = false
                         case kCMVideoCodecType_AppleProRes422, kCMVideoCodecType_AppleProRes4444:
                             videoCodecName = "Apple ProRes"
-                        default: videoCodecName = "Video"
+                            videoIsHEVC = false
+                        default:
+                            videoCodecName = "Video"
+                            videoIsHEVC = false
                         }
                         if let ext = CMFormatDescriptionGetExtensions(first) as? [String: Any],
                            let transfer = ext[kCVImageBufferTransferFunctionKey as String] as? String
@@ -468,9 +562,19 @@ struct MediaXRayInspectorView: View {
                     videoAudioLabel = "AAC • \(kbps) • \(chLabel)"
                 }
             }
+
+            if videoFPS > 0 || videoIsHEVC != nil || videoBitrate > 0 {
+                libraryStore.cacheVideoTelemetry(
+                    for: asset.localIdentifier,
+                    fps: videoFPS > 0 ? videoFPS : nil,
+                    isHEVC: videoIsHEVC,
+                    bitrateBps: videoBitrate > 0 ? videoBitrate : nil
+                )
+            }
         }
 
         let capturedCodec = videoCodecName
+        let capturedIsHEVC = videoIsHEVC
         let capturedFPS = videoFPS
         let capturedBitrate = videoBitrate
         let capturedAudio = videoAudioLabel
@@ -566,7 +670,7 @@ struct MediaXRayInspectorView: View {
                 fpsBitrate = "\(fpsStr) • \(mbpsStr)"
             }
 
-            // Live Shrink Estimator
+            // Unified Live Shrink Plan (100% aligned with Batch Shrink & Active Settings!)
             let rec = LibraryIndexEngine.inspectAssetMetadata(
                 ph,
                 knownScreenRecordingIDs: isScreenRec ? [ph.localIdentifier] : [],
@@ -574,29 +678,54 @@ struct MediaXRayInspectorView: View {
                 existingCachedSize: bytes,
                 existingFPS: capturedFPS
             )
-            var estReclaim = rec.estimatedReclaimableBytes(isAlreadyShrunk: isCompressed)
-            if ph.mediaType == .video && settings.videoProfile == .maxSavings {
-                estReclaim = Int64(min(Double(bytes) * 0.80, Double(estReclaim) * 1.15))
-            }
-            let estOutput = max(0, bytes - estReclaim)
-            let estPct = bytes > 0 ? Int((Double(estReclaim) / Double(bytes) * 100.0).rounded()) : 0
+
+            let plan = CompressionPlanner.plan(
+                record: rec,
+                isAlreadyShrunk: isCompressed,
+                settings: settings,
+                respectSkipAlreadyShrunk: true,
+                knownVideoBitrateBps: capturedBitrate > 0 ? capturedBitrate : nil,
+                knownIsSourceHEVC: capturedIsHEVC,
+                knownActualFPS: capturedFPS > 0 ? capturedFPS : nil,
+                knownStillPhotoBytes: rec.stillPhotoBytes,
+                knownPairedVideoBytes: rec.pairedVideoBytes
+            )
 
             let bloat: BloatLevel
-            if isCompressed {
-                bloat = .compressedBySwipeClean
-            } else if estPct >= 45 || isRAW || isScreenRec {
-                bloat = .highBloat
-            } else if estPct >= 20 {
-                bloat = .moderate
-            } else {
-                bloat = .alreadyLean
+            switch plan {
+            case .willSkip(let reason):
+                switch reason {
+                case .alreadyShrunkBySwipeClean:
+                    bloat = .compressedBySwipeClean
+                case .livePhotoProtected:
+                    bloat = .skippedLivePhoto
+                case .alreadyLean, .outputWithinThreshold:
+                    bloat = .alreadyLean
+                }
+            case .willCompress(_, let estPct, _):
+                if estPct >= 45 || isRAW || isScreenRec {
+                    bloat = .highBloat
+                } else if estPct >= 20 {
+                    bloat = .moderate
+                } else {
+                    bloat = .lightSavings
+                }
             }
 
+            let scopeForSummary: CompressionMediaScope = {
+                if isScreenRec { return .screenRecordingsOnly }
+                if ph.mediaType == .video { return .videosOnly }
+                return .photosOnly
+            }()
             let dateStr = ph.creationDate?.formatted(date: .abbreviated, time: .shortened) ?? "Unknown Date"
 
             return MediaXRayReport(
                 fileSizeBytes: bytes,
+                stillPhotoBytes: rec.stillPhotoBytes,
+                pairedVideoBytes: rec.pairedVideoBytes,
                 bloatLevel: bloat,
+                compressionPlan: plan,
+                activePresetSummary: settings.summaryTag(for: scopeForSummary),
                 formatCodecLabel: formatLabel,
                 resolutionLabel: resolutionLabel,
                 fpsBitrateLabel: fpsBitrate,
@@ -607,10 +736,9 @@ struct MediaXRayInspectorView: View {
                 cameraLensLabel: cameraLens,
                 latitude: ph.location?.coordinate.latitude,
                 longitude: ph.location?.coordinate.longitude,
-                estimatedOutputBytes: estOutput,
-                estimatedSavingsPercent: estPct,
                 isScreenRecording: isScreenRec,
-                isRAW: isRAW
+                isRAW: isRAW,
+                isLivePhoto: ph.mediaSubtypes.contains(.photoLive)
             )
         }.value
     }

@@ -76,6 +76,10 @@ struct ShrinkHubSheet: View {
     @State private var selectedChoice: QuickSelectChoice = .count(50)
     @State private var skipAlreadyShrunk: Bool = true
     @State private var sortedEligibleIDs: [String] = []
+    @State private var totalBucketLivePhotoCount: Int = 0
+    @State private var excludedLivePhotoCount: Int = 0
+    @State private var excludedAlreadyShrunkCount: Int = 0
+    @State private var excludedAlreadyLeanCount: Int = 0
     @State private var isPreparingEligible = true
 
     // Compression Pace state
@@ -133,15 +137,56 @@ struct ShrinkHubSheet: View {
     private var quickEstimate: (currentBytes: Int64, estimatedSaveBytes: Int64) {
         let meta = libraryStore.allMetadataSnapshot()
         let shrunkIDs = libraryStore.compressedOutputIDsSnapshot()
+        let settings = libraryStore.compressionSettings
+        let skipShrunk = skipAlreadyShrunk
         var current: Int64 = 0
         var save: Int64 = 0
         for id in effectiveSelectedIDs {
             if let rec = meta[id] {
                 current += rec.fileSizeBytes
-                save += rec.estimatedReclaimableBytes(isAlreadyShrunk: shrunkIDs.contains(id))
+                let plan = CompressionPlanner.plan(
+                    record: rec,
+                    isAlreadyShrunk: shrunkIDs.contains(id),
+                    settings: settings,
+                    respectSkipAlreadyShrunk: skipShrunk
+                )
+                if case .willCompress(let estOut, _, _) = plan, rec.fileSizeBytes > 0 {
+                    save += max(0, rec.fileSizeBytes - estOut)
+                }
             }
         }
         return (current, min(current, save))
+    }
+
+    private var livePhotoModeBinding: Binding<LivePhotoHandlingMode> {
+        Binding(
+            get: { libraryStore.compressionSettings.livePhotoMode },
+            set: { newMode in
+                HapticsManager.shared.buttonTap()
+                var copy = libraryStore.compressionSettings
+                copy.livePhotoMode = newMode
+                libraryStore.updateCompressionSettings(copy)
+            }
+        )
+    }
+
+    private var excludedSummaryCaption: String? {
+        var parts: [String] = []
+        if excludedLivePhotoCount > 0 {
+            let label = excludedLivePhotoCount == 1 ? "1 Live Photo" : "\(excludedLivePhotoCount.formatted()) Live Photos"
+            parts.append("\(label) excluded by setting")
+        }
+        if excludedAlreadyLeanCount > 0 {
+            parts.append("\(excludedAlreadyLeanCount.formatted()) already lean")
+        }
+        if excludedAlreadyShrunkCount > 0 {
+            parts.append("\(excludedAlreadyShrunkCount.formatted()) already shrunk")
+        }
+        guard !parts.isEmpty else { return nil }
+        if excludedLivePhotoCount > 0 {
+            return parts.joined(separator: " • ") + " • Change below"
+        }
+        return parts.joined(separator: " • ") + " excluded automatically"
     }
 
     private var settingsBinding: Binding<CompressionSettings> {
@@ -290,9 +335,74 @@ struct ShrinkHubSheet: View {
                 await buildWavePlan()
             }
         }
+        .onChange(of: libraryStore.compressionSettings.planningFingerprint) { _, _ in
+            Task {
+                await prepareQuickShrinkList()
+                await buildWavePlan()
+            }
+        }
         .onChange(of: selectedChoice) { _, _ in
             applyRecommendedPaceIfNotOverridden()
         }
+    }
+
+    // MARK: - Live Photo Handling Card (Visible Immediately When Bucket Contains Live Photos)
+
+    private var livePhotoHandlingCard: some View {
+        let currentMode = libraryStore.compressionSettings.livePhotoMode
+        let accent: Color = {
+            switch currentMode {
+            case .skip: return OLEDTheme.cyanAccent
+            case .shrinkKeepMotion: return OLEDTheme.emeraldAccent
+            case .convertToStill: return OLEDTheme.amberAccent
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Live Photo Handling", systemImage: currentMode.systemImage)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.white)
+                Spacer()
+                Text("\(totalBucketLivePhotoCount.formatted()) in folder")
+                    .font(.caption2.weight(.bold).monospacedDigit())
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(accent.opacity(0.15), in: Capsule())
+            }
+
+            Picker("Live Photo Handling", selection: livePhotoModeBinding) {
+                ForEach(LivePhotoHandlingMode.allCases) { mode in
+                    Text(mode.shortTitle).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            if currentMode == .convertToStill {
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(OLEDTheme.amberAccent)
+                        .padding(.top, 1)
+                    Text("Converts Live Photos to crisp still HEIC (max savings, often -75%). Motion clips are omitted on the new copy; originals stay safe until flushed.")
+                        .font(.caption2)
+                        .foregroundStyle(OLEDTheme.amberAccent.opacity(0.95))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(OLEDTheme.amberAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else {
+                Text(currentMode.subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.62))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14)
+        .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(accent.opacity(0.24), lineWidth: 1))
     }
 
     // MARK: - Compression Pace Selector (Shared in BOTH Quick Shrink & Split Into Waves)
@@ -417,14 +527,25 @@ struct ShrinkHubSheet: View {
         return VStack(alignment: .leading, spacing: 16) {
             // How many items picker (STRICT single-selection via QuickSelectChoice enum equality!)
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("How many largest items?")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.white)
-                    Spacer()
-                    Text("\(total.formatted()) available")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.55))
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text(count > 0 ? "\(count.formatted()) shrinkable \(noun.lowercased()) selected" : "No shrinkable \(noun.lowercased()) available")
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 4)
+                        Text("\(total.formatted()) shrinkable")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(OLEDTheme.emeraldAccent)
+                    }
+
+                    if let exclusionNote = excludedSummaryCaption {
+                        Text(exclusionNote)
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.58))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 8) {
@@ -470,6 +591,11 @@ struct ShrinkHubSheet: View {
             .padding(14)
             .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
+
+            // Immediately visible 3-option Live Photo Handling card whenever the bucket has Live Photos
+            if mediaScope.showsPhotoControls && totalBucketLivePhotoCount > 0 {
+                livePhotoHandlingCard
+            }
 
             // Compression Pace Selector (Steady Recommended vs Fast)
             compressionPaceCard
@@ -672,6 +798,11 @@ struct ShrinkHubSheet: View {
             .padding(14)
             .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
+
+            // Immediately visible 3-option Live Photo Handling card inside Waves tab too!
+            if mediaScope.showsPhotoControls && totalBucketLivePhotoCount > 0 {
+                livePhotoHandlingCard
+            }
 
             // Compression Pace Selector inside Waves tab too!
             compressionPaceCard
@@ -954,24 +1085,69 @@ struct ShrinkHubSheet: View {
         isPreparingEligible = true
         let meta = libraryStore.allMetadataSnapshot()
         let shrunkIDs = libraryStore.compressedOutputIDsSnapshot()
+        let settings = libraryStore.compressionSettings
         let skip = skipAlreadyShrunk
 
-        let sorted: [String] = await Task.detached(priority: .userInitiated) {
-            let filtered = skip ? assetIDs.filter { !shrunkIDs.contains($0) } : assetIDs
-            return filtered.sorted { (meta[$0]?.fileSizeBytes ?? 0) > (meta[$1]?.fileSizeBytes ?? 0) }
+        let result: (eligible: [String], totalLive: Int, exclLive: Int, exclShrunk: Int, exclLean: Int) = await Task.detached(priority: .userInitiated) {
+            var eligible: [String] = []
+            eligible.reserveCapacity(assetIDs.count)
+            var totalLive = 0
+            var exclLive = 0
+            var exclShrunk = 0
+            var exclLean = 0
+
+            for id in assetIDs {
+                let isShrunk = shrunkIDs.contains(id)
+                let rec = meta[id]
+                if rec?.isLivePhoto == true {
+                    totalLive += 1
+                }
+                if skip && isShrunk {
+                    exclShrunk += 1
+                    continue
+                }
+                guard let rec else {
+                    // Unindexed asset: include so user never loses items while indexing finishes
+                    eligible.append(id)
+                    continue
+                }
+                let plan = CompressionPlanner.plan(
+                    record: rec,
+                    isAlreadyShrunk: isShrunk,
+                    settings: settings,
+                    respectSkipAlreadyShrunk: skip
+                )
+                switch plan {
+                case .willCompress:
+                    eligible.append(id)
+                case .willSkip(let reason):
+                    switch reason {
+                    case .livePhotoProtected:
+                        exclLive += 1
+                    case .alreadyShrunkBySwipeClean:
+                        exclShrunk += 1
+                    case .alreadyLean, .outputWithinThreshold:
+                        exclLean += 1
+                    }
+                }
+            }
+
+            eligible.sort { (meta[$0]?.fileSizeBytes ?? 0) > (meta[$1]?.fileSizeBytes ?? 0) }
+            return (eligible, totalLive, exclLive, exclShrunk, exclLean)
         }.value
 
-        sortedEligibleIDs = sorted
-        normalizeSelectedChoice(forTotal: sorted.count)
+        sortedEligibleIDs = result.eligible
+        totalBucketLivePhotoCount = result.totalLive
+        excludedLivePhotoCount = result.exclLive
+        excludedAlreadyShrunkCount = result.exclShrunk
+        excludedAlreadyLeanCount = result.exclLean
+        normalizeSelectedChoice(forTotal: result.eligible.count)
         applyRecommendedPaceIfNotOverridden()
         isPreparingEligible = false
     }
 
     private func normalizeSelectedChoice(forTotal total: Int) {
-        guard total > 0 else {
-            selectedChoice = .all
-            return
-        }
+        guard total > 0 else { return }
         switch selectedChoice {
         case .count(let n) where n > total:
             if total >= 50 {
@@ -1024,6 +1200,7 @@ struct ShrinkHubSheet: View {
             strategy: waveChip.strategy,
             sortMode: waveSortMode,
             excludeAlreadyShrunk: skipAlreadyShrunk,
+            settings: libraryStore.compressionSettings,
             metadataByID: libraryStore.allMetadataSnapshot(),
             compressedOutputIDs: libraryStore.compressedOutputIDsSnapshot()
         )
@@ -1048,7 +1225,8 @@ struct ShrinkHubSheet: View {
             targetAlbumID: bucket.albumIdentifier,
             planID: nil,
             chunkID: nil,
-            paceModeOverride: selectedPace
+            paceModeOverride: selectedPace,
+            respectSkipAlreadyShrunk: skipAlreadyShrunk
         )
     }
 
@@ -1065,7 +1243,8 @@ struct ShrinkHubSheet: View {
             targetAlbumID: plan.targetAlbumID,
             planID: plan.id,
             chunkID: chunk.id,
-            paceModeOverride: paceForChunk
+            paceModeOverride: paceForChunk,
+            respectSkipAlreadyShrunk: skipAlreadyShrunk
         )
     }
 }

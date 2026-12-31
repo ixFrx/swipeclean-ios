@@ -314,6 +314,8 @@ final class PhotoLibraryStore {
         guard compressionSettings != settings else { return }
         compressionSettings = settings
         settings.paceMode.persistToUserDefaults()
+        bucketDetailCache.removeAll()
+        recomputeQuickStatsFromCachedMetadata()
         schedulePersistence()
     }
 
@@ -436,10 +438,14 @@ final class PhotoLibraryStore {
         indexCompleted = 0
         indexTotal = max(1, bucketCounts[.allMedia] ?? 1)
         let compressedSnapshot = compressedOutputAssetIDs
+        let activeSettings = compressionSettings
 
         indexingTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let result = await self.indexEngine.runFullIndexPass(compressedOutputIDs: compressedSnapshot) { completed, total in
+            let result = await self.indexEngine.runFullIndexPass(
+                compressedOutputIDs: compressedSnapshot,
+                compressionSettings: activeSettings
+            ) { completed, total in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.indexCompleted = completed
@@ -513,10 +519,11 @@ final class PhotoLibraryStore {
         var recIDs = Set<String>()
         var rIDs = Set<String>()
 
+        let settingsSnapshot = compressionSettings
         for (id, rec) in metadataByID {
             let bytes = rec.fileSizeBytes
             let isShrunk = compressedOutputAssetIDs.contains(id)
-            let reclaim = rec.estimatedReclaimableBytes(isAlreadyShrunk: isShrunk)
+            let reclaim = rec.estimatedReclaimableBytes(isAlreadyShrunk: isShrunk, settings: settingsSnapshot)
             totalBytes += bytes
 
             if rec.isVideo {
@@ -791,6 +798,7 @@ final class PhotoLibraryStore {
         let deletedIDs = recentlyDeletedAssetIDs
         let screenRecSet = screenRecordingIDs
         let rawSet = rawAssetIDs
+        let activeSettings = compressionSettings
 
         // Fast Path A: Already registered explicit IDs (sub-folders, Places, Bloat Radar, Saved Junk) -> ZERO PhotoKit calls!
         let registeredIDs = registeredBucketAssetIDs[bucket.id]
@@ -906,7 +914,7 @@ final class PhotoLibraryStore {
                 if isShrunk { shrunkCount += 1 }
                 if let rec = workingMeta[id] {
                     totalBytes += rec.fileSizeBytes
-                    reclaimable += rec.estimatedReclaimableBytes(isAlreadyShrunk: isShrunk)
+                    reclaimable += rec.estimatedReclaimableBytes(isAlreadyShrunk: isShrunk, settings: activeSettings)
                     if rec.isVideo {
                         videoCount += 1
                         if rec.isScreenRecording || screenRecSet.contains(id) {
@@ -936,7 +944,8 @@ final class PhotoLibraryStore {
                 reviewedIDs: reviewed,
                 compressedOutputIDs: compressedIDs,
                 hasVideos: videoCount > 0,
-                hasPhotos: photoCount > 0
+                hasPhotos: photoCount > 0,
+                compressionSettings: activeSettings
             )
 
             return BucketDetailSnapshot(
@@ -966,6 +975,7 @@ final class PhotoLibraryStore {
         let snapshot = metadataByID
         let compressedIDs = compressedOutputAssetIDs
         let trashedIDs = trashQueueSet
+        let activeSettings = compressionSettings
 
         let computedTargets: [BloatRadarTarget] = await Task.detached(priority: .userInitiated) {
             var fourK60IDs: [String] = []; var fourK60Bytes: Int64 = 0; var fourK60Reclaim: Int64 = 0
@@ -975,7 +985,7 @@ final class PhotoLibraryStore {
 
             for (id, rec) in snapshot {
                 if compressedIDs.contains(id) || trashedIDs.contains(id) { continue }
-                let reclaim = rec.estimatedReclaimableBytes(isAlreadyShrunk: false)
+                let reclaim = rec.estimatedReclaimableBytes(isAlreadyShrunk: false, settings: activeSettings)
                 guard reclaim > 0 else { continue }
 
                 if rec.isRAW {
@@ -1282,6 +1292,26 @@ final class PhotoLibraryStore {
             Task { await indexEngine.updateVideoFPS(fps, for: assetID) }
         }
         return fps
+    }
+
+    func cacheVideoTelemetry(for assetID: String, fps: Double?, isHEVC: Bool?, bitrateBps: Double?) {
+        if let fps, fps > 0 {
+            videoFPSMemoryCache[assetID] = fps
+        }
+        if var rec = metadataByID[assetID] {
+            if let fps, fps > 0 { rec.nominalFPS = fps }
+            if let isHEVC { rec.isVideoHEVC = isHEVC }
+            if let bitrateBps, bitrateBps > 0 { rec.estimatedVideoBitrateBps = bitrateBps }
+            metadataByID[assetID] = rec
+        }
+        Task {
+            await indexEngine.updateVideoTelemetry(
+                for: assetID,
+                fps: fps,
+                isHEVC: isHEVC,
+                bitrateBps: bitrateBps
+            )
+        }
     }
 
     // MARK: - Bucket Progress, Sort & Swipe Mutations

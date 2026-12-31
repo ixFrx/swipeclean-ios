@@ -385,9 +385,29 @@ struct VideoCompressSheet: View {
             specs = loaded
             let dur = max(loaded.duration, 0.5)
             totalDuration = dur; trimStart = 0; trimEnd = dur; playheadSeconds = 0
-            if VideoCompressionPreset.fullHD1080p.isEnabled(for: loaded) { selectedPreset = .fullHD1080p }
-            else if VideoCompressionPreset.qhd1440p.isEnabled(for: loaded) { selectedPreset = .qhd1440p }
-            else { selectedPreset = .hd720p }
+            let settings = libraryStore.compressionSettings
+            let preferredFromSettings: VideoCompressionPreset = {
+                switch settings.videoPreset {
+                case .cap2K1440p: return .qhd1440p
+                case .cap1080p: return .fullHD1080p
+                case .cap720p: return .hd720p
+                }
+            }()
+            if preferredFromSettings.isEnabled(for: loaded, isTrimmed: false, settings: settings) {
+                selectedPreset = preferredFromSettings
+            } else if VideoCompressionPreset.fullHD1080p.isEnabled(for: loaded, isTrimmed: false, settings: settings) {
+                selectedPreset = .fullHD1080p
+            } else if VideoCompressionPreset.qhd1440p.isEnabled(for: loaded, isTrimmed: false, settings: settings) {
+                selectedPreset = .qhd1440p
+            } else {
+                selectedPreset = .hd720p
+            }
+            libraryStore.cacheVideoTelemetry(
+                for: asset.localIdentifier,
+                fps: loaded.nominalFPS > 0 ? loaded.nominalFPS : nil,
+                isHEVC: loaded.isSourceHEVC,
+                bitrateBps: loaded.estimatedBitrate > 0 ? loaded.estimatedBitrate : nil
+            )
         }
         phase = .ready
 
@@ -608,6 +628,7 @@ struct PhotoCompressSheet: View {
 
     @State private var specs: PhotoSourceSpecs?
     @State private var selectedPreset: PhotoShrinkPreset = .visualMatch
+    @State private var singleLivePhotoMode: LivePhotoHandlingMode = .shrinkKeepMotion
     @State private var phase: SheetPhase = .loadingSpecs
     @State private var queuedOriginal = false
     @State private var cancellationHandle = CompressionCancellationHandle()
@@ -644,7 +665,7 @@ struct PhotoCompressSheet: View {
                     VStack(alignment: .leading, spacing: 18) {
                         sourceCard
                         if specs?.isLivePhoto == true || asset.mediaSubtypes.contains(.photoLive) {
-                            liveWarning
+                            livePhotoModeCard
                         }
                         switch phase {
                         case .loadingSpecs:
@@ -699,10 +720,14 @@ struct PhotoCompressSheet: View {
         .task {
             let loaded = await PhotoCompressorService.inspectSpecs(for: asset, knownByteSize: libraryStore.cachedFileSize(for: asset.localIdentifier))
             specs = loaded
-            if loaded.isRAW { selectedPreset = .visualMatch }
-            else if loaded.isScreenshot { selectedPreset = .spaceSaver2_5K }
-            else if loaded.longEdge > 4032 { selectedPreset = .balanced12MP }
-            else { selectedPreset = .visualMatch }
+            let settings = libraryStore.compressionSettings
+            // Match active Batch settings by default so single shrink & batch shrink behave identically!
+            if loaded.isRAW {
+                selectedPreset = .visualMatch
+            } else {
+                selectedPreset = settings.photoPreset
+            }
+            singleLivePhotoMode = (settings.livePhotoMode == .convertToStill) ? .convertToStill : .shrinkKeepMotion
             phase = .ready
         }
         .onDisappear { cancellationHandle.cancel(); activeTask?.cancel() }
@@ -726,15 +751,40 @@ struct PhotoCompressSheet: View {
         .padding(14).background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    private var liveWarning: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "livephoto.badge.automatic").foregroundStyle(OLEDTheme.amberAccent)
-            Text("Live Photo Notice: Shrinking saves a still HEIC copy. The original Live Photo remains untouched unless you queue it for Trash.")
-                .font(.caption2).foregroundStyle(.white.opacity(0.76))
+    private var livePhotoModeCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: singleLivePhotoMode == .shrinkKeepMotion ? "livephoto" : "livephoto.slash")
+                    .foregroundStyle(singleLivePhotoMode == .shrinkKeepMotion ? OLEDTheme.emeraldAccent : OLEDTheme.amberAccent)
+                Text("Live Photo Handling")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+            }
+
+            Picker("Live Photo Mode", selection: $singleLivePhotoMode) {
+                Text("Keep Motion (Shrink Video)").tag(LivePhotoHandlingMode.shrinkKeepMotion)
+                Text("Convert to Still (Max Savings)").tag(LivePhotoHandlingMode.convertToStill)
+            }
+            .pickerStyle(.segmented)
+
+            Text(
+                singleLivePhotoMode == .shrinkKeepMotion
+                    ? "Compresses both the still HEIC and paired video while preserving Live Photo playback."
+                    : "Flattens this copy to a crisp still HEIC (often -70% to -75%). Original stays safe unless queued for Trash."
+            )
+            .font(.caption2)
+            .foregroundStyle(singleLivePhotoMode == .convertToStill ? OLEDTheme.amberAccent : .white.opacity(0.72))
         }
-        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(OLEDTheme.amberAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(OLEDTheme.amberAccent.opacity(0.38), lineWidth: 1))
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            (singleLivePhotoMode == .shrinkKeepMotion ? OLEDTheme.emeraldAccent : OLEDTheme.amberAccent).opacity(0.11),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder((singleLivePhotoMode == .shrinkKeepMotion ? OLEDTheme.emeraldAccent : OLEDTheme.amberAccent).opacity(0.36), lineWidth: 1)
+        )
     }
 
     private var presetPicker: some View {
@@ -820,7 +870,7 @@ struct PhotoCompressSheet: View {
         VStack(spacing: 14) {
             Image(systemName: "checkmark.seal.fill").font(.system(size: 36)).foregroundStyle(OLEDTheme.cyanAccent)
             Text(reason).font(.headline).foregroundStyle(.white)
-            Text(attempted.map { "Output (\(ByteSizeFormatter.format($0))) did not save at least 10% over \(ByteSizeFormatter.format(orig))." } ?? "Already stored cleanly as compact HEIC.")
+            Text(attempted.map { "Output (\(ByteSizeFormatter.format($0))) stayed within 8% of \(ByteSizeFormatter.format(orig)) even after adaptive OLED tuning." } ?? "Already stored cleanly as compact HEIC.")
                 .font(.footnote).foregroundStyle(.white.opacity(0.68)).multilineTextAlignment(.center)
             Button { phase = .ready } label: {
                 Text("Try Another Preset").font(.subheadline.weight(.semibold)).foregroundStyle(.black)
@@ -854,6 +904,8 @@ struct PhotoCompressSheet: View {
         let preset = selectedPreset
         let knownBytes = specs?.fileSizeBytes ?? libraryStore.cachedFileSize(for: asset.localIdentifier) ?? 0
         let isShot = specs?.isScreenshot ?? asset.mediaSubtypes.contains(.photoScreenshot)
+        let isLive = specs?.isLivePhoto ?? asset.mediaSubtypes.contains(.photoLive)
+        let liveModeForSingle = isLive ? singleLivePhotoMode : nil
         let settings = libraryStore.compressionSettings
         let handle = cancellationHandle
 
@@ -863,9 +915,10 @@ struct PhotoCompressSheet: View {
                     phAsset: asset,
                     settings: settings,
                     overridePreset: preset,
-                    overrideIncludeLivePhotos: true,
+                    overrideLivePhotoMode: liveModeForSingle,
                     targetAlbumID: targetAlbumID,
                     knownOriginalBytes: knownBytes,
+                    encodePriority: .userInitiated,
                     cancellation: handle
                 ) { prog in
                     Task { @MainActor in

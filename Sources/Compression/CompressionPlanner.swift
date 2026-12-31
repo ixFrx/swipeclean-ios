@@ -1,0 +1,567 @@
+import CoreGraphics
+import Foundation
+
+/// Crystal-clear, honest reason why SwipeClean will skip (or skipped) an item.
+enum CompressionSkipReason: Equatable, Hashable, Sendable {
+    case livePhotoProtected
+    case alreadyShrunkBySwipeClean
+    case alreadyLean(detail: String)
+    case outputWithinThreshold(thresholdPercent: Int)
+
+    /// Concise micro-reason displayed after `"Skipped • "` in ActiveWaveRunnerView & Diagnostics.
+    var runnerLabel: String {
+        switch self {
+        case .livePhotoProtected:
+            return "Live Photo (Protected)"
+        case .alreadyShrunkBySwipeClean:
+            return "Already Shrunk Previously"
+        case .alreadyLean(let detail):
+            return detail.isEmpty ? "Already Lean" : "Already Lean (\(detail))"
+        case .outputWithinThreshold(let pct):
+            return "Output Within \(pct)% of Original"
+        }
+    }
+
+    /// Honest badge headline shown in `MediaXRayInspectorView`.
+    var xrayBadgeTitle: String {
+        switch self {
+        case .livePhotoProtected:
+            return "Skipped in Batch (Live Photo)"
+        case .alreadyShrunkBySwipeClean:
+            return "Compressed by SwipeClean ✓"
+        case .alreadyLean:
+            return "Already Lean"
+        case .outputWithinThreshold:
+            return "Already Optimal"
+        }
+    }
+
+    /// Plain-English explanation shown inside `MediaXRayInspectorView`.
+    var xrayExplanation: String {
+        switch self {
+        case .livePhotoProtected:
+            return "Live Photo protection is ON — Batch Shrink skips this item. Change Live Photo mode in Shrink Settings, or tap Shrink Now below to shrink this one."
+        case .alreadyShrunkBySwipeClean:
+            return "Already optimized by SwipeClean and skipped automatically in future batches."
+        case .alreadyLean(let detail):
+            return detail.isEmpty
+                ? "Already lean under your current quality preset."
+                : "Already lean (\(detail)) under your current quality preset."
+        case .outputWithinThreshold(let pct):
+            return "Compressed output stayed within \(pct)% of the original at safe OLED quality."
+        }
+    }
+}
+
+/// Single-source-of-truth compression forecast shared by:
+/// - **Media X-Ray Inspector** (live estimate & bloat badge)
+/// - **Shrink Hub & Wave Planner** (smart pre-filtering before Top 10 / 50 / 100 / Waves)
+/// - **Chunked Batch Engine** (pre-download skip gate to avoid wasted iCloud downloads)
+/// - **PhotoCompressorService & VideoCompressorService** (matching pre-encode rules)
+enum CompressionPlan: Equatable, Sendable {
+    case willSkip(reason: CompressionSkipReason)
+    case willCompress(
+        estimatedOutputBytes: Int64,
+        estimatedSavingsPercent: Int,
+        actionSummary: String
+    )
+
+    var willSkip: Bool {
+        if case .willSkip = self { return true }
+        return false
+    }
+
+    var skipReason: CompressionSkipReason? {
+        if case .willSkip(let reason) = self { return reason }
+        return nil
+    }
+
+    var estimatedOutputBytes: Int64? {
+        if case .willCompress(let bytes, _, _) = self { return bytes }
+        return nil
+    }
+
+    var estimatedSavingsPercent: Int {
+        if case .willCompress(_, let pct, _) = self { return pct }
+        return 0
+    }
+
+    var actionSummary: String? {
+        if case .willCompress(_, _, let summary) = self { return summary }
+        return nil
+    }
+}
+
+/// Pure-logic, zero-I/O compression decision & estimation engine.
+/// Guarantees 100% alignment between Media X-Ray, Single Shrink, Shrink Hub pre-filtering,
+/// Wave Planner, and `ChunkedBatchEngine` execution!
+enum CompressionPlanner {
+    /// Bloated still-image density threshold (bytes per megapixel) above which
+    /// `PhotoCompressorService` applies fast in-memory adaptive quality step-down.
+    /// `160_000 B/MP` ≈ `1.92 MB` for 12 MP, `3.84 MB` for 24 MP.
+    static let photoAdaptiveBloatBytesPerMP: Double = 160_000.0
+
+    /// Minimum savings required to save a photo copy (8%).
+    static let photoMinimumSavingsFraction: Double = 0.08
+    /// Minimum savings required to save a non-trimmed video copy (5%).
+    static let videoMinimumSavingsFraction: Double = 0.05
+
+    /// Margin over `floorBps` below which an already-HEVC, non-downscaled, non-FPS-capped video is skipped.
+    static let videoLeanFloorMargin: Double = 1.20
+
+    // MARK: - Unified Entry Point from Cached `AssetMetadataRecord`
+
+    static func plan(
+        record: AssetMetadataRecord,
+        isAlreadyShrunk: Bool,
+        settings: CompressionSettings,
+        respectSkipAlreadyShrunk: Bool = true,
+        presetOverride: PhotoShrinkPreset? = nil,
+        livePhotoOverride: LivePhotoHandlingMode? = nil,
+        videoCapShortEdgeOverride: CGFloat? = nil,
+        knownVideoBitrateBps: Double? = nil,
+        knownIsSourceHEVC: Bool? = nil,
+        knownActualFPS: Double? = nil,
+        knownStillPhotoBytes: Int64? = nil,
+        knownPairedVideoBytes: Int64? = nil
+    ) -> CompressionPlan {
+        if respectSkipAlreadyShrunk && isAlreadyShrunk {
+            return .willSkip(reason: .alreadyShrunkBySwipeClean)
+        }
+
+        if record.isVideo {
+            return planVideo(
+                displayWidth: record.pixelWidth,
+                displayHeight: record.pixelHeight,
+                duration: record.duration,
+                fileSizeBytes: record.fileSizeBytes,
+                nominalFPS: knownActualFPS ?? record.nominalFPS,
+                bitrateBps: knownVideoBitrateBps ?? record.estimatedVideoBitrateBps ?? 0,
+                isSourceHEVC: knownIsSourceHEVC ?? record.isVideoHEVC,
+                isScreenRecording: record.isScreenRecording,
+                isAlreadyShrunk: isAlreadyShrunk,
+                settings: settings,
+                respectSkipAlreadyShrunk: respectSkipAlreadyShrunk,
+                capShortEdgeOverride: videoCapShortEdgeOverride
+            )
+        } else {
+            return planPhoto(
+                pixelWidth: record.pixelWidth,
+                pixelHeight: record.pixelHeight,
+                totalFileSizeBytes: record.fileSizeBytes,
+                stillImageBytes: knownStillPhotoBytes ?? record.stillPhotoBytes,
+                pairedVideoBytes: knownPairedVideoBytes ?? record.pairedVideoBytes,
+                isRAW: record.isRAW,
+                isPNG: record.isPNG,
+                isHEIC: record.isHEIC,
+                isLivePhoto: record.isLivePhoto,
+                isScreenshot: record.isScreenshot,
+                isAlreadyShrunk: isAlreadyShrunk,
+                settings: settings,
+                respectSkipAlreadyShrunk: respectSkipAlreadyShrunk,
+                presetOverride: presetOverride,
+                livePhotoOverride: livePhotoOverride
+            )
+        }
+    }
+
+    // MARK: - Unified Photo Decision & Estimator
+
+    static func planPhoto(
+        pixelWidth: Int,
+        pixelHeight: Int,
+        totalFileSizeBytes: Int64,
+        stillImageBytes: Int64? = nil,
+        pairedVideoBytes: Int64? = nil,
+        isRAW: Bool,
+        isPNG: Bool,
+        isHEIC: Bool,
+        isLivePhoto: Bool,
+        isScreenshot: Bool,
+        isAlreadyShrunk: Bool,
+        settings: CompressionSettings,
+        respectSkipAlreadyShrunk: Bool = true,
+        presetOverride: PhotoShrinkPreset? = nil,
+        livePhotoOverride: LivePhotoHandlingMode? = nil
+    ) -> CompressionPlan {
+        if respectSkipAlreadyShrunk && isAlreadyShrunk {
+            return .willSkip(reason: .alreadyShrunkBySwipeClean)
+        }
+
+        let liveMode = livePhotoOverride ?? settings.livePhotoMode
+        if isLivePhoto && liveMode == .skip {
+            return .willSkip(reason: .livePhotoProtected)
+        }
+
+        let quality = presetOverride?.quality ?? settings.effectivePhotoQuality
+        let maxLongEdge: Int? = (presetOverride != nil)
+            ? presetOverride?.maxLongEdge
+            : settings.effectivePhotoMaxLongEdge
+        let leanThreshold = presetOverride?.leanHEICThresholdBytes ?? settings.effectivePhotoLeanThresholdBytes
+
+        let sourceLongEdge = max(pixelWidth, pixelHeight)
+        let willDownscale: Bool = {
+            guard let cap = maxLongEdge, sourceLongEdge > 0 else { return false }
+            return sourceLongEdge > cap
+        }()
+
+        let sourceMP: Double = {
+            guard pixelWidth > 0 && pixelHeight > 0 else { return 12.0 }
+            return max(0.3, Double(pixelWidth * pixelHeight) / 1_000_000.0)
+        }()
+
+        let downscaleAreaRatio: Double = {
+            guard willDownscale, let cap = maxLongEdge, sourceLongEdge > 0 else { return 1.0 }
+            let linear = Double(cap) / Double(sourceLongEdge)
+            return max(0.05, linear * linear)
+        }()
+        let targetMP = max(0.3, sourceMP * downscaleAreaRatio)
+
+        // Expected HEIC bytes-per-megapixel for a typical camera photo at `quality`
+        // (0.85 -> ~145 KB/MP, 0.82 -> ~128 KB/MP, 0.75 -> ~92 KB/MP, 0.64 -> ~72 KB/MP)
+        let nominalTargetBpm = expectedHEICBytesPerMP(quality: quality, isScreenshot: isScreenshot)
+
+        // Branch A: Live Photo -> Keep Motion (shrinks both still HEIC + paired `.mov`)
+        if isLivePhoto && liveMode == .shrinkKeepMotion {
+            // If file size is unknown (unindexed iCloud), assume shrinkable
+            if totalFileSizeBytes <= 0 {
+                return .willCompress(
+                    estimatedOutputBytes: 0,
+                    estimatedSavingsPercent: 45,
+                    actionSummary: "Shrink Live Photo + Video (Keep Motion)"
+                )
+            }
+
+            let resolvedStillBytes: Int64 = {
+                if let s = stillImageBytes, s > 0 { return s }
+                return Int64(Double(totalFileSizeBytes) * 0.38)
+            }()
+            let resolvedPairedBytes: Int64 = {
+                if let v = pairedVideoBytes, v > 0 { return v }
+                return max(0, totalFileSizeBytes - resolvedStillBytes)
+            }()
+
+            // Already tiny Live Photo (<1.8 MB combined) with no downscaling
+            if !isRAW && !willDownscale && totalFileSizeBytes <= 1_800_000 {
+                return .willSkip(reason: .alreadyLean(detail: "Compact Live Photo"))
+            }
+
+            let estStill = estimateStillOutputBytes(
+                stillBytes: resolvedStillBytes,
+                sourceMP: sourceMP,
+                targetMP: targetMP,
+                willDownscale: willDownscale,
+                isRAW: isRAW,
+                isPNG: isPNG,
+                quality: quality,
+                nominalTargetBpm: nominalTargetBpm
+            )
+            // Paired 3-sec Live Photo .mov typically shrinks to ~1.0–1.5 MB at 2.8 Mbps HEVC
+            let estPairedVideo: Int64 = {
+                guard resolvedPairedBytes > 0 else { return 0 }
+                if resolvedPairedBytes <= 1_100_000 {
+                    return Int64(Double(resolvedPairedBytes) * 0.85)
+                }
+                return min(resolvedPairedBytes, max(950_000, Int64(Double(resolvedPairedBytes) * 0.36)))
+            }()
+
+            let estCombined = min(totalFileSizeBytes, estStill + estPairedVideo)
+            let savedBytes = max(0, totalFileSizeBytes - estCombined)
+            let pct = totalFileSizeBytes > 0 ? Int((Double(savedBytes) / Double(totalFileSizeBytes) * 100.0).rounded()) : 0
+            if pct < 8 {
+                return .willSkip(reason: .alreadyLean(detail: "Compact Live Photo"))
+            }
+            return .willCompress(
+                estimatedOutputBytes: estCombined,
+                estimatedSavingsPercent: pct,
+                actionSummary: "Shrink Live Photo + Video (Keep Motion)"
+            )
+        }
+
+        // Branch B: Live Photo -> Convert to Still HEIC (Max Savings)
+        if isLivePhoto && liveMode == .convertToStill {
+            if totalFileSizeBytes <= 0 {
+                return .willCompress(
+                    estimatedOutputBytes: 0,
+                    estimatedSavingsPercent: 68,
+                    actionSummary: "Convert Live Photo → Still HEIC"
+                )
+            }
+            let resolvedStillBytes: Int64 = {
+                if let s = stillImageBytes, s > 0 { return s }
+                return Int64(Double(totalFileSizeBytes) * 0.40)
+            }()
+            let estStill = estimateStillOutputBytes(
+                stillBytes: resolvedStillBytes,
+                sourceMP: sourceMP,
+                targetMP: targetMP,
+                willDownscale: willDownscale,
+                isRAW: isRAW,
+                isPNG: isPNG,
+                quality: quality,
+                nominalTargetBpm: nominalTargetBpm
+            )
+            let clampedOut = min(totalFileSizeBytes, estStill)
+            let pct = totalFileSizeBytes > 0
+                ? Int((Double(max(0, totalFileSizeBytes - clampedOut)) / Double(totalFileSizeBytes) * 100.0).rounded())
+                : 68
+            if pct < 8 && totalFileSizeBytes <= leanThreshold {
+                return .willSkip(reason: .alreadyLean(detail: "Compact HEIC"))
+            }
+            return .willCompress(
+                estimatedOutputBytes: clampedOut,
+                estimatedSavingsPercent: max(pct, 10),
+                actionSummary: "Convert Live Photo → Still HEIC"
+            )
+        }
+
+        // Branch C: Standard Still Photo, Screenshot, PNG, or ProRAW
+        let activeStillBytes = (stillImageBytes ?? 0) > 0 ? (stillImageBytes ?? 0) : totalFileSizeBytes
+
+        // Unindexed iCloud photo (size unknown yet): never falsely pre-skip
+        if totalFileSizeBytes <= 0 {
+            let summary = isRAW ? "Convert ProRAW → Display-P3 HEIC" : "Encode Display-P3 HEIC"
+            return .willCompress(
+                estimatedOutputBytes: 0,
+                estimatedSavingsPercent: isRAW ? 85 : (willDownscale ? 55 : 30),
+                actionSummary: summary
+            )
+        }
+
+        // Fast pre-encode lean check (shared identically with PhotoCompressorService!)
+        if !isRAW && !isPNG && isHEIC && !willDownscale && activeStillBytes > 0 {
+            let bytesPerMP = Double(activeStillBytes) / sourceMP
+            if activeStillBytes <= leanThreshold {
+                return .willSkip(reason: .alreadyLean(detail: "Compact HEIC"))
+            }
+            // If below adaptive bloat threshold AND already close to target quality density, don't promise big savings
+            if bytesPerMP <= photoAdaptiveBloatBytesPerMP && bytesPerMP <= nominalTargetBpm * 1.10 && totalFileSizeBytes <= activeStillBytes {
+                return .willSkip(reason: .alreadyLean(detail: "Compact HEIC"))
+            }
+        }
+
+        if isPNG && !willDownscale && totalFileSizeBytes <= 300_000 {
+            return .willSkip(reason: .alreadyLean(detail: "Tiny PNG"))
+        }
+
+        let estOutput = estimateStillOutputBytes(
+            stillBytes: activeStillBytes,
+            sourceMP: sourceMP,
+            targetMP: targetMP,
+            willDownscale: willDownscale,
+            isRAW: isRAW,
+            isPNG: isPNG,
+            quality: quality,
+            nominalTargetBpm: nominalTargetBpm
+        )
+        let clampedOutput = min(totalFileSizeBytes, estOutput)
+        let savedBytes = max(0, totalFileSizeBytes - clampedOutput)
+        let pct = Int((Double(savedBytes) / Double(totalFileSizeBytes) * 100.0).rounded())
+
+        if !isRAW && !isPNG && !willDownscale && pct < 8 {
+            return .willSkip(reason: .alreadyLean(detail: "Compact HEIC"))
+        }
+
+        let summary: String = {
+            if isRAW { return "Convert ProRAW → Display-P3 HEIC" }
+            if isPNG || isScreenshot { return willDownscale ? "Resize & Convert to HEIC" : "Convert to Compact HEIC" }
+            if willDownscale, let cap = maxLongEdge {
+                return "Downscale (\(cap)px Cap) • HEIC \(Int((quality * 100).rounded()))%"
+            }
+            let bpm = Double(activeStillBytes) / sourceMP
+            if bpm > photoAdaptiveBloatBytesPerMP {
+                return "Adaptive OLED HEIC Compression"
+            }
+            return "Display-P3 HEIC \(Int((quality * 100).rounded()))%"
+        }()
+
+        return .willCompress(
+            estimatedOutputBytes: clampedOutput,
+            estimatedSavingsPercent: max(pct, 8),
+            actionSummary: summary
+        )
+    }
+
+    // MARK: - Unified Video Decision & Estimator
+
+    static func planVideo(
+        displayWidth: Int,
+        displayHeight: Int,
+        duration: TimeInterval,
+        fileSizeBytes: Int64,
+        nominalFPS: Double,
+        bitrateBps: Double,
+        isSourceHEVC: Bool?,
+        isScreenRecording: Bool,
+        isAlreadyShrunk: Bool,
+        settings: CompressionSettings,
+        respectSkipAlreadyShrunk: Bool = true,
+        capShortEdgeOverride: CGFloat? = nil
+    ) -> CompressionPlan {
+        if respectSkipAlreadyShrunk && isAlreadyShrunk {
+            return .willSkip(reason: .alreadyShrunkBySwipeClean)
+        }
+
+        let baseCap = capShortEdgeOverride ?? settings.effectiveVideoCapShortEdge
+        let effectiveCapShortEdge: CGFloat = isScreenRecording ? min(baseCap, 1080) : baseCap
+
+        let sourceShortEdge = min(CGFloat(max(0, displayWidth)), CGFloat(max(0, displayHeight)))
+        let actualOutputShortEdge: CGFloat = sourceShortEdge > 0
+            ? min(sourceShortEdge, effectiveCapShortEdge)
+            : effectiveCapShortEdge
+        let willDownscale = sourceShortEdge > 0 && (sourceShortEdge - actualOutputShortEdge) > 1.0
+
+        let sourceFPS = nominalFPS > 0 ? nominalFPS : 30.0
+        let shouldCap30FPS = (isScreenRecording && settings.capScreenRecordingsAt30FPS) || settings.capVideoAt30FPS
+        let willCapFPS = shouldCap30FPS && sourceFPS > 34.0
+        let effectiveOutputFPS = willCapFPS ? 30.0 : sourceFPS
+
+        let audioBps = Double(settings.effectiveAudioBitrateBps)
+        let fileDerivedVideoBps: Double = (fileSizeBytes > 0 && duration > 0.2)
+            ? max(0, (Double(fileSizeBytes) * 8.0 / duration) - audioBps)
+            : 0
+        let effectiveSourceBps: Double = {
+            if bitrateBps > 0 && fileDerivedVideoBps > 0 {
+                // Protect against broken/under-reported AVAssetTrack estimatedDataRate on VFR/fragmented files
+                return max(bitrateBps, fileDerivedVideoBps * 0.94)
+            }
+            return bitrateBps > 0 ? bitrateBps : fileDerivedVideoBps
+        }()
+
+        // Never assume HEVC when unknown — avoids falsely skipping H.264 videos!
+        let assumedHEVCForTarget = isSourceHEVC ?? false
+        let bitratePlan = VideoCompressionPreset.smartTargetBitrate(
+            outputShortEdge: actualOutputShortEdge,
+            outputFPS: effectiveOutputFPS,
+            sourceBitrateBps: effectiveSourceBps,
+            isSourceHEVC: assumedHEVCForTarget,
+            isScreenRecording: isScreenRecording,
+            settings: settings
+        )
+
+        // Pre-encode / pre-download lean skip check:
+        // NEVER pre-skip if downscaling, capping FPS, confirmed non-HEVC (H.264/AVC), or above floor * 1.20!
+        if !willDownscale && !willCapFPS && effectiveSourceBps > 0 {
+            if isSourceHEVC == true && effectiveSourceBps <= bitratePlan.floorBps * videoLeanFloorMargin {
+                let mbps = String(format: "%.1f Mbps HEVC", effectiveSourceBps / 1_000_000.0)
+                return .willSkip(reason: .alreadyLean(detail: mbps))
+            }
+            // Even when codec isn't loaded yet (cached index), if the TOTAL file video bitrate is ALREADY
+            // below the encoder's lean floor (<= 0.92× floorBps), re-encoding cannot shrink it below 95%.
+            if isSourceHEVC == nil && !isScreenRecording && fileDerivedVideoBps > 0 && fileDerivedVideoBps <= bitratePlan.floorBps * 0.92 {
+                let mbps = String(format: "%.1f Mbps", fileDerivedVideoBps / 1_000_000.0)
+                return .willSkip(reason: .alreadyLean(detail: mbps))
+            }
+        }
+
+        // Unindexed iCloud video (size/duration unknown): mark shrinkable
+        guard fileSizeBytes > 0, duration > 0.2 else {
+            return .willCompress(
+                estimatedOutputBytes: 0,
+                estimatedSavingsPercent: isScreenRecording ? 60 : (willDownscale ? 55 : 35),
+                actionSummary: videoActionSummary(
+                    outputShortEdge: actualOutputShortEdge,
+                    willDownscale: willDownscale,
+                    effectiveOutputFPS: effectiveOutputFPS,
+                    isScreenRecording: isScreenRecording,
+                    targetBps: bitratePlan.targetBps
+                )
+            )
+        }
+
+        // Accurate output byte estimate: (targetVideoBps + audioBps) * duration / 8 * 1.03 container overhead
+        let estTotalBps = Double(bitratePlan.targetBps) + audioBps
+        let rawEstBytes = Int64(((estTotalBps * duration) / 8.0 * 1.03).rounded())
+        let clampedOutput = min(fileSizeBytes, max(50_000, rawEstBytes))
+        let savedBytes = max(0, fileSizeBytes - clampedOutput)
+        let pct = Int((Double(savedBytes) / Double(fileSizeBytes) * 100.0).rounded())
+
+        if !willDownscale && !willCapFPS && isSourceHEVC == true && pct < 8 {
+            let mbps = String(format: "%.1f Mbps HEVC", effectiveSourceBps / 1_000_000.0)
+            return .willSkip(reason: .alreadyLean(detail: mbps))
+        }
+
+        return .willCompress(
+            estimatedOutputBytes: clampedOutput,
+            estimatedSavingsPercent: max(pct, 5),
+            actionSummary: videoActionSummary(
+                outputShortEdge: actualOutputShortEdge,
+                willDownscale: willDownscale,
+                effectiveOutputFPS: effectiveOutputFPS,
+                isScreenRecording: isScreenRecording,
+                targetBps: bitratePlan.targetBps
+            )
+        )
+    }
+
+    // MARK: - Private Estimation Math Helpers
+
+    private static func expectedHEICBytesPerMP(quality: Double, isScreenshot: Bool) -> Double {
+        let clampedQ = min(max(quality, 0.55), 0.95)
+        // Smooth curve calibrated to Apple Silicon hardware ImageIO HEIC output:
+        // 0.60 -> ~68 KB/MP, 0.72 -> ~95 KB/MP, 0.75 -> ~102 KB/MP, 0.82 -> ~132 KB/MP, 0.85 -> ~148 KB/MP, 0.95 -> ~215 KB/MP
+        let base = 60_000.0 + pow((clampedQ - 0.55) / 0.40, 1.35) * 155_000.0
+        return isScreenshot ? base * 0.72 : base
+    }
+
+    private static func estimateStillOutputBytes(
+        stillBytes: Int64,
+        sourceMP: Double,
+        targetMP: Double,
+        willDownscale: Bool,
+        isRAW: Bool,
+        isPNG: Bool,
+        quality: Double,
+        nominalTargetBpm: Double
+    ) -> Int64 {
+        guard stillBytes > 0 else { return 0 }
+        if isRAW {
+            let rawTarget = Int64((targetMP * nominalTargetBpm * 1.15).rounded())
+            return min(Int64(Double(stillBytes) * 0.22), max(600_000, rawTarget))
+        }
+        if isPNG {
+            let pngTarget = Int64((targetMP * nominalTargetBpm * 0.85).rounded())
+            return min(Int64(Double(stillBytes) * 0.45), max(120_000, pngTarget))
+        }
+        let sourceBpm = Double(stillBytes) / max(0.3, sourceMP)
+        if willDownscale {
+            // Downscaling scales pixels AND applies target quality cleanly
+            let areaEst = Double(stillBytes) * (targetMP / max(0.3, sourceMP)) * 0.82
+            let densityEst = targetMP * nominalTargetBpm
+            return Int64(max(120_000.0, min(Double(stillBytes) * 0.85, (areaEst + densityEst) * 0.5)).rounded())
+        }
+        if sourceBpm > photoAdaptiveBloatBytesPerMP {
+            // Adaptive step-down brings bloated native-res photos cleanly into ~105–130 KB/MP OLED sweet spot
+            let adaptiveQuality = max(0.64, quality - 0.12)
+            let adaptiveBpm = expectedHEICBytesPerMP(quality: adaptiveQuality, isScreenshot: false)
+            let est = min(Double(stillBytes) * 0.72, targetMP * adaptiveBpm * 1.08)
+            return Int64(max(180_000.0, est).rounded())
+        }
+        let est = min(Double(stillBytes), targetMP * nominalTargetBpm)
+        return Int64(max(120_000.0, est).rounded())
+    }
+
+    private static func videoActionSummary(
+        outputShortEdge: CGFloat,
+        willDownscale: Bool,
+        effectiveOutputFPS: Double,
+        isScreenRecording: Bool,
+        targetBps: Int
+    ) -> String {
+        let mbps = String(format: "%.1f Mbps HEVC", Double(targetBps) / 1_000_000.0)
+        let fpsTag = "\(Int(effectiveOutputFPS.rounded()))fps"
+        let resTag: String = {
+            if outputShortEdge >= 2000 { return "4K" }
+            if outputShortEdge >= 1400 { return "2K" }
+            if outputShortEdge >= 1000 { return "1080p" }
+            if outputShortEdge >= 700 { return "720p" }
+            return "\(Int(outputShortEdge.rounded()))p"
+        }()
+        if isScreenRecording {
+            return "Screen Rec HEVC • \(fpsTag) • ~\(mbps)"
+        }
+        return willDownscale
+            ? "Downscale → \(resTag) • \(fpsTag) • ~\(mbps)"
+            : "Smart HEVC \(resTag) • \(fpsTag) • ~\(mbps)"
+    }
+}

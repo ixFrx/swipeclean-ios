@@ -130,4 +130,53 @@ enum PhotoAlbumPreserver {
 
         return createdIDLock.withLock { $0 }
     }
+
+    /// Saves a compressed Live Photo (still HEIC + paired `.mov` sharing matching content identifiers)
+    /// in a single atomic PhotoKit transaction while preserving date, GPS, favorite, and user albums.
+    @discardableResult
+    static func saveLivePhotoToLibrary(
+        photoURL: URL,
+        pairedVideoURL: URL,
+        originalCreationDate: Date?,
+        originalLocation: CLLocation?,
+        originalIsFavorite: Bool,
+        modifiableAlbumIDs: [String]
+    ) async throws -> String? {
+        let locationBox = SendableLocationBox(location: originalLocation)
+        let createdIDLock = OSAllocatedUnfairLock<String?>(initialState: nil)
+
+        try await PHPhotoLibrary.shared().performChanges {
+            let creationRequest = PHAssetCreationRequest.forAsset()
+            let photoOptions = PHAssetResourceCreationOptions()
+            photoOptions.shouldMoveFile = false
+            let videoOptions = PHAssetResourceCreationOptions()
+            videoOptions.shouldMoveFile = false
+
+            creationRequest.addResource(with: .photo, fileURL: photoURL, options: photoOptions)
+            creationRequest.addResource(with: .pairedVideo, fileURL: pairedVideoURL, options: videoOptions)
+            creationRequest.creationDate = originalCreationDate
+            creationRequest.location = locationBox.location
+            creationRequest.isFavorite = originalIsFavorite
+
+            if let placeholder = creationRequest.placeholderForCreatedAsset {
+                let placeholderID = placeholder.localIdentifier
+                createdIDLock.withLock { $0 = placeholderID }
+
+                if !modifiableAlbumIDs.isEmpty {
+                    let collections = PHAssetCollection.fetchAssetCollections(
+                        withLocalIdentifiers: modifiableAlbumIDs,
+                        options: nil
+                    )
+                    collections.enumerateObjects { collection, _, _ in
+                        guard collection.canPerform(.addContent) else { return }
+                        if let albumChange = PHAssetCollectionChangeRequest(for: collection) {
+                            albumChange.addAssets(NSArray(array: [placeholder]))
+                        }
+                    }
+                }
+            }
+        }
+
+        return createdIDLock.withLock { $0 }
+    }
 }

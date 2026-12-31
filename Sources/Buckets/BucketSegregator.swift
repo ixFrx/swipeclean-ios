@@ -79,7 +79,8 @@ enum BucketSegregator {
         reviewedIDs: Set<String>,
         compressedOutputIDs: Set<String>,
         hasVideos: Bool,
-        hasPhotos: Bool
+        hasPhotos: Bool,
+        compressionSettings: CompressionSettings = .default
     ) -> BucketSegregationSnapshot {
         // Leaf folders (depth >= 2) never show further breakdowns.
         guard parentBucket.depth < MediaBucket.maxDepth, assetIDs.count >= 2 else {
@@ -171,7 +172,7 @@ enum BucketSegregator {
             let rec = metadataByID[id]
             let bytes = rec?.fileSizeBytes ?? 0
             let isShrunk = compressedOutputIDs.contains(id)
-            let reclaim = rec?.estimatedReclaimableBytes(isAlreadyShrunk: isShrunk) ?? 0
+            let reclaim = rec?.estimatedReclaimableBytes(isAlreadyShrunk: isShrunk, settings: compressionSettings) ?? 0
             let isVid = rec?.isVideo ?? false
             let isRec = rec?.isScreenRecording ?? false
 

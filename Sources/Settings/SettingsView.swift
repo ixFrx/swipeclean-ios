@@ -500,8 +500,10 @@ private struct BatchDiagnosticsSheet: View {
     private func colorForLogLine(_ line: String) -> Color {
         if line.contains("[Memory]") || line.contains("[ItemError]") {
             return OLEDTheme.coralAccent
-        } else if line.contains("[Thermal]") || line.contains("[Background]") {
+        } else if line.contains("[Thermal]") || line.contains("[Background]") || line.contains("[VideoRetry]") {
             return OLEDTheme.amberAccent
+        } else if line.contains("[VideoSkip]") || line.contains("[PhotoSkip]") || line.contains("[PreSkip]") {
+            return OLEDTheme.emeraldAccent.opacity(0.92)
         } else if line.contains("[Pace]") || line.contains("[Hygiene]") {
             return OLEDTheme.cyanAccent
         }

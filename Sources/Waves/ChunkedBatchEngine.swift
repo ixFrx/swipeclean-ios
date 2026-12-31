@@ -102,6 +102,7 @@ struct PersistedBatchQueueState: Codable, Hashable, Sendable {
     var autoPauseFlushInterval: AutoPauseFlushInterval
     var pauseReason: BatchPauseReason?
     var lastSavedTimestamp: Date
+    var respectSkipAlreadyShrunk: Bool
 
     var totalCount: Int {
         max(orderedAssetIDs.count, completedCount + pendingAssetIDs.count)
@@ -142,7 +143,8 @@ struct PersistedBatchQueueState: Codable, Hashable, Sendable {
         paceMode: CompressionPaceMode? = nil,
         autoPauseFlushInterval: AutoPauseFlushInterval? = nil,
         pauseReason: BatchPauseReason? = nil,
-        lastSavedTimestamp: Date = Date()
+        lastSavedTimestamp: Date = Date(),
+        respectSkipAlreadyShrunk: Bool? = nil
     ) {
         self.batchID = batchID
         self.orderedAssetIDs = orderedAssetIDs
@@ -180,6 +182,7 @@ struct PersistedBatchQueueState: Codable, Hashable, Sendable {
         self.autoPauseFlushInterval = autoPauseFlushInterval ?? settings.autoPauseFlushInterval
         self.pauseReason = pauseReason
         self.lastSavedTimestamp = lastSavedTimestamp
+        self.respectSkipAlreadyShrunk = respectSkipAlreadyShrunk ?? settings.excludeAlreadyShrunkByDefault
     }
 
     init(from decoder: Decoder) throws {
@@ -241,6 +244,7 @@ struct PersistedBatchQueueState: Codable, Hashable, Sendable {
         self.autoPauseFlushInterval = try c.decodeIfPresent(AutoPauseFlushInterval.self, forKey: .autoPauseFlushInterval) ?? resolvedSettings.autoPauseFlushInterval
         self.pauseReason = try c.decodeIfPresent(BatchPauseReason.self, forKey: .pauseReason)
         self.lastSavedTimestamp = try c.decodeIfPresent(Date.self, forKey: .lastSavedTimestamp) ?? self.createdAt
+        self.respectSkipAlreadyShrunk = try c.decodeIfPresent(Bool.self, forKey: .respectSkipAlreadyShrunk) ?? resolvedSettings.excludeAlreadyShrunkByDefault
     }
 }
 
@@ -261,6 +265,7 @@ struct BatchProgressCursor: Codable, Hashable, Sendable {
     var autoPauseFlushInterval: AutoPauseFlushInterval
     var pauseReason: BatchPauseReason?
     var lastSavedTimestamp: Date
+    var respectSkipAlreadyShrunk: Bool
 
     init(
         batchID: UUID,
@@ -571,6 +576,7 @@ final class ChunkedBatchEngine {
     @ObservationIgnored private var orderedAssetIDs: [String] = []
     @ObservationIgnored private var waveOriginalAssetIDs: [String] = []
     @ObservationIgnored private var activeSettings: CompressionSettings = .default
+    @ObservationIgnored private var respectSkipAlreadyShrunk: Bool = true
     @ObservationIgnored private var targetAlbumID: String?
     @ObservationIgnored private var planID: UUID?
     @ObservationIgnored private var chunkID: UUID?
@@ -747,7 +753,8 @@ final class ChunkedBatchEngine {
                 failedCount: 0,
                 paceMode: chosenPace,
                 autoPauseFlushInterval: settings.autoPauseFlushInterval,
-                pauseReason: nil
+                pauseReason: nil,
+                respectSkipAlreadyShrunk: launch.respectSkipAlreadyShrunk
             )
             beginExecution(from: initial, isFreshStart: true)
         }
@@ -906,6 +913,7 @@ final class ChunkedBatchEngine {
         orderedAssetIDs = initialState.orderedAssetIDs
         waveOriginalAssetIDs = initialState.waveOriginalAssetIDs
         activeSettings = initialState.settings
+        respectSkipAlreadyShrunk = initialState.respectSkipAlreadyShrunk
         targetAlbumID = initialState.targetAlbumID
         planID = initialState.planID
         chunkID = initialState.chunkID
@@ -1050,8 +1058,63 @@ final class ChunkedBatchEngine {
 
             currentItemProgress = 0
             currentItemMetaTag = "\(resTag) • \(knownBytes > 0 ? ByteSizeFormatter.format(knownBytes) : "iCloud")"
-            currentPhaseLabel = isVideo ? "Loading video…" : "Loading photo…"
+            currentPhaseLabel = isVideo ? "Checking video…" : "Checking photo…"
             updateBackgroundLiveActivity(forceTitleUpdate: false)
+
+            // ZERO-DOWNLOAD PRE-SKIP GATE:
+            // Check Already-Shrunk IDs, Live Photo policy, and cached CompressionPlanner lean rules
+            // BEFORE ever asking PhotoKit to download an asset over Wi-Fi / cellular from iCloud!
+            let isAlreadyShrunkAsset = libraryStore?.isCompressedOutput(nextID) ?? false
+            let preDownloadSkipReason: CompressionSkipReason? = {
+                if respectSkipAlreadyShrunk && isAlreadyShrunkAsset {
+                    return .alreadyShrunkBySwipeClean
+                }
+                if !isVideo && asset.mediaSubtypes.contains(.photoLive) && activeSettings.livePhotoMode == .skip {
+                    return .livePhotoProtected
+                }
+                if let cachedMeta {
+                    let plan = CompressionPlanner.plan(
+                        record: cachedMeta,
+                        isAlreadyShrunk: isAlreadyShrunkAsset,
+                        settings: activeSettings,
+                        respectSkipAlreadyShrunk: respectSkipAlreadyShrunk
+                    )
+                    if case .willSkip(let reason) = plan {
+                        return reason
+                    }
+                }
+                return nil
+            }()
+
+            if let preSkip = preDownloadSkipReason {
+                let reasonLabel = preSkip.runnerLabel
+                skippedCount += 1
+                currentIndex += 1
+                completedCount += 1
+                currentItemProgress = 1.0
+                appendRecentRecord(
+                    PersistedBatchRecord(
+                        id: nextID,
+                        resolutionTag: resTag,
+                        duration: isVideo ? asset.duration : 0,
+                        mediaKind: isVideo ? .video : .photo,
+                        outcome: .skipped(reason: reasonLabel)
+                    )
+                )
+                await saveLightweightCursor(batchID: batchID, pauseReason: nil, appendedOriginalID: nil)
+                let logResTag = resTag
+                Task.detached(priority: .utility) {
+                    await BatchDiagnosticsLogger.shared.log(
+                        category: "PreSkip",
+                        "Skipped before iCloud fetch: \(logResTag) reason=\(reasonLabel)"
+                    )
+                }
+                updateBackgroundLiveActivity(forceTitleUpdate: true)
+                try? await Task.sleep(nanoseconds: 25_000_000)
+                continue
+            }
+
+            currentPhaseLabel = isVideo ? "Loading video…" : "Loading photo…"
 
             let handle = CompressionCancellationHandle()
             activeHandle = handle
@@ -1602,7 +1665,8 @@ final class ChunkedBatchEngine {
             failedCount: failedCount,
             paceMode: paceMode,
             autoPauseFlushInterval: autoPauseFlushInterval,
-            pauseReason: pauseReason
+            pauseReason: pauseReason,
+            respectSkipAlreadyShrunk: respectSkipAlreadyShrunk
         )
     }
 

@@ -162,6 +162,9 @@ struct WavePlannerView: View {
             unfinishedSavedQueue = await queuePersistence.load()
             await initializePlanner()
         }
+        .onChange(of: libraryStore.compressionSettings.planningFingerprint) { _, _ in
+            rebuildPlanFromSettings()
+        }
     }
 
     // MARK: - Unfinished Batch Auto-Resume Banner
@@ -746,6 +749,7 @@ struct WavePlannerView: View {
             strategy: currentStrategy,
             sortMode: sortMode,
             excludeAlreadyShrunk: excludeAlreadyShrunk,
+            settings: libraryStore.compressionSettings,
             metadataByID: libraryStore.allMetadataSnapshot(),
             compressedOutputIDs: libraryStore.compressedOutputIDsSnapshot()
         )
@@ -787,7 +791,8 @@ struct WavePlannerView: View {
             targetAlbumID: plan.targetAlbumID,
             planID: plan.id,
             chunkID: chunk.id,
-            paceModeOverride: selectedPace
+            paceModeOverride: selectedPace,
+            respectSkipAlreadyShrunk: excludeAlreadyShrunk
         )
     }
 

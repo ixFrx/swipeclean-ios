@@ -295,17 +295,26 @@ struct CompressionTuningSheet: View {
 
                 Divider().background(Color.white.opacity(0.08))
 
-                Toggle(isOn: $settings.includeLivePhotos) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Include Live Photos (converts to still)")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                        Text("Off by default so Live Photo motion stays untouched.")
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.56))
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Live Photo Handling")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+
+                    Picker("Live Photo Handling", selection: $settings.livePhotoMode) {
+                        ForEach(LivePhotoHandlingMode.allCases) { mode in
+                            Text(mode.shortTitle).tag(mode)
+                        }
                     }
+                    .pickerStyle(.segmented)
+
+                    Text(settings.livePhotoMode.subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(
+                            settings.livePhotoMode == .convertToStill
+                                ? OLEDTheme.amberAccent
+                                : .white.opacity(0.58)
+                        )
                 }
-                .tint(OLEDTheme.amberAccent)
             }
             .padding(14)
             .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))

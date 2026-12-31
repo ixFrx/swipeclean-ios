@@ -10,8 +10,11 @@ struct PhotoSourceSpecs: Sendable {
     let pixelWidth: Int
     let pixelHeight: Int
     let fileSizeBytes: Int64
+    let stillResourceBytes: Int64
+    let pairedVideoBytes: Int64
     let formatLabel: String
     let isRAW: Bool
+    let isPNG: Bool
     let isLivePhoto: Bool
     let isAlreadyHEIC: Bool
     let isScreenshot: Bool
@@ -69,6 +72,13 @@ private struct SendablePhotoBox: @unchecked Sendable {
     let asset: PHAsset
 }
 
+private final class SendableFileHandleBox: @unchecked Sendable {
+    let handle: FileHandle
+    init(_ handle: FileHandle) {
+        self.handle = handle
+    }
+}
+
 private final class SendableCIContextHolder: @unchecked Sendable {
     let context: CIContext
 
@@ -82,9 +92,11 @@ private final class SendableCIContextHolder: @unchecked Sendable {
     }
 }
 
-/// High-speed native `ImageIO` + `CIRAWFilter` Display-P3 HEIC compressor supporting
-/// Apple ProRAW (`.dng`), third-party RAW, PNG, JPEG, Screenshots, and oversized HEIC.
-/// Runs strictly inside `autoreleasepool` and honors `CompressionSettings` + Auto-Album organization.
+/// High-speed native `ImageIO` + `CIRAWFilter` Display-P3 HEIC compressor supporting:
+/// - Apple ProRAW (`.dng`), third-party RAW, PNG, JPEG, Screenshots, and bloated HEIC
+/// - Fast in-memory **adaptive quality step-down** for bloated native-resolution photos (`> 160 KB/MP`)
+/// - Full 3-mode **Live Photo Handling** (`Skip`, `Shrink Live Video (Keep Motion)`, and `Convert to Still HEIC`)
+/// - Strict Display-P3, EXIF, GPS, orientation, HDR gain map, and user-album preservation.
 enum PhotoCompressorService {
     private static let ciContextHolder = SendableCIContextHolder()
 
@@ -114,16 +126,38 @@ enum PhotoCompressorService {
 
             var isRAW = false
             var isHEIC = false
+            var isPNG = false
             var formatLabel = "Photo"
+            var totalResourceBytes: Int64 = 0
+            var fullSizeStillBytes: Int64 = 0
+            var baseStillBytes: Int64 = 0
+            var fullSizePairedBytes: Int64 = 0
+            var basePairedBytes: Int64 = 0
 
             for resource in resources {
+                let rawValue = resource.value(forKey: "fileSize")
+                let size: Int64 = (rawValue as? Int64) ?? (rawValue as? NSNumber)?.int64Value ?? 0
+                if size > 0 { totalResourceBytes += size }
+
+                switch resource.type {
+                case .fullSizePhoto:
+                    if size > 0 { fullSizeStillBytes = size }
+                case .photo:
+                    if size > 0 { baseStillBytes = size }
+                case .fullSizePairedVideo:
+                    if size > 0 { fullSizePairedBytes = size }
+                case .pairedVideo:
+                    if size > 0 { basePairedBytes = size }
+                default:
+                    break
+                }
+
                 let uti = resource.uniformTypeIdentifier
                 let ext = (resource.originalFilename as NSString).pathExtension.lowercased()
                 let conformsToRAW = UTType(uti)?.conforms(to: .rawImage) == true
                 if conformsToRAW || ext == "dng" || ext == "raw" || ext == "cr2" || ext == "cr3" || ext == "nef" || ext == "arw" || ext == "raf" {
                     isRAW = true
                     formatLabel = (ext == "dng") ? "ProRAW / DNG" : "RAW"
-                    break
                 }
             }
 
@@ -137,7 +171,7 @@ enum PhotoCompressorService {
                     } else if utType.conforms(to: .jpeg) {
                         formatLabel = "JPEG"
                     } else if utType.conforms(to: .png) {
-                        formatLabel = "PNG"
+                        isPNG = true; formatLabel = "PNG"
                     } else if utType.conforms(to: .tiff) {
                         formatLabel = "TIFF"
                     } else if utType.conforms(to: .webP) {
@@ -149,14 +183,19 @@ enum PhotoCompressorService {
                 }
             }
 
-            let bytes = (knownByteSize ?? 0) > 0 ? (knownByteSize ?? 0) : LibraryIndexEngine.computeAssetByteSize(phAsset)
+            let totalBytes = totalResourceBytes > 0 ? totalResourceBytes : max(0, knownByteSize ?? 0)
+            let stillBytes = fullSizeStillBytes > 0 ? fullSizeStillBytes : (baseStillBytes > 0 ? baseStillBytes : totalBytes)
+            let pairedBytes = fullSizePairedBytes > 0 ? fullSizePairedBytes : basePairedBytes
 
             return PhotoSourceSpecs(
                 pixelWidth: phAsset.pixelWidth,
                 pixelHeight: phAsset.pixelHeight,
-                fileSizeBytes: bytes,
+                fileSizeBytes: totalBytes,
+                stillResourceBytes: stillBytes,
+                pairedVideoBytes: pairedBytes,
                 formatLabel: formatLabel,
                 isRAW: isRAW,
+                isPNG: isPNG,
                 isLivePhoto: phAsset.mediaSubtypes.contains(.photoLive),
                 isAlreadyHEIC: isHEIC,
                 isScreenshot: phAsset.mediaSubtypes.contains(.photoScreenshot)
@@ -164,11 +203,13 @@ enum PhotoCompressorService {
         }.value
     }
 
-    /// Compresses and saves a photo using `CompressionSettings` (presets OR custom quality & long-edge cap).
+    /// Compresses and saves a photo using `CompressionSettings` (presets OR custom quality & long-edge cap),
+    /// adaptive OLED step-down for bloated native-resolution photos, and full 3-mode Live Photo handling.
     static func compressAndSave(
         phAsset: PHAsset,
         settings: CompressionSettings,
         overridePreset: PhotoShrinkPreset? = nil,
+        overrideLivePhotoMode: LivePhotoHandlingMode? = nil,
         overrideIncludeLivePhotos: Bool? = nil,
         targetAlbumID: String? = nil,
         knownOriginalBytes: Int64,
@@ -181,17 +222,48 @@ enum PhotoCompressorService {
         }
         if cancellation.isCancelled { throw CancellationError() }
 
-        let allowLive = overrideIncludeLivePhotos ?? settings.includeLivePhotos
-        if phAsset.mediaSubtypes.contains(.photoLive) && !allowLive {
-            return .skipped(reason: "Live Photo", originalBytes: knownOriginalBytes, attemptedBytes: nil)
+        let effectiveLiveMode: LivePhotoHandlingMode = {
+            if let overrideLivePhotoMode { return overrideLivePhotoMode }
+            if let overrideIncludeLivePhotos {
+                return overrideIncludeLivePhotos ? .convertToStill : .skip
+            }
+            return settings.livePhotoMode
+        }()
+
+        let isLivePhoto = phAsset.mediaSubtypes.contains(.photoLive)
+        if isLivePhoto && effectiveLiveMode == .skip {
+            let reason = CompressionSkipReason.livePhotoProtected.runnerLabel
+            let origSnap = knownOriginalBytes
+            Task.detached(priority: .utility) {
+                await BatchDiagnosticsLogger.shared.log(
+                    category: "PhotoSkip",
+                    "Pre-download skip: orig=\(ByteSizeFormatter.format(origSnap)) reason=\(reason)"
+                )
+            }
+            return .skipped(reason: reason, originalBytes: knownOriginalBytes, attemptedBytes: nil)
         }
 
         let quality = overridePreset?.quality ?? settings.effectivePhotoQuality
-        let maxLongEdge = overridePreset != nil ? overridePreset?.maxLongEdge : settings.effectivePhotoMaxLongEdge
+        let maxLongEdge: Int? = (overridePreset != nil) ? overridePreset?.maxLongEdge : settings.effectivePhotoMaxLongEdge
         let leanThreshold = overridePreset?.leanHEICThresholdBytes ?? settings.effectivePhotoLeanThresholdBytes
 
         let specs = await inspectSpecs(for: phAsset, knownByteSize: knownOriginalBytes)
         if cancellation.isCancelled { throw CancellationError() }
+
+        // Branch: Live Photo -> Keep Motion (shrinks both still HEIC + paired `.mov` with verified matching Content IDs)
+        if isLivePhoto && effectiveLiveMode == .shrinkKeepMotion {
+            return try await compressAndSaveLivePhotoKeepingMotion(
+                phAsset: phAsset,
+                specs: specs,
+                settings: settings,
+                quality: quality,
+                maxLongEdge: maxLongEdge,
+                targetAlbumID: targetAlbumID,
+                encodePriority: encodePriority,
+                cancellation: cancellation,
+                onProgress: onProgress
+            )
+        }
 
         let estimatedLongEdge = max(specs.pixelWidth, specs.pixelHeight)
         let willDownscaleEstimated: Bool = {
@@ -199,14 +271,24 @@ enum PhotoCompressorService {
             return estimatedLongEdge > cap
         }()
 
-        // 0-second fast pre-encode skip for already-lean non-RAW HEIC
-        if !specs.isRAW
+        // 0-second pre-download skip ONLY for genuinely lean non-Live, non-RAW, non-PNG HEIC
+        if !isLivePhoto
+            && !specs.isRAW
+            && !specs.isPNG
             && specs.isAlreadyHEIC
             && !willDownscaleEstimated
-            && specs.fileSizeBytes > 0
-            && specs.fileSizeBytes <= leanThreshold
+            && specs.stillResourceBytes > 0
+            && specs.stillResourceBytes <= leanThreshold
         {
-            return .skipped(reason: "Already Lean (HEIC)", originalBytes: specs.fileSizeBytes, attemptedBytes: nil)
+            let reason = CompressionSkipReason.alreadyLean(detail: "Compact HEIC").runnerLabel
+            let origBytes = specs.fileSizeBytes
+            Task.detached(priority: .utility) {
+                await BatchDiagnosticsLogger.shared.log(
+                    category: "PhotoSkip",
+                    "Pre-download skip: \(specs.pixelWidth)x\(specs.pixelHeight) HEIC still=\(ByteSizeFormatter.format(specs.stillResourceBytes)) reason=\(reason)"
+                )
+            }
+            return .skipped(reason: reason, originalBytes: origBytes, attemptedBytes: nil)
         }
 
         let fetched = try await requestFullImageData(
@@ -221,22 +303,42 @@ enum PhotoCompressorService {
 
         let imageData = fetched.data
         let dataUTI = fetched.dataUTI
-        let rawOriginalBytes = specs.fileSizeBytes > 0 ? specs.fileSizeBytes : Int64(imageData.count)
-        let effectiveOriginalBytes = max(rawOriginalBytes, Int64(imageData.count))
+        let actualStillBytes = Int64(imageData.count)
+
+        // Accurate original-bytes accounting:
+        // - Live Photo converted to still replaces the ENTIRE Live Photo bundle (still + paired video).
+        // - Normal/edited photo replaces the asset's stored resources, while adaptive step-down checks
+        //   actual still bytes so we always optimize bloated still images cleanly!
+        let assetOriginalBytes: Int64 = {
+            if isLivePhoto {
+                return max(specs.fileSizeBytes, actualStillBytes + specs.pairedVideoBytes)
+            }
+            return max(specs.fileSizeBytes, actualStillBytes)
+        }()
 
         let fetchedIsRAW = specs.isRAW || (dataUTI.flatMap { UTType($0)?.conforms(to: .rawImage) } == true)
+        let fetchedIsPNG = specs.isPNG || (dataUTI.flatMap { UTType($0)?.conforms(to: .png) } == true)
         let fetchedIsHEIC: Bool = {
             if let dataUTI, let ut = UTType(dataUTI) { return ut.conforms(to: .heic) || ut.conforms(to: .heif) }
             return specs.isAlreadyHEIC
         }()
 
-        if !fetchedIsRAW
+        if !isLivePhoto
+            && !fetchedIsRAW
+            && !fetchedIsPNG
             && fetchedIsHEIC
             && !willDownscaleEstimated
-            && effectiveOriginalBytes > 0
-            && effectiveOriginalBytes <= leanThreshold
+            && actualStillBytes > 0
+            && actualStillBytes <= leanThreshold
         {
-            return .skipped(reason: "Already Lean (HEIC)", originalBytes: effectiveOriginalBytes, attemptedBytes: nil)
+            let reason = CompressionSkipReason.alreadyLean(detail: "Compact HEIC").runnerLabel
+            Task.detached(priority: .utility) {
+                await BatchDiagnosticsLogger.shared.log(
+                    category: "PhotoSkip",
+                    "Post-fetch skip: HEIC still=\(ByteSizeFormatter.format(actualStillBytes)) <= leanThreshold reason=\(reason)"
+                )
+            }
+            return .skipped(reason: reason, originalBytes: assetOriginalBytes, attemptedBytes: nil)
         }
 
         onProgress(.encoding)
@@ -245,13 +347,14 @@ enum PhotoCompressorService {
             .appendingPathComponent("swipeclean_heic_\(UUID().uuidString).heic")
         defer { try? FileManager.default.removeItem(at: tempOutputURL) }
 
-        let encodeOutput = try await Task.detached(priority: encodePriority) { () throws -> (bytes: Int64, width: Int, height: Int) in
-            try encodeDataToHEIC(
+        let encodeOutput = try await Task.detached(priority: encodePriority) { () throws -> AdaptivePhotoEncodeOutput in
+            try encodeDataToHEICAdaptive(
                 imageData: imageData,
                 dataUTI: dataUTI,
                 isRAW: fetchedIsRAW,
                 quality: quality,
                 maxLongEdge: maxLongEdge,
+                livePhotoContentIdentifier: nil,
                 outputURL: tempOutputURL
             )
         }.value
@@ -263,13 +366,26 @@ enum PhotoCompressorService {
             throw PhotoCompressionError.encodingFailed("Output HEIC file was empty.")
         }
 
-        // Minimum 10% savings guard
-        if effectiveOriginalBytes > 0 {
-            let maxAcceptableBytes = Double(effectiveOriginalBytes) * 0.90
+        // Minimum 8% savings guard (against the exact resource bundle being replaced)
+        let comparisonOriginalBytes = isLivePhoto ? assetOriginalBytes : max(actualStillBytes, specs.stillResourceBytes)
+        if comparisonOriginalBytes > 0 {
+            let maxAcceptableBytes = Double(comparisonOriginalBytes) * (1.0 - CompressionPlanner.photoMinimumSavingsFraction)
             if Double(compressedBytes) >= maxAcceptableBytes {
+                let reason = CompressionSkipReason.outputWithinThreshold(thresholdPercent: 8).runnerLabel
+                let usedQ = Int((encodeOutput.usedQuality * 100.0).rounded())
+                let passes = encodeOutput.passCount
+                let origStr = ByteSizeFormatter.format(comparisonOriginalBytes)
+                let outStr = ByteSizeFormatter.format(compressedBytes)
+                let bpm = encodeOutput.sourceBytesPerMP
+                Task.detached(priority: .utility) {
+                    await BatchDiagnosticsLogger.shared.log(
+                        category: "PhotoSkip",
+                        "Post-encode skip: \(specs.formatLabel) \(encodeOutput.width)x\(encodeOutput.height) (\(Int(bpm / 1000))KB/MP) passes=\(passes) finalQ=\(usedQ)% (\(origStr) -> \(outStr)) reason=\(reason)"
+                    )
+                }
                 return .skipped(
-                    reason: "Already Optimal",
-                    originalBytes: effectiveOriginalBytes,
+                    reason: reason,
+                    originalBytes: assetOriginalBytes,
                     attemptedBytes: compressedBytes
                 )
             }
@@ -301,7 +417,7 @@ enum PhotoCompressorService {
         )
 
         return .saved(
-            originalBytes: effectiveOriginalBytes,
+            originalBytes: max(assetOriginalBytes, compressedBytes),
             compressedBytes: compressedBytes,
             outputWidth: encodeOutput.width,
             outputHeight: encodeOutput.height,
@@ -309,17 +425,429 @@ enum PhotoCompressorService {
         )
     }
 
-    // MARK: - Private ImageIO + CIRAWFilter Pipeline
+    // MARK: - Live Photo Compression Keeping Motion (HEIC Still + HEVC Paired Video)
 
-    private static func encodeDataToHEIC(
+    private static func compressAndSaveLivePhotoKeepingMotion(
+        phAsset: PHAsset,
+        specs: PhotoSourceSpecs,
+        settings: CompressionSettings,
+        quality: Double,
+        maxLongEdge: Int?,
+        targetAlbumID: String?,
+        encodePriority: TaskPriority,
+        cancellation: CompressionCancellationHandle,
+        onProgress: @escaping @Sendable (PhotoCompressionProgress) -> Void
+    ) async throws -> PhotoCompressionResult {
+        let resources = PHAssetResource.assetResources(for: phAsset)
+        guard let pairedVideoResource = resources.first(where: { $0.type == .fullSizePairedVideo })
+            ?? resources.first(where: { $0.type == .pairedVideo })
+        else {
+            let reason = "Live Photo (No Paired Video)"
+            Task.detached(priority: .utility) {
+                await BatchDiagnosticsLogger.shared.log(category: "PhotoSkip", "Live Photo missing pairedVideo resource; skipped safely.")
+            }
+            return .skipped(reason: reason, originalBytes: specs.fileSizeBytes, attemptedBytes: nil)
+        }
+
+        let estimatedLongEdge = max(specs.pixelWidth, specs.pixelHeight)
+        let willDownscale = (maxLongEdge != nil && estimatedLongEdge > maxLongEdge!)
+        if !specs.isRAW && !willDownscale && specs.fileSizeBytes > 0 && specs.fileSizeBytes <= 1_800_000 {
+            let reason = CompressionSkipReason.alreadyLean(detail: "Compact Live Photo").runnerLabel
+            return .skipped(reason: reason, originalBytes: specs.fileSizeBytes, attemptedBytes: nil)
+        }
+
+        let srcPairedVideoURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swipeclean_live_src_\(UUID().uuidString).mov")
+        let outPhotoURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swipeclean_live_photo_\(UUID().uuidString).heic")
+        let outPairedVideoURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swipeclean_live_vid_\(UUID().uuidString).mov")
+        defer {
+            try? FileManager.default.removeItem(at: srcPairedVideoURL)
+            try? FileManager.default.removeItem(at: outPhotoURL)
+            try? FileManager.default.removeItem(at: outPairedVideoURL)
+        }
+
+        // 1. Fetch still photo data (0..50% cloud progress)
+        let fetchedStill = try await requestFullImageData(
+            for: phAsset,
+            inactivityTimeoutSeconds: 60,
+            maxWallTimeoutSeconds: 120,
+            cancellation: cancellation,
+            onCloudProgress: { p in onProgress(.downloadingFromCloud(p * 0.5)) }
+        )
+        cancellation.clearPhotoRequestID()
+        if cancellation.isCancelled { throw CancellationError() }
+
+        // 2. Export paired video `.mov` resource (50..100% cloud progress)
+        try await exportAssetResourceToFile(
+            resource: pairedVideoResource,
+            destinationURL: srcPairedVideoURL,
+            cancellation: cancellation,
+            onProgress: { p in onProgress(.downloadingFromCloud(0.5 + p * 0.5)) }
+        )
+        cancellation.clearResourceRequestID()
+        if cancellation.isCancelled { throw CancellationError() }
+
+        let srcStillBytes = Int64(fetchedStill.data.count)
+        let srcVideoBytes = Int64((try? srcPairedVideoURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        let totalOriginalBytes = max(specs.fileSizeBytes, srcStillBytes + srcVideoBytes)
+
+        onProgress(.encoding)
+
+        let contentIdentifier = UUID().uuidString
+        let fetchedIsRAW = specs.isRAW || (fetchedStill.dataUTI.flatMap { UTType($0)?.conforms(to: .rawImage) } == true)
+
+        // 3. Compress still HEIC preserving MakerApple["17"] == contentIdentifier
+        let stillOutput = try await Task.detached(priority: encodePriority) { () throws -> AdaptivePhotoEncodeOutput in
+            try encodeDataToHEICAdaptive(
+                imageData: fetchedStill.data,
+                dataUTI: fetchedStill.dataUTI,
+                isRAW: fetchedIsRAW,
+                quality: quality,
+                maxLongEdge: maxLongEdge,
+                livePhotoContentIdentifier: contentIdentifier,
+                outputURL: outPhotoURL
+            )
+        }.value
+
+        if cancellation.isCancelled { throw CancellationError() }
+
+        // 4. Re-encode paired `.mov` with HEVC + matching QuickTime content identifier + still-image-time
+        let videoQoS: DispatchQoS = (encodePriority == .userInitiated) ? .userInitiated : .utility
+        let targetLiveVideoBps: Int = {
+            switch settings.videoProfile {
+            case .ultraSharp: return 3_400_000
+            case .balancedOLED, .custom: return 2_800_000
+            case .maxSavings: return 2_200_000
+            }
+        }()
+        let compressedVideoBytes = try await VideoCompressorService.transcodeLivePhotoPairedVideo(
+            sourceVideoURL: srcPairedVideoURL,
+            outputURL: outPairedVideoURL,
+            contentIdentifier: contentIdentifier,
+            targetBitrateBps: targetLiveVideoBps,
+            audioBitrateBps: settings.effectiveAudioBitrateBps,
+            transcodeQoS: videoQoS,
+            cancellation: cancellation
+        )
+
+        if cancellation.isCancelled { throw CancellationError() }
+
+        // 5. MANDATORY SAFETY GATE: verify BOTH still `"17"` and paired `.mov` Content ID + metadata track match!
+        let stillVerified = verifyLivePhotoStillMetadata(photoURL: outPhotoURL, expectedContentIdentifier: contentIdentifier)
+        let videoVerified = await VideoCompressorService.verifyLivePhotoVideoMetadata(
+            videoURL: outPairedVideoURL,
+            expectedContentIdentifier: contentIdentifier
+        )
+        guard stillVerified && videoVerified else {
+            let reason = "Live Photo (Protected — metadata check)"
+            Task.detached(priority: .utility) {
+                await BatchDiagnosticsLogger.shared.log(
+                    category: "PhotoSkip",
+                    "Live Photo metadata verification failed (stillOK=\(stillVerified), videoOK=\(videoVerified)); skipped safely without stripping motion."
+                )
+            }
+            return .skipped(reason: reason, originalBytes: totalOriginalBytes, attemptedBytes: nil)
+        }
+
+        let totalCompressedBytes = stillOutput.bytes + compressedVideoBytes
+        if totalOriginalBytes > 0 {
+            let maxAcceptable = Double(totalOriginalBytes) * (1.0 - CompressionPlanner.photoMinimumSavingsFraction)
+            if Double(totalCompressedBytes) >= maxAcceptable {
+                let reason = CompressionSkipReason.outputWithinThreshold(thresholdPercent: 8).runnerLabel
+                let origStr = ByteSizeFormatter.format(totalOriginalBytes)
+                let outStr = ByteSizeFormatter.format(totalCompressedBytes)
+                Task.detached(priority: .utility) {
+                    await BatchDiagnosticsLogger.shared.log(
+                        category: "PhotoSkip",
+                        "Live Photo post-encode skip: (\(origStr) -> \(outStr), still=\(ByteSizeFormatter.format(stillOutput.bytes)) vid=\(ByteSizeFormatter.format(compressedVideoBytes))) reason=\(reason)"
+                    )
+                }
+                return .skipped(
+                    reason: reason,
+                    originalBytes: totalOriginalBytes,
+                    attemptedBytes: totalCompressedBytes
+                )
+            }
+        }
+
+        onProgress(.savingToLibrary)
+
+        let modifiableAlbumIDs = PhotoAlbumPreserver.modifiableAlbumIdentifiers(
+            containing: phAsset,
+            includeExistingUserAlbums: settings.preserveExistingUserAlbums,
+            extraAlbumID: targetAlbumID
+        )
+
+        let createdAssetID = try await PhotoAlbumPreserver.saveLivePhotoToLibrary(
+            photoURL: outPhotoURL,
+            pairedVideoURL: outPairedVideoURL,
+            originalCreationDate: phAsset.creationDate,
+            originalLocation: phAsset.location,
+            originalIsFavorite: phAsset.isFavorite,
+            modifiableAlbumIDs: modifiableAlbumIDs
+        )
+
+        return .saved(
+            originalBytes: max(totalOriginalBytes, totalCompressedBytes),
+            compressedBytes: totalCompressedBytes,
+            outputWidth: stillOutput.width,
+            outputHeight: stillOutput.height,
+            createdAssetID: createdAssetID
+        )
+    }
+
+    private static func verifyLivePhotoStillMetadata(
+        photoURL: URL,
+        expectedContentIdentifier: String
+    ) -> Bool {
+        guard let source = CGImageSourceCreateWithURL(photoURL as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+              let makerApple = props[kCGImagePropertyMakerAppleDictionary as String] as? [String: Any],
+              let storedID = makerApple["17"] as? String
+        else {
+            return false
+        }
+        return storedID == expectedContentIdentifier
+    }
+
+    private static func exportAssetResourceToFile(
+        resource: PHAssetResource,
+        destinationURL: URL,
+        inactivityTimeoutSeconds: TimeInterval = 60,
+        maxWallTimeoutSeconds: TimeInterval = 150,
+        cancellation: CompressionCancellationHandle,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws {
+        try? FileManager.default.removeItem(at: destinationURL)
+        guard FileManager.default.createFile(atPath: destinationURL.path, contents: nil) else {
+            throw PhotoCompressionError.encodingFailed("Could not create temporary Live Photo video file.")
+        }
+        let fileHandle = try FileHandle(forWritingTo: destinationURL)
+        let handleBox = SendableFileHandleBox(fileHandle)
+
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            struct ResourceFetchState: Sendable {
+                var resumed = false
+                var requestID: PHAssetResourceDataRequestID = PHInvalidAssetResourceDataRequestID
+                var lastActivityDate = Date()
+                var writeError: Error?
+                var fileBox: SendableFileHandleBox?
+            }
+
+            let stateLock = OSAllocatedUnfairLock(initialState: ResourceFetchState(fileBox: handleBox))
+            let startDate = Date()
+
+            let finishOnce: @Sendable (Result<Void, Error>, Bool) -> Void = { result, cancelReq in
+                let reqToCancel: PHAssetResourceDataRequestID? = stateLock.withLock { st in
+                    if st.resumed { return nil }
+                    st.resumed = true
+                    if let box = st.fileBox {
+                        try? box.handle.close()
+                        st.fileBox = nil
+                    }
+                    return cancelReq ? st.requestID : PHInvalidAssetResourceDataRequestID
+                }
+                guard let reqToCancel else { return }
+                if reqToCancel != PHInvalidAssetResourceDataRequestID {
+                    PHAssetResourceManager.default().cancelDataRequest(reqToCancel)
+                }
+                cancellation.clearResourceRequestID()
+                switch result {
+                case .success: continuation.resume(returning: ())
+                case .failure(let err): continuation.resume(throwing: err)
+                }
+            }
+
+            let options = PHAssetResourceRequestOptions()
+            options.isNetworkAccessAllowed = true
+            options.progressHandler = { progress in
+                stateLock.withLock { $0.lastActivityDate = Date() }
+                onProgress(progress)
+            }
+
+            let watchdogTask = Task.detached(priority: .utility) {
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    if Task.isCancelled { return }
+                    if cancellation.isCancelled {
+                        finishOnce(.failure(CancellationError()), true)
+                        return
+                    }
+                    let snap = stateLock.withLock { ($0.resumed, $0.lastActivityDate) }
+                    if snap.0 { return }
+                    let now = Date()
+                    if now.timeIntervalSince(snap.1) >= inactivityTimeoutSeconds
+                        || now.timeIntervalSince(startDate) >= maxWallTimeoutSeconds
+                    {
+                        finishOnce(.failure(PhotoCompressionError.iCloudDownloadTimedOut), true)
+                        return
+                    }
+                }
+            }
+
+            let reqID = PHAssetResourceManager.default().requestData(
+                for: resource,
+                options: options,
+                dataReceivedHandler: { chunk in
+                    stateLock.withLock { st in
+                        st.lastActivityDate = Date()
+                        guard !st.resumed, st.writeError == nil, let box = st.fileBox else { return }
+                        do {
+                            try box.handle.write(contentsOf: chunk)
+                        } catch {
+                            st.writeError = error
+                        }
+                    }
+                },
+                completionHandler: { error in
+                    watchdogTask.cancel()
+                    if cancellation.isCancelled {
+                        finishOnce(.failure(CancellationError()), false)
+                        return
+                    }
+                    let recordedWriteErr = stateLock.withLock { $0.writeError }
+                    if let recordedWriteErr {
+                        finishOnce(.failure(recordedWriteErr), false)
+                        return
+                    }
+                    if let error {
+                        finishOnce(.failure(error), false)
+                        return
+                    }
+                    finishOnce(.success(()), false)
+                }
+            )
+
+            stateLock.withLock { $0.requestID = reqID }
+            cancellation.setResourceRequestID(reqID)
+        }
+    }
+
+    // MARK: - Private Adaptive ImageIO + CIRAWFilter Pipeline
+
+    private struct AdaptivePhotoEncodeOutput: Sendable {
+        let bytes: Int64
+        let width: Int
+        let height: Int
+        let usedQuality: Double
+        let passCount: Int
+        let sourceBytesPerMP: Double
+    }
+
+    /// Encodes an image to Display-P3 HEIC with up to 2 fast in-memory adaptive quality step-downs
+    /// whenever a bloated native-resolution photo (`> 160 KB/MP`) saves `< 12%` on the initial pass.
+    /// Preserves Display P3 color profile, EXIF, GPS, orientation, HDR gain map, and optional Live Photo `"17"` ID.
+    private static func encodeDataToHEICAdaptive(
         imageData: Data,
         dataUTI: String?,
         isRAW: Bool,
         quality: Double,
         maxLongEdge: Int?,
+        livePhotoContentIdentifier: String?,
         outputURL: URL
-    ) throws -> (bytes: Int64, width: Int, height: Int) {
-        var primarySucceeded = false
+    ) throws -> AdaptivePhotoEncodeOutput {
+        let sourceStillBytes = Int64(imageData.count)
+
+        var srcWidth = 0
+        var srcHeight = 0
+        if let source = CGImageSourceCreateWithData(imageData as CFData, nil),
+           let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
+        {
+            srcWidth = (props[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue ?? 0
+            srcHeight = (props[kCGImagePropertyPixelHeight as String] as? NSNumber)?.intValue ?? 0
+        }
+
+        let megapixels = (srcWidth > 0 && srcHeight > 0)
+            ? max(0.3, Double(srcWidth * srcHeight) / 1_000_000.0)
+            : 0
+        let sourceBytesPerMP = (megapixels > 0 && sourceStillBytes > 0)
+            ? (Double(sourceStillBytes) / megapixels)
+            : 0
+
+        // Pass 1: Requested preset/custom quality
+        var best = try encodeSinglePassHEICToMemory(
+            imageData: imageData,
+            dataUTI: dataUTI,
+            isRAW: isRAW,
+            quality: quality,
+            maxLongEdge: maxLongEdge,
+            livePhotoContentIdentifier: livePhotoContentIdentifier
+        )
+        var bestQuality = quality
+        var passCount = 1
+
+        // Adaptive step-down for bloated photos (e.g., 12 MP HEIC > 1.9 MB shot at Apple's ~82% quality)
+        if !isRAW
+            && sourceStillBytes > 0
+            && sourceBytesPerMP > CompressionPlanner.photoAdaptiveBloatBytesPerMP
+        {
+            var currentSavings = 1.0 - (Double(best.data.count) / Double(sourceStillBytes))
+
+            if currentSavings < 0.12 {
+                let step1Quality = max(0.68, quality - 0.10)
+                if step1Quality < quality - 0.015 {
+                    if let candidate = try? encodeSinglePassHEICToMemory(
+                        imageData: imageData,
+                        dataUTI: dataUTI,
+                        isRAW: isRAW,
+                        quality: step1Quality,
+                        maxLongEdge: maxLongEdge,
+                        livePhotoContentIdentifier: livePhotoContentIdentifier
+                    ) {
+                        passCount += 1
+                        if candidate.data.count < best.data.count {
+                            best = candidate
+                            bestQuality = step1Quality
+                            currentSavings = 1.0 - (Double(best.data.count) / Double(sourceStillBytes))
+                        }
+                    }
+                }
+            }
+
+            let bestOutputBPM = megapixels > 0 ? (Double(best.data.count) / megapixels) : 0
+            if currentSavings < 0.12 && bestOutputBPM > 150_000.0 {
+                let step2Quality = max(0.60, quality - 0.18)
+                if step2Quality < bestQuality - 0.015 {
+                    if let candidate = try? encodeSinglePassHEICToMemory(
+                        imageData: imageData,
+                        dataUTI: dataUTI,
+                        isRAW: isRAW,
+                        quality: step2Quality,
+                        maxLongEdge: maxLongEdge,
+                        livePhotoContentIdentifier: livePhotoContentIdentifier
+                    ) {
+                        passCount += 1
+                        if candidate.data.count < best.data.count {
+                            best = candidate
+                            bestQuality = step2Quality
+                        }
+                    }
+                }
+            }
+        }
+
+        try best.data.write(to: outputURL, options: [.atomic])
+        return AdaptivePhotoEncodeOutput(
+            bytes: Int64(best.data.count),
+            width: best.width,
+            height: best.height,
+            usedQuality: bestQuality,
+            passCount: passCount,
+            sourceBytesPerMP: sourceBytesPerMP
+        )
+    }
+
+    private static func encodeSinglePassHEICToMemory(
+        imageData: Data,
+        dataUTI: String?,
+        isRAW: Bool,
+        quality: Double,
+        maxLongEdge: Int?,
+        livePhotoContentIdentifier: String?
+    ) throws -> (data: Data, width: Int, height: Int) {
+        var primaryData: Data?
         var outputWidth = 0
         var outputHeight = 0
 
@@ -342,8 +870,9 @@ enum PhotoCompressorService {
                 shouldDownscale = false
             }
 
-            guard let destination = CGImageDestinationCreateWithURL(
-                outputURL as CFURL,
+            let mutableData = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(
+                mutableData as CFMutableData,
                 UTType.heic.identifier as CFString,
                 1,
                 nil
@@ -356,15 +885,18 @@ enum PhotoCompressorService {
             if shouldDownscale && targetLongEdge > 0 {
                 options[kCGImageDestinationImageMaxPixelSize as String] = targetLongEdge
             }
+            if let liveID = livePhotoContentIdentifier {
+                var makerApple = (props?[kCGImagePropertyMakerAppleDictionary as String] as? [String: Any]) ?? [:]
+                makerApple["17"] = liveID
+                options[kCGImagePropertyMakerAppleDictionary as String] = makerApple
+            }
 
             CGImageDestinationAddImageFromSource(destination, source, 0, options as CFDictionary)
 
-            if CGImageDestinationFinalize(destination),
-               let fileSize = (try? outputURL.resourceValues(forKeys: [.fileSizeKey]).fileSize),
-               fileSize > 0
-            {
-                primarySucceeded = true
-                if let outSource = CGImageSourceCreateWithURL(outputURL as CFURL, nil),
+            if CGImageDestinationFinalize(destination), mutableData.length > 0 {
+                let encoded = mutableData as Data
+                primaryData = encoded
+                if let outSource = CGImageSourceCreateWithData(encoded as CFData, nil),
                    let outProps = CGImageSourceCopyPropertiesAtIndex(outSource, 0, nil) as? [String: Any]
                 {
                     outputWidth = (outProps[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue ?? srcWidth
@@ -376,79 +908,83 @@ enum PhotoCompressorService {
             }
         }
 
-        if primarySucceeded {
-            let values = try outputURL.resourceValues(forKeys: [.fileSizeKey])
-            return (Int64(values.fileSize ?? 0), outputWidth, outputHeight)
+        if let primaryData, !primaryData.isEmpty {
+            return (primaryData, outputWidth, outputHeight)
         }
 
-        try? FileManager.default.removeItem(at: outputURL)
-
+        // CoreImage fallback (handles Apple ProRAW / DNG cleanly in Display P3)
+        var fallbackData: Data?
         var fallbackError: Error?
         autoreleasepool {
-            do {
-                let p3 = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+            let p3 = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
 
-                var baseImage: CIImage?
-                if isRAW, let rawFilter = CIRAWFilter(imageData: imageData, identifierHint: dataUTI) {
-                    baseImage = rawFilter.outputImage
-                }
-                if baseImage == nil {
-                    baseImage = CIImage(data: imageData, options: [.applyOrientationProperty: true])
-                }
-
-                guard var ciImage = baseImage else {
-                    fallbackError = PhotoCompressionError.encodingFailed("Could not decode image stream.")
-                    return
-                }
-
-                if let source = CGImageSourceCreateWithData(imageData as CFData, nil),
-                   var sourceProps = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
-                {
-                    sourceProps.removeValue(forKey: kCGImagePropertyOrientation as String)
-                    if var tiff = sourceProps[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
-                        tiff.removeValue(forKey: kCGImagePropertyTIFFOrientation as String)
-                        sourceProps[kCGImagePropertyTIFFDictionary as String] = tiff
-                    }
-                    ciImage = ciImage.settingProperties(sourceProps)
-                }
-
-                let extent = ciImage.extent
-                let srcLongEdge = max(extent.width, extent.height)
-                if let cap = maxLongEdge, srcLongEdge > CGFloat(cap), srcLongEdge > 0 {
-                    let scale = CGFloat(cap) / srcLongEdge
-                    let lanczos = CIFilter.lanczosScaleTransform()
-                    lanczos.inputImage = ciImage
-                    lanczos.scale = Float(scale)
-                    lanczos.aspectRatio = 1.0
-                    ciImage = lanczos.outputImage ?? ciImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-                }
-
-                let qualityOptionKey = CIImageRepresentationOption(
-                    rawValue: kCGImageDestinationLossyCompressionQuality as String
-                )
-                try ciContextHolder.context.writeHEIFRepresentation(
-                    of: ciImage,
-                    to: outputURL,
-                    format: .RGBA8,
-                    colorSpace: p3,
-                    options: [qualityOptionKey: quality]
-                )
-
-                outputWidth = max(1, Int(ciImage.extent.width.rounded()))
-                outputHeight = max(1, Int(ciImage.extent.height.rounded()))
-            } catch {
-                fallbackError = error
+            var baseImage: CIImage?
+            if isRAW, let rawFilter = CIRAWFilter(imageData: imageData, identifierHint: dataUTI) {
+                baseImage = rawFilter.outputImage
             }
+            if baseImage == nil {
+                baseImage = CIImage(data: imageData, options: [.applyOrientationProperty: true])
+            }
+
+            guard var ciImage = baseImage else {
+                fallbackError = PhotoCompressionError.encodingFailed("Could not decode image stream.")
+                return
+            }
+
+            if let source = CGImageSourceCreateWithData(imageData as CFData, nil),
+               var sourceProps = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
+            {
+                sourceProps.removeValue(forKey: kCGImagePropertyOrientation as String)
+                if var tiff = sourceProps[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
+                    tiff.removeValue(forKey: kCGImagePropertyTIFFOrientation as String)
+                    sourceProps[kCGImagePropertyTIFFDictionary as String] = tiff
+                }
+                if let liveID = livePhotoContentIdentifier {
+                    var makerApple = (sourceProps[kCGImagePropertyMakerAppleDictionary as String] as? [String: Any]) ?? [:]
+                    makerApple["17"] = liveID
+                    sourceProps[kCGImagePropertyMakerAppleDictionary as String] = makerApple
+                }
+                ciImage = ciImage.settingProperties(sourceProps)
+            } else if let liveID = livePhotoContentIdentifier {
+                ciImage = ciImage.settingProperties([
+                    kCGImagePropertyMakerAppleDictionary as String: ["17": liveID]
+                ])
+            }
+
+            let extent = ciImage.extent
+            let srcLongEdge = max(extent.width, extent.height)
+            if let cap = maxLongEdge, srcLongEdge > CGFloat(cap), srcLongEdge > 0 {
+                let scale = CGFloat(cap) / srcLongEdge
+                let lanczos = CIFilter.lanczosScaleTransform()
+                lanczos.inputImage = ciImage
+                lanczos.scale = Float(scale)
+                lanczos.aspectRatio = 1.0
+                ciImage = lanczos.outputImage ?? ciImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            }
+
+            let qualityOptionKey = CIImageRepresentationOption(
+                rawValue: kCGImageDestinationLossyCompressionQuality as String
+            )
+            guard let encoded = ciContextHolder.context.heifRepresentation(
+                of: ciImage,
+                format: .RGBA8,
+                colorSpace: p3,
+                options: [qualityOptionKey: quality]
+            ), !encoded.isEmpty else {
+                fallbackError = PhotoCompressionError.encodingFailed("HEIC encoder produced an empty output.")
+                return
+            }
+
+            fallbackData = encoded
+            outputWidth = max(1, Int(ciImage.extent.width.rounded()))
+            outputHeight = max(1, Int(ciImage.extent.height.rounded()))
         }
 
         if let fallbackError { throw fallbackError }
-
-        let values = try outputURL.resourceValues(forKeys: [.fileSizeKey])
-        let size = Int64(values.fileSize ?? 0)
-        guard size > 0 else {
+        guard let fallbackData, !fallbackData.isEmpty else {
             throw PhotoCompressionError.encodingFailed("HEIC encoder produced an empty output.")
         }
-        return (size, outputWidth, outputHeight)
+        return (fallbackData, outputWidth, outputHeight)
     }
 
     private static func requestFullImageData(

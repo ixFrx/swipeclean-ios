@@ -32,6 +32,7 @@ targets:
       - sdk: PhotosUI.framework
       - sdk: AVFoundation.framework
       - sdk: AVKit.framework
+      - sdk: VideoToolbox.framework
       - sdk: Vision.framework
       - sdk: ImageIO.framework
       - sdk: CoreImage.framework

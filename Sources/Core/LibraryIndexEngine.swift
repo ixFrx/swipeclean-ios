@@ -23,6 +23,11 @@ struct AssetMetadataRecord: Codable, Hashable, Sendable {
     var nominalFPS: Double
     var uniformTypeHint: String?
     var isEnriched: Bool
+    // v5.3 precision compression metadata (backward-compatible via decodeIfPresent)
+    var stillPhotoBytes: Int64?
+    var pairedVideoBytes: Int64?
+    var isVideoHEVC: Bool?
+    var estimatedVideoBitrateBps: Double?
 
     init(
         fileSizeBytes: Int64,
@@ -42,7 +47,11 @@ struct AssetMetadataRecord: Codable, Hashable, Sendable {
         hasLocation: Bool = false,
         nominalFPS: Double = 0,
         uniformTypeHint: String? = nil,
-        isEnriched: Bool = false
+        isEnriched: Bool = false,
+        stillPhotoBytes: Int64? = nil,
+        pairedVideoBytes: Int64? = nil,
+        isVideoHEVC: Bool? = nil,
+        estimatedVideoBitrateBps: Double? = nil
     ) {
         self.fileSizeBytes = max(0, fileSizeBytes)
         self.pixelWidth = max(0, pixelWidth)
@@ -71,6 +80,10 @@ struct AssetMetadataRecord: Codable, Hashable, Sendable {
         self.nominalFPS = max(0, nominalFPS)
         self.uniformTypeHint = uniformTypeHint
         self.isEnriched = isEnriched
+        self.stillPhotoBytes = stillPhotoBytes.flatMap { $0 > 0 ? $0 : nil }
+        self.pairedVideoBytes = pairedVideoBytes.flatMap { $0 > 0 ? $0 : nil }
+        self.isVideoHEVC = isVideoHEVC
+        self.estimatedVideoBitrateBps = estimatedVideoBitrateBps.flatMap { $0 > 0 ? $0 : nil }
     }
 
     init(from decoder: Decoder) throws {
@@ -105,6 +118,10 @@ struct AssetMetadataRecord: Codable, Hashable, Sendable {
         self.nominalFPS = max(0, try c.decodeIfPresent(Double.self, forKey: .nominalFPS) ?? 0)
         self.uniformTypeHint = try c.decodeIfPresent(String.self, forKey: .uniformTypeHint)
         self.isEnriched = try c.decodeIfPresent(Bool.self, forKey: .isEnriched) ?? false
+        self.stillPhotoBytes = try c.decodeIfPresent(Int64.self, forKey: .stillPhotoBytes)
+        self.pairedVideoBytes = try c.decodeIfPresent(Int64.self, forKey: .pairedVideoBytes)
+        self.isVideoHEVC = try c.decodeIfPresent(Bool.self, forKey: .isVideoHEVC)
+        self.estimatedVideoBitrateBps = try c.decodeIfPresent(Double.self, forKey: .estimatedVideoBitrateBps)
     }
 
     var isVideo: Bool { mediaTypeRaw == PHAssetMediaType.video.rawValue }
@@ -135,48 +152,29 @@ struct AssetMetadataRecord: Codable, Hashable, Sendable {
         return .photosAndRAW
     }
 
-    /// Estimates real reclaimable savings (in bytes) using codec, resolution, and file-size bloat heuristics.
-    func estimatedReclaimableBytes(isAlreadyShrunk: Bool) -> Int64 {
-        guard !isAlreadyShrunk, fileSizeBytes > 0 else { return 0 }
-        let fraction: Double
-        if isRAW {
-            fraction = 0.88
-        } else if isScreenRecording {
-            fraction = fileSizeBytes > 3_000_000 ? 0.68 : 0.40
-        } else if isVideo {
-            if is4K {
-                fraction = fileSizeBytes > 35_000_000 ? 0.62 : 0.42
-            } else if is2K || is1080p {
-                let bps = duration > 0 ? (Double(fileSizeBytes) * 8.0 / duration) : 12_000_000
-                if bps > 14_000_000 { fraction = 0.52 }
-                else if bps > 7_000_000 { fraction = 0.35 }
-                else { fraction = 0.0 }
-            } else {
-                let bps = duration > 0 ? (Double(fileSizeBytes) * 8.0 / duration) : 4_000_000
-                fraction = bps > 5_000_000 ? 0.35 : 0.0
-            }
-        } else if isPNG || isScreenshot {
-            if fileSizeBytes > 1_200_000 { fraction = 0.65 }
-            else if fileSizeBytes > 600_000 { fraction = 0.42 }
-            else { fraction = 0.0 }
-        } else {
-            if isHEIC && fileSizeBytes <= 1_300_000 {
-                fraction = 0.0
-            } else if fileSizeBytes > 6_000_000 {
-                fraction = 0.55
-            } else if fileSizeBytes > 2_500_000 {
-                fraction = 0.38
-            } else {
-                fraction = 0.0
-            }
+    /// Estimates real reclaimable savings (in bytes) using the unified `CompressionPlanner`.
+    func estimatedReclaimableBytes(
+        isAlreadyShrunk: Bool,
+        settings: CompressionSettings = .default
+    ) -> Int64 {
+        let plan = CompressionPlanner.plan(
+            record: self,
+            isAlreadyShrunk: isAlreadyShrunk,
+            settings: settings,
+            respectSkipAlreadyShrunk: true
+        )
+        switch plan {
+        case .willSkip:
+            return 0
+        case .willCompress(let estOutput, _, _):
+            return max(0, fileSizeBytes - estOutput)
         }
-        return Int64((Double(fileSizeBytes) * fraction).rounded())
     }
 
     /// Priority score for "Biggest Savings First" wave & grid sorting (ProRAW, Screen Recordings, 4K60, PNGs first).
-    func bloatScore(isAlreadyShrunk: Bool) -> Double {
+    func bloatScore(isAlreadyShrunk: Bool, settings: CompressionSettings = .default) -> Double {
         guard !isAlreadyShrunk else { return -1.0 }
-        let reclaimableMB = Double(estimatedReclaimableBytes(isAlreadyShrunk: false)) / 1_000_000.0
+        let reclaimableMB = Double(estimatedReclaimableBytes(isAlreadyShrunk: false, settings: settings)) / 1_000_000.0
         var multiplier = 1.0
         if isRAW { multiplier = 2.6 }
         else if isScreenRecording { multiplier = 2.2 }
@@ -348,6 +346,36 @@ actor LibraryIndexEngine {
         }
     }
 
+    func updateVideoTelemetry(
+        for assetID: String,
+        fps: Double? = nil,
+        isHEVC: Bool? = nil,
+        bitrateBps: Double? = nil
+    ) {
+        if !isLoaded { _ = loadAll() }
+        guard var existing = records[assetID] else { return }
+        var changed = false
+        if let fps, fps > 0, abs(existing.nominalFPS - fps) > 0.2 {
+            existing.nominalFPS = fps
+            changed = true
+        }
+        if let isHEVC, existing.isVideoHEVC != isHEVC {
+            existing.isVideoHEVC = isHEVC
+            changed = true
+        }
+        if let bitrateBps, bitrateBps > 0 {
+            let old = existing.estimatedVideoBitrateBps ?? 0
+            if abs(old - bitrateBps) > 50_000 {
+                existing.estimatedVideoBitrateBps = bitrateBps
+                changed = true
+            }
+        }
+        if changed {
+            records[assetID] = existing
+            scheduleSave()
+        }
+    }
+
     func removeRecords(for assetIDs: Set<String>) {
         if !isLoaded { _ = loadAll() }
         var changed = false
@@ -384,6 +412,7 @@ actor LibraryIndexEngine {
 
     func runFullIndexPass(
         compressedOutputIDs: Set<String> = [],
+        compressionSettings: CompressionSettings = .default,
         onProgress: @escaping @Sendable (Int, Int) -> Void
     ) async -> (records: [String: AssetMetadataRecord], summary: LibraryIndexSummary) {
         if !isLoaded { _ = loadAll() }
@@ -466,7 +495,7 @@ actor LibraryIndexEngine {
 
                     let bytes = rec.fileSizeBytes
                     let isShrunk = compressedOutputIDs.contains(id)
-                    let reclaim = rec.estimatedReclaimableBytes(isAlreadyShrunk: isShrunk)
+                    let reclaim = rec.estimatedReclaimableBytes(isAlreadyShrunk: isShrunk, settings: compressionSettings)
                     totalBytes += bytes
 
                     if rec.isVideo {
@@ -592,6 +621,10 @@ actor LibraryIndexEngine {
         let resources = PHAssetResource.assetResources(for: asset)
 
         var totalBytes: Int64 = 0
+        var fullSizePhotoBytes: Int64 = 0
+        var basePhotoBytes: Int64 = 0
+        var fullSizePairedVideoBytes: Int64 = 0
+        var basePairedVideoBytes: Int64 = 0
         var isScreenRec = knownScreenRecordingIDs.contains(id)
         var isRAW = knownRAWIDs.contains(id)
         var isPNG = false
@@ -602,6 +635,19 @@ actor LibraryIndexEngine {
             let rawValue = resource.value(forKey: "fileSize")
             let size: Int64 = (rawValue as? Int64) ?? (rawValue as? NSNumber)?.int64Value ?? 0
             if size > 0 { totalBytes += size }
+
+            switch resource.type {
+            case .fullSizePhoto:
+                if size > 0 { fullSizePhotoBytes = size }
+            case .photo:
+                if size > 0 { basePhotoBytes = size }
+            case .fullSizePairedVideo:
+                if size > 0 { fullSizePairedVideoBytes = size }
+            case .pairedVideo:
+                if size > 0 { basePairedVideoBytes = size }
+            default:
+                break
+            }
 
             let filenameLower = resource.originalFilename.lowercased()
             if asset.mediaType == .video && filenameLower.hasPrefix("rpreplay") {
@@ -632,6 +678,17 @@ actor LibraryIndexEngine {
             }
         }
 
+        let resolvedStillBytes: Int64? = {
+            if fullSizePhotoBytes > 0 { return fullSizePhotoBytes }
+            if basePhotoBytes > 0 { return basePhotoBytes }
+            return nil
+        }()
+        let resolvedPairedVideoBytes: Int64? = {
+            if fullSizePairedVideoBytes > 0 { return fullSizePairedVideoBytes }
+            if basePairedVideoBytes > 0 { return basePairedVideoBytes }
+            return nil
+        }()
+
         let resolvedBytes = totalBytes > 0 ? totalBytes : existingCachedSize
         let inferredFPS: Double = {
             if existingFPS > 0 { return existingFPS }
@@ -661,7 +718,9 @@ actor LibraryIndexEngine {
             hasLocation: asset.location != nil,
             nominalFPS: inferredFPS,
             uniformTypeHint: primaryUTI,
-            isEnriched: true
+            isEnriched: true,
+            stillPhotoBytes: resolvedStillBytes,
+            pairedVideoBytes: resolvedPairedVideoBytes
         )
     }
 

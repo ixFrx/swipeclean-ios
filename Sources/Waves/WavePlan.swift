@@ -206,6 +206,7 @@ struct ActiveWaveLaunch: Identifiable, Hashable, Sendable {
     let planID: UUID?
     let chunkID: UUID?
     let paceModeOverride: CompressionPaceMode?
+    let respectSkipAlreadyShrunk: Bool
     let resumedQueueState: PersistedBatchQueueState?
 
     init(
@@ -217,6 +218,7 @@ struct ActiveWaveLaunch: Identifiable, Hashable, Sendable {
         planID: UUID?,
         chunkID: UUID?,
         paceModeOverride: CompressionPaceMode? = nil,
+        respectSkipAlreadyShrunk: Bool = true,
         resumedQueueState: PersistedBatchQueueState? = nil
     ) {
         self.id = id
@@ -227,6 +229,7 @@ struct ActiveWaveLaunch: Identifiable, Hashable, Sendable {
         self.planID = planID
         self.chunkID = chunkID
         self.paceModeOverride = paceModeOverride
+        self.respectSkipAlreadyShrunk = respectSkipAlreadyShrunk
         self.resumedQueueState = resumedQueueState
     }
 
@@ -248,13 +251,28 @@ enum WavePlanBuilder {
         strategy: WaveSplitStrategy,
         sortMode: WaveSortMode,
         excludeAlreadyShrunk: Bool,
+        settings: CompressionSettings = .default,
         metadataByID: [String: AssetMetadataRecord],
         compressedOutputIDs: Set<String>
     ) async -> WavePlan {
         await Task.detached(priority: .userInitiated) {
-            let eligible = excludeAlreadyShrunk
-                ? assetIDs.filter { !compressedOutputIDs.contains($0) }
-                : assetIDs
+            // Pre-filter using CompressionPlanner so waves ONLY contain genuinely shrinkable items
+            // (never packing Live Photos when Skip Live is on, or already-lean files into waves!).
+            let eligible = assetIDs.filter { id in
+                let isShrunk = compressedOutputIDs.contains(id)
+                if excludeAlreadyShrunk && isShrunk { return false }
+                guard let rec = metadataByID[id] else {
+                    // Unindexed item: keep eligible so we never silently lose items before indexing completes
+                    return true
+                }
+                let plan = CompressionPlanner.plan(
+                    record: rec,
+                    isAlreadyShrunk: isShrunk,
+                    settings: settings,
+                    respectSkipAlreadyShrunk: excludeAlreadyShrunk
+                )
+                return !plan.willSkip
+            }
 
             let sorted: [String]
             switch sortMode {
@@ -262,8 +280,8 @@ enum WavePlanBuilder {
                 sorted = eligible.sorted { (metadataByID[$0]?.fileSizeBytes ?? 0) > (metadataByID[$1]?.fileSizeBytes ?? 0) }
             case .highestBloatFirst:
                 sorted = eligible.sorted {
-                    let ls = metadataByID[$0]?.bloatScore(isAlreadyShrunk: compressedOutputIDs.contains($0)) ?? 0
-                    let rs = metadataByID[$1]?.bloatScore(isAlreadyShrunk: compressedOutputIDs.contains($1)) ?? 0
+                    let ls = metadataByID[$0]?.bloatScore(isAlreadyShrunk: compressedOutputIDs.contains($0), settings: settings) ?? 0
+                    let rs = metadataByID[$1]?.bloatScore(isAlreadyShrunk: compressedOutputIDs.contains($1), settings: settings) ?? 0
                     if ls == rs { return (metadataByID[$0]?.fileSizeBytes ?? 0) > (metadataByID[$1]?.fileSizeBytes ?? 0) }
                     return ls > rs
                 }
@@ -279,7 +297,16 @@ enum WavePlanBuilder {
                 for id in ids {
                     if let rec = metadataByID[id] {
                         totalB += rec.fileSizeBytes
-                        estSave += rec.estimatedReclaimableBytes(isAlreadyShrunk: compressedOutputIDs.contains(id))
+                        let isShrunk = compressedOutputIDs.contains(id)
+                        let plan = CompressionPlanner.plan(
+                            record: rec,
+                            isAlreadyShrunk: isShrunk,
+                            settings: settings,
+                            respectSkipAlreadyShrunk: excludeAlreadyShrunk
+                        )
+                        if case .willCompress(let outBytes, _, _) = plan, rec.fileSizeBytes > 0 {
+                            estSave += max(0, rec.fileSizeBytes - outBytes)
+                        }
                     }
                 }
                 return WaveChunk(

@@ -422,6 +422,7 @@ struct GridBrowserView: View {
         let meta = libraryStore.allMetadataSnapshot()
         let shrunkIDs = libraryStore.compressedOutputIDsSnapshot()
         let deletedIDs = libraryStore.recentlyDeletedAssetIDs
+        let activeSettings = libraryStore.compressionSettings
         let mode = sortMode
 
         let sorted: [String] = await Task.detached(priority: .userInitiated) {
@@ -431,8 +432,8 @@ struct GridBrowserView: View {
                 return live.sorted { (meta[$0]?.fileSizeBytes ?? 0) > (meta[$1]?.fileSizeBytes ?? 0) }
             case .highestBloat:
                 return live.sorted {
-                    let ls = meta[$0]?.bloatScore(isAlreadyShrunk: shrunkIDs.contains($0)) ?? 0
-                    let rs = meta[$1]?.bloatScore(isAlreadyShrunk: shrunkIDs.contains($1)) ?? 0
+                    let ls = meta[$0]?.bloatScore(isAlreadyShrunk: shrunkIDs.contains($0), settings: activeSettings) ?? 0
+                    let rs = meta[$1]?.bloatScore(isAlreadyShrunk: shrunkIDs.contains($1), settings: activeSettings) ?? 0
                     return ls > rs
                 }
             case .newest:

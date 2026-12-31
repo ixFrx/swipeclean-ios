@@ -268,6 +268,50 @@ enum AutoPauseFlushInterval: Int, Codable, CaseIterable, Identifiable, Hashable,
     }
 }
 
+/// Explicit 3-option Live Photo policy shared across Shrink Hub, Media X-Ray, Single Shrink, and Batch.
+enum LivePhotoHandlingMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case skip
+    case shrinkKeepMotion
+    case convertToStill
+
+    var id: String { rawValue }
+
+    var shortTitle: String {
+        switch self {
+        case .skip: return "Skip Live"
+        case .shrinkKeepMotion: return "Keep Motion"
+        case .convertToStill: return "To Still"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .skip: return "Skip Live Photos"
+        case .shrinkKeepMotion: return "Shrink Live Video (Keep Motion)"
+        case .convertToStill: return "Convert to Still HEIC (Max Savings)"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .skip:
+            return "Default • Leaves Live Photos and their motion clips untouched."
+        case .shrinkKeepMotion:
+            return "Compresses both still HEIC & paired video while keeping Live Photo playback."
+        case .convertToStill:
+            return "Flattens Live Photos to crisp HEIC stills (often -70% to -75%)."
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .skip: return "livephoto.slash"
+        case .shrinkKeepMotion: return "livephoto"
+        case .convertToStill: return "photo.fill"
+        }
+    }
+}
+
 /// Complete persisted Compression Studio & App Behavior Preferences (100% `Codable` + `Sendable`).
 struct CompressionSettings: Codable, Hashable, Sendable {
     // Video Controls
@@ -284,7 +328,24 @@ struct CompressionSettings: Codable, Hashable, Sendable {
     var useCustomPhotoTuning: Bool
     var customPhotoQuality: Double // 0.55 ... 0.95
     var customPhotoLongEdge: PhotoLongEdgeCap
-    var includeLivePhotos: Bool
+    var livePhotoMode: LivePhotoHandlingMode {
+        didSet {
+            let shouldInclude = (livePhotoMode != .skip)
+            if includeLivePhotos != shouldInclude {
+                includeLivePhotos = shouldInclude
+            }
+        }
+    }
+    /// Legacy boolean kept in sync with `livePhotoMode` for 100% JSON backward compatibility.
+    var includeLivePhotos: Bool {
+        didSet {
+            if includeLivePhotos && livePhotoMode == .skip {
+                livePhotoMode = .convertToStill
+            } else if !includeLivePhotos && livePhotoMode != .skip {
+                livePhotoMode = .skip
+            }
+        }
+    }
 
     // Smart Post-Shrink Organization
     var preserveExistingUserAlbums: Bool
@@ -314,6 +375,7 @@ struct CompressionSettings: Codable, Hashable, Sendable {
         useCustomPhotoTuning: false,
         customPhotoQuality: 0.82,
         customPhotoLongEdge: .cap4032,
+        livePhotoMode: .skip,
         includeLivePhotos: false,
         preserveExistingUserAlbums: true,
         autoAlbumShrunkScreenshots: true,
@@ -339,6 +401,7 @@ struct CompressionSettings: Codable, Hashable, Sendable {
         useCustomPhotoTuning: Bool = false,
         customPhotoQuality: Double = 0.82,
         customPhotoLongEdge: PhotoLongEdgeCap = .cap4032,
+        livePhotoMode: LivePhotoHandlingMode? = nil,
         includeLivePhotos: Bool = false,
         preserveExistingUserAlbums: Bool = true,
         autoAlbumShrunkScreenshots: Bool = true,
@@ -362,7 +425,9 @@ struct CompressionSettings: Codable, Hashable, Sendable {
         self.useCustomPhotoTuning = useCustomPhotoTuning
         self.customPhotoQuality = min(max(customPhotoQuality, 0.55), 0.95)
         self.customPhotoLongEdge = customPhotoLongEdge
-        self.includeLivePhotos = includeLivePhotos
+        let resolvedLiveMode = livePhotoMode ?? (includeLivePhotos ? .convertToStill : .skip)
+        self.livePhotoMode = resolvedLiveMode
+        self.includeLivePhotos = (resolvedLiveMode != .skip)
         self.preserveExistingUserAlbums = preserveExistingUserAlbums
         self.autoAlbumShrunkScreenshots = autoAlbumShrunkScreenshots
         self.autoAlbumShrunkRecordings = autoAlbumShrunkRecordings
@@ -390,7 +455,13 @@ struct CompressionSettings: Codable, Hashable, Sendable {
         self.useCustomPhotoTuning = try c.decodeIfPresent(Bool.self, forKey: .useCustomPhotoTuning) ?? d.useCustomPhotoTuning
         self.customPhotoQuality = min(max(try c.decodeIfPresent(Double.self, forKey: .customPhotoQuality) ?? d.customPhotoQuality, 0.55), 0.95)
         self.customPhotoLongEdge = try c.decodeIfPresent(PhotoLongEdgeCap.self, forKey: .customPhotoLongEdge) ?? d.customPhotoLongEdge
-        self.includeLivePhotos = try c.decodeIfPresent(Bool.self, forKey: .includeLivePhotos) ?? d.includeLivePhotos
+        let decodedIncludeLive = try c.decodeIfPresent(Bool.self, forKey: .includeLivePhotos) ?? d.includeLivePhotos
+        if let decodedLiveMode = try c.decodeIfPresent(LivePhotoHandlingMode.self, forKey: .livePhotoMode) {
+            self.livePhotoMode = decodedLiveMode
+        } else {
+            self.livePhotoMode = decodedIncludeLive ? .convertToStill : .skip
+        }
+        self.includeLivePhotos = (self.livePhotoMode != .skip)
         self.preserveExistingUserAlbums = try c.decodeIfPresent(Bool.self, forKey: .preserveExistingUserAlbums) ?? d.preserveExistingUserAlbums
         self.autoAlbumShrunkScreenshots = try c.decodeIfPresent(Bool.self, forKey: .autoAlbumShrunkScreenshots) ?? d.autoAlbumShrunkScreenshots
         self.autoAlbumShrunkRecordings = try c.decodeIfPresent(Bool.self, forKey: .autoAlbumShrunkRecordings) ?? d.autoAlbumShrunkRecordings
@@ -438,16 +509,38 @@ struct CompressionSettings: Codable, Hashable, Sendable {
         summaryTag(for: .mixed)
     }
 
+    /// Fingerprint of ONLY the settings that affect `CompressionPlanner` eligibility & output size
+    /// (excludes pace, thermal guard, auto-pause flush, albums, and display preferences).
+    var planningFingerprint: String {
+        [
+            videoPreset.rawValue,
+            videoProfile.rawValue,
+            customVideoResolutionCap.rawValue,
+            String(format: "%.2f", customVideoRelativeMultiplier),
+            capVideoAt30FPS ? "1" : "0",
+            capScreenRecordingsAt30FPS ? "1" : "0",
+            "\(audioBitrateKbps)",
+            photoPreset.rawValue,
+            useCustomPhotoTuning ? "1" : "0",
+            String(format: "%.2f", customPhotoQuality),
+            "\(customPhotoLongEdge.rawValue)",
+            livePhotoMode.rawValue
+        ].joined(separator: "|")
+    }
+
     /// Plain-English, media-type-accurate summary shown in ShrinkHubSheet & Settings.
     /// Photo-only buckets NEVER show video strings; video-only buckets NEVER show photo strings.
     func summaryTag(for scope: CompressionMediaScope) -> String {
         let photoTag: String = {
+            let base: String
             if useCustomPhotoTuning {
                 let pct = Int((customPhotoQuality * 100).rounded())
-                return "\(customPhotoLongEdge.title) • HEIC \(pct)%"
+                base = "\(customPhotoLongEdge.title) • HEIC \(pct)%"
+            } else {
+                let pct = Int((photoPreset.quality * 100).rounded())
+                base = "\(photoPreset.shortTitle) • HEIC \(pct)%"
             }
-            let pct = Int((photoPreset.quality * 100).rounded())
-            return "\(photoPreset.shortTitle) • HEIC \(pct)%"
+            return "\(base) • Live: \(livePhotoMode.shortTitle)"
         }()
 
         let videoTag: String = {
