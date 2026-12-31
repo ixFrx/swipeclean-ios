@@ -668,10 +668,12 @@ enum VideoCompressorService {
             guard audioTrack != nil else { return 0 }
             return 128_000.0
         }()
-        let measuredAudioDataRate: Double = {
-            guard let audioTrack else { return 0 }
-            return Double((try? await audioTrack.load(.estimatedDataRate)) ?? 0)
-        }()
+        let measuredAudioDataRate: Double
+        if let audioTrack {
+            measuredAudioDataRate = Double((try? await audioTrack.load(.estimatedDataRate)) ?? 0)
+        } else {
+            measuredAudioDataRate = 0
+        }
         let effectiveSourceAudioBps = measuredAudioDataRate > 0 ? measuredAudioDataRate : sourceAudioBps
         let hasBloatedAudio = measuredAudioDataRate > Double(settings.effectiveAudioBitrateBps) * 2.5
 
@@ -1434,7 +1436,7 @@ enum VideoCompressorService {
             livePhotoMetadataAdaptor: nil,
             livePhotoStillTime: nil,
             targetMaxFPS: targetMaxFPS,
-            expectedDurationSeconds: expectedOutputDuration,
+            expectedDurationSeconds: expectedDurationSeconds,
             qos: transcodeQoS,
             cancellation: cancellation,
             onProgress: onProgress
