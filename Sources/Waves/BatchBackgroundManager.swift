@@ -2,7 +2,6 @@ import AVFoundation
 import Foundation
 import Observation
 import UIKit
-import UserNotifications
 
 #if canImport(BackgroundTasks)
 import BackgroundTasks
@@ -12,16 +11,23 @@ private struct SendableBGTaskBox<Value>: @unchecked Sendable {
     let value: Value
 }
 
-/// Manages dual-layer background execution and local notifications strictly while a Wave / Batch Shrink
-/// job is actively running, and tears everything down completely on finish, pause, or cancel.
+/// Manages dual-layer background execution strictly while a Wave / Batch Shrink job is running,
+/// and tears everything down completely on finish, pause, cancel, or expiration.
 ///
-/// - Layer 1: Silent `.mixWithOthers` in-memory WAV `AVAudioPlayer` keep-alive + `beginBackgroundTask`
-/// - Layer 2: Best-effort iOS 26 `BGContinuedProcessingTask` (guarded with `#available(iOS 26.0, *)`,
-///   no `.default` resources, non-fatal `do/catch` so sideloaded builds never fail).
+/// - **Layer 1:** Silent `.mixWithOthers` in-memory WAV `AVAudioPlayer` keep-alive + `beginBackgroundTask`
+/// - **Layer 2:** Hardened iOS 26 `BGContinuedProcessingTask` (guarded with `#available(iOS 26.0, *)`,
+///   exact case-sensitive `Bundle.main.bundleIdentifier`, static duplicate-registration protection,
+///   explicit `request.strategy = .queue`, continuous progress heartbeat, graceful `expirationHandler`
+///   wired back to `ChunkedBatchEngine`, and silent sideloading fallback).
 @MainActor
 @Observable
 final class BatchBackgroundManager {
+    static let shared = BatchBackgroundManager()
+
     private static let keepRunningDefaultsKey = "swipeclean_batchKeepRunningInBackground"
+    /// Tracks every identifier ever registered with `BGTaskScheduler` during this app lifetime so we
+    /// NEVER call `BGTaskScheduler.shared.register` twice for the same ID (which throws fatal ObjC exception).
+    private static var registeredTaskIdentifiers = Set<String>()
 
     var keepRunningInBackground: Bool {
         didSet {
@@ -36,9 +42,17 @@ final class BatchBackgroundManager {
 
     @ObservationIgnored private var continuedTaskHolder: AnyObject?
     @ObservationIgnored private var continuedTaskFinished = false
+    @ObservationIgnored private var onSystemExpiration: (@MainActor () -> Void)?
+
     @ObservationIgnored private var lastKnownCompletedCount: Int = 0
     @ObservationIgnored private var lastKnownTotalCount: Int = 1
+    @ObservationIgnored private var lastKnownItemProgress: Double = 0
     @ObservationIgnored private var lastKnownSavedBytes: Int64 = 0
+    @ObservationIgnored private var lastKnownPaceMode: CompressionPaceMode = .steady
+    @ObservationIgnored private var lastKnownCoolingDown: Bool = false
+    @ObservationIgnored private var lastKnownETAText: String?
+    @ObservationIgnored private var lastKnownMediaLabel: String = "Media"
+    @ObservationIgnored private var lastLiveActivityUpdateTime: Date = .distantPast
 
     init() {
         if UserDefaults.standard.object(forKey: Self.keepRunningDefaultsKey) != nil {
@@ -48,52 +62,108 @@ final class BatchBackgroundManager {
         }
     }
 
-    func startBatchSession(totalCount: Int, completedCount: Int, savedBytes: Int64) {
+    func startBatchSession(
+        totalCount: Int,
+        completedCount: Int,
+        savedBytes: Int64,
+        paceMode: CompressionPaceMode,
+        mediaLabel: String,
+        onExpiration: @escaping @MainActor () -> Void
+    ) {
         stopBatchSession(succeeded: false)
         isSessionActive = true
+        onSystemExpiration = onExpiration
         lastKnownTotalCount = max(1, totalCount)
         lastKnownCompletedCount = max(0, completedCount)
+        lastKnownItemProgress = 0
         lastKnownSavedBytes = max(0, savedBytes)
+        lastKnownPaceMode = paceMode
+        lastKnownCoolingDown = false
+        lastKnownETAText = nil
+        lastKnownMediaLabel = mediaLabel
+        lastLiveActivityUpdateTime = .distantPast
 
-        requestNotificationPermissionLazily()
+        BatchNotificationManager.shared.requestPermissionLazily()
         guard keepRunningInBackground else { return }
 
         beginUIKitBackgroundTask()
         startSilentAudioKeepAlive()
-        startContinuedProcessingTaskIfAvailable(
-            totalCount: lastKnownTotalCount,
-            completedCount: lastKnownCompletedCount
-        )
+        startContinuedProcessingTaskIfAvailable()
     }
 
-    func updateProgress(completedCount: Int, totalCount: Int, savedBytes: Int64) {
+    /// Updates the iOS 26 Live Activity (`BGContinuedProcessingTask`) smoothly both on item completion
+    /// AND mid-video so iOS sees a continuous progress heartbeat on huge 4K videos!
+    func updateProgress(
+        completedCount: Int,
+        totalCount: Int,
+        currentItemProgress: Double,
+        savedBytes: Int64,
+        paceMode: CompressionPaceMode,
+        isCoolingDown: Bool,
+        etaText: String?,
+        mediaLabel: String,
+        forceTitleUpdate: Bool = false
+    ) {
         lastKnownCompletedCount = max(0, completedCount)
         lastKnownTotalCount = max(1, totalCount)
+        lastKnownItemProgress = min(max(currentItemProgress, 0), 1)
         lastKnownSavedBytes = max(0, savedBytes)
+        lastKnownPaceMode = paceMode
+        lastKnownCoolingDown = isCoolingDown
+        lastKnownETAText = etaText
+        lastKnownMediaLabel = mediaLabel
 
         #if canImport(BackgroundTasks)
         if #available(iOS 26.0, *),
            let continuedTask = continuedTaskHolder as? BGContinuedProcessingTask,
            !continuedTaskFinished
         {
-            continuedTask.progress.totalUnitCount = Int64(lastKnownTotalCount)
-            continuedTask.progress.completedUnitCount = Int64(min(lastKnownCompletedCount, lastKnownTotalCount))
-            let savedLabel = lastKnownSavedBytes > 0
-                ? " • \(ByteSizeFormatter.format(lastKnownSavedBytes)) saved"
-                : ""
-            continuedTask.updateTitle(
-                "Shrinking Wave",
-                subtitle: "\(lastKnownCompletedCount) of \(lastKnownTotalCount)\(savedLabel)"
+            // Scale by 100 units per item so mid-video progress smoothly advances `task.progress`
+            let totalUnits = Int64(lastKnownTotalCount) * 100
+            let completedUnits = min(
+                totalUnits,
+                Int64(lastKnownCompletedCount) * 100 + Int64((lastKnownItemProgress * 100.0).rounded())
             )
+            continuedTask.progress.totalUnitCount = totalUnits
+            continuedTask.progress.completedUnitCount = completedUnits
+
+            let now = Date()
+            if forceTitleUpdate || now.timeIntervalSince(lastLiveActivityUpdateTime) >= 1.5 {
+                lastLiveActivityUpdateTime = now
+                let (title, subtitle) = buildLiveActivityCopy()
+                continuedTask.updateTitle(title, subtitle: subtitle)
+            }
         }
         #endif
     }
 
     func stopBatchSession(succeeded: Bool) {
         isSessionActive = false
+        onSystemExpiration = nil
         stopSilentAudioKeepAlive()
         endUIKitBackgroundTask()
         finishContinuedProcessingTaskIfNeeded(succeeded: succeeded)
+    }
+
+    // MARK: - Live Activity Glanceable Copy
+
+    private func buildLiveActivityCopy() -> (title: String, subtitle: String) {
+        let fraction = (Double(lastKnownCompletedCount) + lastKnownItemProgress) / Double(max(1, lastKnownTotalCount))
+        let pct = min(100, max(0, Int((fraction * 100.0).rounded())))
+
+        let title = lastKnownCoolingDown
+            ? "Cooling Down • \(pct)%"
+            : "Shrinking \(lastKnownMediaLabel) • \(pct)%"
+
+        var parts: [String] = ["\(lastKnownCompletedCount)/\(lastKnownTotalCount)"]
+        if lastKnownSavedBytes > 0 {
+            parts.append("Saved \(ByteSizeFormatter.format(lastKnownSavedBytes))")
+        }
+        parts.append(lastKnownPaceMode.title)
+        if let eta = lastKnownETAText, !eta.isEmpty {
+            parts.append(eta)
+        }
+        return (title, parts.joined(separator: " • "))
     }
 
     // MARK: - Layer 1: UIKit Background Task + Silent `.mixWithOthers` Audio Keep-Alive
@@ -213,14 +283,35 @@ final class BatchBackgroundManager {
         return data
     }
 
-    // MARK: - Layer 2: Best-Effort iOS 26 `BGContinuedProcessingTask`
+    // MARK: - Layer 2: Hardened iOS 26 `BGContinuedProcessingTask`
 
-    private func startContinuedProcessingTaskIfAvailable(totalCount: Int, completedCount: Int) {
+    private func startContinuedProcessingTaskIfAvailable() {
         #if canImport(BackgroundTasks)
         guard #available(iOS 26.0, *) else { return }
 
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.swipeclean.app"
+        // Read Bundle ID verbatim (case-sensitive!) so it matches BGTaskSchedulerPermittedIdentifiers
+        guard let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty else { return }
+
+        // Also check Info.plist permitted identifiers so sideloaded builds with rewritten bundle IDs
+        // degrade cleanly to Layer 1 instead of triggering a BGTaskScheduler crash!
+        if let permitted = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] {
+            let expectedPrefix = "\(bundleID).batch-shrink."
+            let hasMatchingWildcard = permitted.contains { entry in
+                entry == "\(bundleID).batch-shrink.*" || entry.hasPrefix(expectedPrefix)
+            }
+            if !hasMatchingWildcard {
+                Task.detached(priority: .utility) {
+                    await BatchDiagnosticsLogger.shared.log(
+                        category: "Background",
+                        "BGTaskScheduler identifier mismatch (sideloaded bundle ID \(bundleID)); using audio keep-alive fallback."
+                    )
+                }
+                return
+            }
+        }
+
         let identifier = "\(bundleID).batch-shrink.\(UUID().uuidString)"
+        guard Self.registeredTaskIdentifiers.insert(identifier).inserted else { return }
         continuedTaskFinished = false
 
         let registered = BGTaskScheduler.shared.register(
@@ -234,17 +325,31 @@ final class BatchBackgroundManager {
         }
         guard registered else { return }
 
+        let (initialTitle, initialSubtitle) = buildLiveActivityCopy()
         let request = BGContinuedProcessingTaskRequest(
             identifier: identifier,
-            title: "Shrinking Wave",
-            subtitle: "\(completedCount) of \(totalCount) completed"
+            title: initialTitle,
+            subtitle: initialSubtitle
         )
-        request.strategy = .fail
+        // Explicit `.queue` strategy (never reference `.default` on `requiredResources` in Xcode 26 SDK)
+        request.strategy = .queue
 
         do {
             try BGTaskScheduler.shared.submit(request)
         } catch {
-            // Non-fatal: Layer 1 keeps the wave running smoothly.
+            // Fallback try with `.fail` if `.queue` was rejected; still 100% non-fatal
+            request.strategy = .fail
+            do {
+                try BGTaskScheduler.shared.submit(request)
+            } catch {
+                let errText = error.localizedDescription
+                Task.detached(priority: .utility) {
+                    await BatchDiagnosticsLogger.shared.log(
+                        category: "Background",
+                        "iOS 26 BGContinuedProcessingTask unavailable (\(errText)); Layer 1 keep-alive active."
+                    )
+                }
+            }
         }
         #endif
     }
@@ -260,13 +365,27 @@ final class BatchBackgroundManager {
             continuedTask.setTaskCompleted(success: true)
             return
         }
+
         continuedTaskHolder = continuedTask
         continuedTaskFinished = false
-        continuedTask.progress.totalUnitCount = Int64(max(1, lastKnownTotalCount))
-        continuedTask.progress.completedUnitCount = Int64(min(lastKnownCompletedCount, lastKnownTotalCount))
+
+        let totalUnits = Int64(max(1, lastKnownTotalCount)) * 100
+        let completedUnits = min(
+            totalUnits,
+            Int64(lastKnownCompletedCount) * 100 + Int64((lastKnownItemProgress * 100.0).rounded())
+        )
+        continuedTask.progress.totalUnitCount = totalUnits
+        continuedTask.progress.completedUnitCount = completedUnits
+
+        let (title, subtitle) = buildLiveActivityCopy()
+        continuedTask.updateTitle(title, subtitle: subtitle)
+
         continuedTask.expirationHandler = { [weak self] in
             Task { @MainActor [weak self] in
-                self?.finishContinuedProcessingTaskIfNeeded(succeeded: false)
+                guard let self else { return }
+                let callback = self.onSystemExpiration
+                self.finishContinuedProcessingTaskIfNeeded(succeeded: false)
+                callback?()
             }
         }
     }
@@ -287,47 +406,5 @@ final class BatchBackgroundManager {
         }
         #endif
         continuedTaskHolder = nil
-    }
-
-    // MARK: - Local Completion & Pause Notifications
-
-    func requestNotificationPermissionLazily() {
-        Task {
-            let center = UNUserNotificationCenter.current()
-            let settings = await center.notificationSettings()
-            guard settings.authorizationStatus == .notDetermined else { return }
-            _ = try? await center.requestAuthorization(options: [.alert, .sound])
-        }
-    }
-
-    func notifyWaveCompletedIfBackgrounded(waveTitle: String, shrunkCount: Int, savedBytes: Int64) {
-        guard UIApplication.shared.applicationState != .active else { return }
-        let content = UNMutableNotificationContent()
-        content.title = "Wave Complete • \(waveTitle)"
-        let noun = shrunkCount == 1 ? "item" : "items"
-        content.body = "Shrunk \(shrunkCount) \(noun) • Saved \(ByteSizeFormatter.format(savedBytes)). Open SwipeClean to flush originals."
-        content.sound = .default
-
-        let request = UNNotificationRequest(
-            identifier: "swipeclean.wave.complete.\(UUID().uuidString)",
-            content: content,
-            trigger: nil
-        )
-        UNUserNotificationCenter.current().add(request)
-    }
-
-    func notifyBatchPausedByIOS(remainingCount: Int) {
-        let content = UNMutableNotificationContent()
-        content.title = "Wave Paused by iOS"
-        let noun = remainingCount == 1 ? "item" : "items"
-        content.body = "Open SwipeClean to automatically resume the remaining \(remainingCount) \(noun)."
-        content.sound = .default
-
-        let request = UNNotificationRequest(
-            identifier: "swipeclean.batch.paused",
-            content: content,
-            trigger: nil
-        )
-        UNUserNotificationCenter.current().add(request)
     }
 }

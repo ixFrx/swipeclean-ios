@@ -1,5 +1,16 @@
 import SwiftUI
 
+private enum WaveFixedCountChoice: Hashable, Equatable {
+    case preset(Int)
+    case custom(Int)
+
+    var count: Int {
+        switch self {
+        case .preset(let n), .custom(let n): return n
+        }
+    }
+}
+
 /// Full **Divide & Conquer Wave Planner** Mission Console accessible from ANY `MediaBucket`.
 /// Splits giant buckets (e.g., 11,604 videos or 14,000 screenshots) cleanly by:
 /// - **Percentage** (10% / 20% / 25% / 50%)
@@ -12,17 +23,18 @@ struct WavePlannerView: View {
     let bucket: MediaBucket
     let libraryStore: PhotoLibraryStore
 
-    @State private var backgroundManager = BatchBackgroundManager()
+    @State private var backgroundManager = BatchBackgroundManager.shared
     @State private var queuePersistence = BatchQueuePersistenceStore()
 
     @State private var bucketAssetIDs: [String] = []
     @State private var splitCategory: WaveSplitCategory = .fixedCount
     @State private var selectedPercent: Int = 20
-    @State private var selectedCount: Int = 100
+    @State private var fixedCountChoice: WaveFixedCountChoice = .preset(100)
     @State private var selectedGB: Double = 5.0
     @State private var selectedFolderGrouping: WaveFolderGrouping = .year
     @State private var sortMode: WaveSortMode = .largestFirst
     @State private var excludeAlreadyShrunk: Bool = true
+    @State private var selectedPace: CompressionPaceMode = CompressionPaceMode.loadPersistedPreference()
 
     @State private var activePlan: WavePlan?
     @State private var isPlanPinned = false
@@ -39,7 +51,7 @@ struct WavePlannerView: View {
     private var currentStrategy: WaveSplitStrategy {
         switch splitCategory {
         case .percentage: return .percentage(selectedPercent)
-        case .fixedCount: return .fixedCount(selectedCount)
+        case .fixedCount: return .fixedCount(fixedCountChoice.count)
         case .storageWeightGB: return .storageWeightGB(selectedGB)
         case .byFolder: return .byFolder(selectedFolderGrouping)
         }
@@ -111,7 +123,7 @@ struct WavePlannerView: View {
                 .keyboardType(.numberPad)
             Button("Apply") {
                 if let val = Int(customCountText.trimmingCharacters(in: .whitespacesAndNewlines)), val > 0 {
-                    selectedCount = val
+                    fixedCountChoice = .custom(val)
                     rebuildPlanFromSettings()
                 }
             }
@@ -146,6 +158,7 @@ struct WavePlannerView: View {
         }
         .task {
             excludeAlreadyShrunk = libraryStore.compressionSettings.excludeAlreadyShrunkByDefault
+            selectedPace = libraryStore.compressionSettings.paceMode
             unfinishedSavedQueue = await queuePersistence.load()
             await initializePlanner()
         }
@@ -154,23 +167,28 @@ struct WavePlannerView: View {
     // MARK: - Unfinished Batch Auto-Resume Banner
 
     private func resumeUnfinishedBanner(_ saved: PersistedBatchQueueState) -> some View {
-        HStack(spacing: 12) {
+        let completed = saved.completedCount
+        let total = max(1, saved.totalCount)
+        let resumeFrom = saved.nextResumeItemNumber
+
+        return HStack(spacing: 12) {
             Image(systemName: "arrow.clockwise.circle.fill")
                 .font(.title2)
                 .foregroundStyle(OLEDTheme.cyanAccent)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Resume Unfinished Wave (\(saved.pendingAssetIDs.count) left)")
+                Text("Interrupted at \(completed.formatted()) of \(total.formatted())")
                     .font(.subheadline.weight(.bold).monospacedDigit())
                     .foregroundStyle(.white)
-                Text("\(saved.scopeTitle ?? "Wave") • \(ByteSizeFormatter.format(saved.totalSavedBytes)) saved so far")
+                let savedStr = saved.totalSavedBytes > 0 ? "\(ByteSizeFormatter.format(saved.totalSavedBytes)) saved so far" : "\(saved.remainingCount.formatted()) left"
+                Text("\(saved.scopeTitle ?? "Wave") • \(savedStr)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.62))
             }
 
             Spacer(minLength: 4)
 
-            Button("Resume") {
+            Button("Resume #\(resumeFrom.formatted())") {
                 HapticsManager.shared.buttonTap()
                 unfinishedSavedQueue = nil
                 activeWaveLaunch = ActiveWaveLaunch(
@@ -180,10 +198,11 @@ struct WavePlannerView: View {
                     targetAlbumID: saved.targetAlbumID,
                     planID: saved.planID,
                     chunkID: saved.chunkID,
+                    paceModeOverride: saved.paceMode,
                     resumedQueueState: saved
                 )
             }
-            .font(.caption.weight(.bold))
+            .font(.caption.weight(.bold).monospacedDigit())
             .foregroundStyle(.black)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
@@ -308,14 +327,24 @@ struct WavePlannerView: View {
                         }
 
                     case .fixedCount:
-                        ForEach([50, 100, 250, 500], id: \.self) { cnt in
-                            strategyChip("\(cnt) items", selected: selectedCount == cnt) {
-                                selectedCount = cnt
+                        let maxItems = bucketAssetIDs.count
+                        let visiblePresets = [50, 100, 250, 500].filter { maxItems == 0 || $0 <= maxItems }
+                        ForEach(visiblePresets, id: \.self) { cnt in
+                            strategyChip("\(cnt) items", selected: fixedCountChoice == .preset(cnt)) {
+                                fixedCountChoice = .preset(cnt)
                                 rebuildPlanFromSettings()
                             }
                         }
-                        strategyChip("Custom…", selected: ![50, 100, 250, 500].contains(selectedCount), highlight: true) {
-                            customCountText = "\(selectedCount)"
+                        let isCustomSelected: Bool = {
+                            if case .custom = fixedCountChoice { return true }
+                            return false
+                        }()
+                        let customTitle: String = {
+                            if case .custom(let n) = fixedCountChoice { return "Custom: \(n.formatted())" }
+                            return "Custom…"
+                        }()
+                        strategyChip(customTitle, selected: isCustomSelected, highlight: true) {
+                            customCountText = "\(fixedCountChoice.count)"
                             showCustomCountAlert = true
                         }
 
@@ -416,6 +445,37 @@ struct WavePlannerView: View {
             .tint(OLEDTheme.emeraldAccent)
             .onChange(of: excludeAlreadyShrunk) { _, _ in
                 rebuildPlanFromSettings()
+            }
+
+            Divider().background(Color.white.opacity(0.08))
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Compression Pace")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Text(selectedPace == .steady ? "Cooler & Safer" : "Full Speed")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(selectedPace == .steady ? OLEDTheme.emeraldAccent : OLEDTheme.cyanAccent)
+                }
+
+                Picker("Compression Pace", selection: Binding(
+                    get: { selectedPace },
+                    set: { newPace in
+                        HapticsManager.shared.buttonTap()
+                        selectedPace = newPace
+                        newPace.persistToUserDefaults()
+                        var copy = libraryStore.compressionSettings
+                        copy.paceMode = newPace
+                        libraryStore.updateCompressionSettings(copy)
+                    }
+                )) {
+                    ForEach(CompressionPaceMode.allCases) { pace in
+                        Text(pace.badgeTitle).tag(pace)
+                    }
+                }
+                .pickerStyle(.segmented)
             }
 
             Divider().background(Color.white.opacity(0.08))
@@ -661,7 +721,9 @@ struct WavePlannerView: View {
             excludeAlreadyShrunk = saved.excludeAlreadyShrunk
             switch saved.strategy {
             case .percentage(let p): splitCategory = .percentage; selectedPercent = p
-            case .fixedCount(let c): splitCategory = .fixedCount; selectedCount = c
+            case .fixedCount(let c):
+                splitCategory = .fixedCount
+                fixedCountChoice = [50, 100, 250, 500].contains(c) ? .preset(c) : .custom(c)
             case .storageWeightGB(let gb): splitCategory = .storageWeightGB; selectedGB = gb
             case .byFolder(let g): splitCategory = .byFolder; selectedFolderGrouping = g
             }
@@ -724,7 +786,8 @@ struct WavePlannerView: View {
             category: plan.category,
             targetAlbumID: plan.targetAlbumID,
             planID: plan.id,
-            chunkID: chunk.id
+            chunkID: chunk.id,
+            paceModeOverride: selectedPace
         )
     }
 

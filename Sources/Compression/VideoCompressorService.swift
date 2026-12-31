@@ -198,6 +198,7 @@ enum VideoCompressionResult: Sendable {
 enum VideoCompressionError: LocalizedError, Sendable {
     case missingVideoTrack
     case unavailableAVAsset
+    case iCloudDownloadTimedOut
     case failedToStartPipeline(String)
     case transcodingFailed(String)
 
@@ -207,6 +208,8 @@ enum VideoCompressionError: LocalizedError, Sendable {
             return "Could not read a valid video track from this asset."
         case .unavailableAVAsset:
             return "Unable to load this video from Photos or iCloud."
+        case .iCloudDownloadTimedOut:
+            return "iCloud video download timed out — skipped so the batch keeps moving."
         case .failedToStartPipeline(let detail):
             return "Could not initialize hardware encoder: \(detail)"
         case .transcodingFailed(let detail):
@@ -225,12 +228,15 @@ private struct SendablePHAssetBox: @unchecked Sendable {
 
 /// Thread-safe cancellation token shared between SwiftUI UI controls, PhotoKit iCloud fetches,
 /// and `AVAssetReader`/`AVAssetWriter` serial queues (100% Swift 6 Sendable via `NSLock`).
+///
+/// Guarantees zero cross-thread `AVAssetWriter` races (never calls `cancelWriting()` from
+/// an arbitrary thread while a reader/writer queue is mid-`append`) and explicit resource release
+/// after every single file via `releaseResources()`.
 final class CompressionCancellationHandle: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelledFlag = false
     private var photoRequestID: PHImageRequestID = PHInvalidImageRequestID
-    private var reader: AVAssetReader?
-    private var writer: AVAssetWriter?
+    private var onCancelAction: (@Sendable () -> Void)?
 
     var isCancelled: Bool {
         lock.lock()
@@ -240,23 +246,45 @@ final class CompressionCancellationHandle: @unchecked Sendable {
 
     func setPhotoRequestID(_ id: PHImageRequestID) {
         lock.lock()
+        let previous = photoRequestID
         photoRequestID = id
         let shouldCancel = cancelledFlag
         lock.unlock()
+        if previous != PHInvalidImageRequestID && previous != id {
+            PHImageManager.default().cancelImageRequest(previous)
+        }
         if shouldCancel && id != PHInvalidImageRequestID {
             PHImageManager.default().cancelImageRequest(id)
         }
     }
 
-    func attachPipeline(reader: AVAssetReader, writer: AVAssetWriter) {
+    func clearPhotoRequestID() {
         lock.lock()
-        self.reader = reader
-        self.writer = writer
+        photoRequestID = PHInvalidImageRequestID
+        lock.unlock()
+    }
+
+    func setPipelineCancelAction(_ action: (@Sendable () -> Void)?) {
+        lock.lock()
+        onCancelAction = action
         let shouldCancel = cancelledFlag
         lock.unlock()
         if shouldCancel {
-            reader.cancelReading()
-            writer.cancelWriting()
+            action?()
+        }
+    }
+
+    /// Explicitly drops any held PhotoKit request ID and transcode cancel closure immediately
+    /// after an item finishes, skips, or fails so zero objects linger across 11,000-item runs.
+    func releaseResources() {
+        lock.lock()
+        let reqID = photoRequestID
+        photoRequestID = PHInvalidImageRequestID
+        onCancelAction = nil
+        lock.unlock()
+
+        if reqID != PHInvalidImageRequestID {
+            PHImageManager.default().cancelImageRequest(reqID)
         }
     }
 
@@ -265,17 +293,14 @@ final class CompressionCancellationHandle: @unchecked Sendable {
         cancelledFlag = true
         let reqID = photoRequestID
         photoRequestID = PHInvalidImageRequestID
-        let activeReader = reader
-        let activeWriter = writer
-        reader = nil
-        writer = nil
+        let action = onCancelAction
+        onCancelAction = nil
         lock.unlock()
 
         if reqID != PHInvalidImageRequestID {
             PHImageManager.default().cancelImageRequest(reqID)
         }
-        activeReader?.cancelReading()
-        activeWriter?.cancelWriting()
+        action?()
     }
 }
 
@@ -423,13 +448,14 @@ enum VideoCompressorService {
     }
 
     /// Wave / Batch Smart-Cap HEVC transcode honoring `CompressionSettings`, Screen Recording optimization,
-    /// strict no-upscale sizing, and 5% minimum savings guard.
+    /// strict no-upscale sizing, configurable QoS (`.utility` in Steady Pace), and 5% minimum savings guard.
     static func compressWithSettings(
         phAsset: PHAsset,
         settings: CompressionSettings,
         isKnownScreenRecording: Bool? = nil,
         targetAlbumID: String? = nil,
         knownOriginalBytes: Int64,
+        transcodeQoS: DispatchQoS = .utility,
         cancellation: CompressionCancellationHandle,
         onProgress: @escaping @Sendable (VideoCompressionProgress) -> Void
     ) async throws -> VideoCompressionResult {
@@ -443,6 +469,7 @@ enum VideoCompressorService {
             knownOriginalBytes: knownOriginalBytes,
             minimumSavingsFraction: 0.05,
             allowSaveEvenIfNotSmaller: false,
+            transcodeQoS: transcodeQoS,
             cancellation: cancellation,
             onProgress: onProgress
         )
@@ -460,9 +487,13 @@ enum VideoCompressorService {
         knownOriginalBytes: Int64,
         minimumSavingsFraction: Double,
         allowSaveEvenIfNotSmaller: Bool,
+        transcodeQoS: DispatchQoS = .userInitiated,
         cancellation: CompressionCancellationHandle,
         onProgress: @escaping @Sendable (VideoCompressionProgress) -> Void
     ) async throws -> VideoCompressionResult {
+        defer {
+            cancellation.releaseResources()
+        }
         if cancellation.isCancelled { throw CancellationError() }
 
         let isScreenRec: Bool = {
@@ -473,11 +504,14 @@ enum VideoCompressorService {
         let avAssetBox = try await requestAVAsset(
             for: phAsset,
             allowNetwork: true,
+            inactivityTimeoutSeconds: 90,
+            maxWallTimeoutSeconds: 300,
             cancellation: cancellation,
             onCloudProgress: { progress in
                 onProgress(.downloadingFromCloud(progress))
             }
         )
+        cancellation.clearPhotoRequestID()
         if cancellation.isCancelled { throw CancellationError() }
 
         let avAsset = avAssetBox.avAsset
@@ -601,6 +635,7 @@ enum VideoCompressorService {
             audioBitrateBps: settings.effectiveAudioBitrateBps,
             trimRange: validatedTrimRange,
             expectedDurationSeconds: expectedOutputDuration,
+            transcodeQoS: transcodeQoS,
             cancellation: cancellation,
             onProgress: { progress in
                 onProgress(.transcoding(progress))
@@ -670,47 +705,97 @@ enum VideoCompressorService {
     private static func requestAVAsset(
         for phAsset: PHAsset,
         allowNetwork: Bool,
+        inactivityTimeoutSeconds: TimeInterval = 75,
+        maxWallTimeoutSeconds: TimeInterval = 240,
         cancellation: CompressionCancellationHandle,
         onCloudProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> SendableAVAssetBox {
         try await withCheckedThrowingContinuation { continuation in
-            let resumeGuard = OSAllocatedUnfairLock(initialState: false)
+            struct FetchState {
+                var resumed = false
+                var requestID: PHImageRequestID = PHInvalidImageRequestID
+                var lastActivityDate = Date()
+            }
+
+            let stateLock = OSAllocatedUnfairLock(initialState: FetchState())
+            let startDate = Date()
+            let watchdogTask: Task<Void, Never>?
+
+            let finishOnce: @Sendable (Result<SendableAVAssetBox, Error>, Bool) -> Void = { result, cancelRequest in
+                let reqToCancel: PHImageRequestID? = stateLock.withLock { st in
+                    if st.resumed { return nil }
+                    st.resumed = true
+                    return cancelRequest ? st.requestID : PHInvalidImageRequestID
+                }
+                guard let reqToCancel else { return }
+                if reqToCancel != PHInvalidImageRequestID {
+                    PHImageManager.default().cancelImageRequest(reqToCancel)
+                }
+                cancellation.clearPhotoRequestID()
+                switch result {
+                case .success(let box):
+                    continuation.resume(returning: box)
+                case .failure(let err):
+                    continuation.resume(throwing: err)
+                }
+            }
+
             let options = PHVideoRequestOptions()
             options.isNetworkAccessAllowed = allowNetwork
             options.deliveryMode = .highQualityFormat
             options.version = .current
             options.progressHandler = { progress, error, _, _ in
                 guard error == nil else { return }
+                stateLock.withLock { $0.lastActivityDate = Date() }
                 onCloudProgress(progress)
+            }
+
+            if allowNetwork {
+                watchdogTask = Task.detached(priority: .utility) {
+                    while !Task.isCancelled {
+                        try? await Task.sleep(nanoseconds: 5_000_000_000)
+                        if Task.isCancelled { return }
+                        if cancellation.isCancelled {
+                            finishOnce(.failure(CancellationError()), cancelRequest: true)
+                            return
+                        }
+                        let snapshot = stateLock.withLock { ($0.resumed, $0.lastActivityDate) }
+                        if snapshot.0 { return }
+                        let now = Date()
+                        let idleElapsed = now.timeIntervalSince(snapshot.1)
+                        let wallElapsed = now.timeIntervalSince(startDate)
+                        if idleElapsed >= inactivityTimeoutSeconds || wallElapsed >= maxWallTimeoutSeconds {
+                            finishOnce(.failure(VideoCompressionError.iCloudDownloadTimedOut), cancelRequest: true)
+                            return
+                        }
+                    }
+                }
+            } else {
+                watchdogTask = nil
             }
 
             let requestID = PHImageManager.default().requestAVAsset(
                 forVideo: phAsset,
                 options: options
             ) { avAsset, _, info in
-                let alreadyResumed = resumeGuard.withLock { flag -> Bool in
-                    if flag { return true }
-                    flag = true
-                    return false
-                }
-                guard !alreadyResumed else { return }
-
+                watchdogTask?.cancel()
                 let isCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
                 if isCancelled || cancellation.isCancelled {
-                    continuation.resume(throwing: CancellationError())
+                    finishOnce(.failure(CancellationError()), cancelRequest: false)
                     return
                 }
                 if let error = info?[PHImageErrorKey] as? Error {
-                    continuation.resume(throwing: error)
+                    finishOnce(.failure(error), cancelRequest: false)
                     return
                 }
                 guard let avAsset else {
-                    continuation.resume(throwing: VideoCompressionError.unavailableAVAsset)
+                    finishOnce(.failure(VideoCompressionError.unavailableAVAsset), cancelRequest: false)
                     return
                 }
-                continuation.resume(returning: SendableAVAssetBox(avAsset: avAsset))
+                finishOnce(.success(SendableAVAssetBox(avAsset: avAsset)), cancelRequest: false)
             }
 
+            stateLock.withLock { $0.requestID = requestID }
             cancellation.setPhotoRequestID(requestID)
         }
     }
@@ -749,6 +834,7 @@ enum VideoCompressorService {
         audioBitrateBps: Int,
         trimRange: CMTimeRange?,
         expectedDurationSeconds: Double,
+        transcodeQoS: DispatchQoS,
         cancellation: CompressionCancellationHandle,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws {
@@ -835,8 +921,6 @@ enum VideoCompressorService {
             }
         }
 
-        cancellation.attachPipeline(reader: reader, writer: writer)
-
         guard reader.startReading() else {
             throw VideoCompressionError.failedToStartPipeline(reader.error?.localizedDescription ?? "Reader failed to start.")
         }
@@ -854,16 +938,26 @@ enum VideoCompressorService {
             audioInput: audioWriterInput,
             targetMaxFPS: targetMaxFPS,
             expectedDurationSeconds: expectedDurationSeconds,
+            qos: transcodeQoS,
             cancellation: cancellation,
             onProgress: onProgress
         )
+
+        defer {
+            cancellation.setPipelineCancelAction(nil)
+            session.forceTeardownIfIncomplete()
+        }
 
         try await session.execute()
     }
 }
 
-/// Swift-6-safe `@unchecked Sendable` state box synchronizing `AVAssetReader` and `AVAssetWriter`
-/// using `NSLock` + `autoreleasepool` per frame with zero non-Sendable closure capture warnings.
+/// Swift-6-safe `@unchecked Sendable` transcode session synchronizing `AVAssetReader` and `AVAssetWriter`
+/// with:
+/// - **Per-buffer `autoreleasepool`** on EVERY `copyNextSampleBuffer()` + `append(...)` (zero CVPixelBuffer bloat!)
+/// - **Session priming** (reads & starts session on first video frame BEFORE attaching audio queue — zero semaphore deadlocks and zero pre-session `markAsFinished()` crashes!)
+/// - **Thread-safe cancellation** (never races `cancelWriting()` against `append()` across threads!)
+/// - **Explicit teardown** releasing `AVAssetReader` & `AVAssetWriter` immediately upon finish, skip, or error.
 private final class TranscodeExecutionSession: @unchecked Sendable {
     private let reader: AVAssetReader
     private let writer: AVAssetWriter
@@ -876,16 +970,15 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
     private let cancellation: CompressionCancellationHandle
     private let onProgress: @Sendable (Double) -> Void
 
-    private let videoQueue = DispatchQueue(label: "com.fahad.swipeclean.compress.video", qos: .userInitiated)
-    private let audioQueue = DispatchQueue(label: "com.fahad.swipeclean.compress.audio", qos: .userInitiated)
-    private let sessionStartSemaphore = DispatchSemaphore(value: 0)
+    private let videoQueue: DispatchQueue
+    private let audioQueue: DispatchQueue
     private let stateLock = NSLock()
 
-    private var sessionStartTime: CMTime?
+    private var sessionStartTime: CMTime = .zero
     private var lastAppendedVideoPTS: CMTime?
-    private var signaledAudioStart = false
     private var videoFinished = false
     private var audioFinished = false
+    private var writerFinalized = false
     private var failureError: Error?
     private var lastReportedProgress: Double = -1
 
@@ -898,6 +991,7 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
         audioInput: AVAssetWriterInput?,
         targetMaxFPS: Double?,
         expectedDurationSeconds: Double,
+        qos: DispatchQoS,
         cancellation: CompressionCancellationHandle,
         onProgress: @escaping @Sendable (Double) -> Void
     ) {
@@ -909,17 +1003,99 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
         self.audioInput = audioInput
         self.targetMaxFPS = targetMaxFPS
         self.expectedDurationSeconds = expectedDurationSeconds
+        self.videoQueue = DispatchQueue(label: "com.fahad.swipeclean.compress.video", qos: qos)
+        self.audioQueue = DispatchQueue(label: "com.fahad.swipeclean.compress.audio", qos: qos)
         self.cancellation = cancellation
         self.onProgress = onProgress
     }
 
     func execute() async throws {
+        // Step 1: Prime the first video sample buffer off-main inside autoreleasepool BEFORE
+        // registering dual-queue callbacks. This guarantees `writer.startSession(atSourceTime:)`
+        // has ALWAYS run before `audioInput` reads or calls `markAsFinished()`.
+        let primedFirstPTS: CMTime? = try await withCheckedThrowingContinuation { cont in
+            videoQueue.async { [self] in
+                autoreleasepool {
+                    if self.cancellation.isCancelled {
+                        self.cancelReaderWriterSafely()
+                        cont.resume(throwing: CancellationError())
+                        return
+                    }
+                    guard self.reader.status == .reading,
+                          let firstBuffer = self.videoOutput.copyNextSampleBuffer()
+                    else {
+                        let err: Error = (self.reader.status == .failed)
+                            ? (self.reader.error ?? VideoCompressionError.transcodingFailed("Video reader failed on first frame."))
+                            : VideoCompressionError.transcodingFailed("No video frames found in selected range.")
+                        self.cancelReaderWriterSafely()
+                        cont.resume(throwing: err)
+                        return
+                    }
+
+                    let firstPTS = CMSampleBufferGetPresentationTimeStamp(firstBuffer)
+                    self.sessionStartTime = firstPTS
+                    self.writer.startSession(atSourceTime: firstPTS)
+
+                    // Wait briefly if hardware encoder isn't ready for the very first frame yet
+                    var spinCount = 0
+                    while !self.videoInput.isReadyForMoreMediaData && spinCount < 50 && !self.cancellation.isCancelled {
+                        Thread.sleep(forTimeInterval: 0.005)
+                        spinCount += 1
+                    }
+                    if self.cancellation.isCancelled {
+                        self.cancelReaderWriterSafely()
+                        cont.resume(throwing: CancellationError())
+                        return
+                    }
+
+                    guard self.videoInput.isReadyForMoreMediaData, self.videoInput.append(firstBuffer) else {
+                        let err = self.writer.error ?? VideoCompressionError.transcodingFailed("Video encoder rejected initial frame.")
+                        self.cancelReaderWriterSafely()
+                        cont.resume(throwing: err)
+                        return
+                    }
+
+                    self.stateLock.lock()
+                    self.lastAppendedVideoPTS = firstPTS
+                    self.stateLock.unlock()
+                    cont.resume(returning: firstPTS)
+                }
+            }
+        }
+
+        guard let sessionStart = primedFirstPTS else {
+            throw VideoCompressionError.transcodingFailed("Unable to prime video stream.")
+        }
+
         let group = DispatchGroup()
         let minFrameInterval: Double? = targetMaxFPS.map { (1.0 / $0) * 0.86 }
+        let hasAudio = (audioInput != nil && audioOutput != nil)
 
+        // Enter group for all active tracks BEFORE registering callbacks or cancel hook
+        // so `group.leave()` can NEVER outrun `group.enter()`.
         group.enter()
-        videoInput.requestMediaDataWhenReady(on: videoQueue) { [self] in
+        if hasAudio {
+            group.enter()
+        }
+
+        // Safe cancellation hook: never calls `writer.cancelWriting()` from the caller's thread while
+        // `videoQueue`/`audioQueue` are inside `append()`. Marks tracks finished safely on their own queues.
+        cancellation.setPipelineCancelAction { [weak self] in
+            guard let self else { return }
+            self.videoQueue.async { [weak self] in
+                self?.finishVideoTrack(group: group, error: CancellationError())
+            }
+            if hasAudio {
+                self.audioQueue.async { [weak self] in
+                    self?.finishAudioTrack(group: group, error: CancellationError())
+                }
+            }
+        }
+
+        videoInput.requestMediaDataWhenReady(on: videoQueue) { [weak self] in
+            guard let self else { return }
             while self.videoInput.isReadyForMoreMediaData {
+                if self.isVideoMarkedFinished() { return }
                 if self.cancellation.isCancelled {
                     self.finishVideoTrack(group: group, error: CancellationError())
                     return
@@ -928,7 +1104,6 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
                 let continueLoop: Bool = autoreleasepool {
                     if self.reader.status == .reading, let sampleBuffer = self.videoOutput.copyNextSampleBuffer() {
                         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-                        let sessionStart = self.ensureSessionStarted(at: pts)
 
                         // Optional 30fps cap frame decimation (preserves exact PTS & A/V sync)
                         if let minInterval = minFrameInterval {
@@ -948,7 +1123,7 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
                             let progress = min(max(elapsed / max(self.expectedDurationSeconds, 0.1), 0), 0.99)
                             var shouldEmit = false
                             self.stateLock.lock()
-                            if progress - self.lastReportedProgress >= 0.015 {
+                            if progress - self.lastReportedProgress >= 0.02 {
                                 self.lastReportedProgress = progress
                                 shouldEmit = true
                             }
@@ -958,7 +1133,7 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
                             }
                         }
 
-                        if !self.videoInput.append(sampleBuffer) {
+                        if self.writer.status != .writing || !self.videoInput.append(sampleBuffer) {
                             let err = self.writer.error ?? VideoCompressionError.transcodingFailed("Video encoder rejected frame.")
                             self.finishVideoTrack(group: group, error: err)
                             return false
@@ -980,30 +1155,11 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
             }
         }
 
-        if audioInput != nil && audioOutput != nil {
-            group.enter()
-            audioInput?.requestMediaDataWhenReady(on: audioQueue) { [self] in
-                guard let aInput = self.audioInput, let aOutput = self.audioOutput else {
-                    self.finishAudioTrack(group: group, error: nil)
-                    return
-                }
-
-                self.stateLock.lock()
-                let shouldWait = (self.sessionStartTime == nil && !self.videoFinished)
-                self.stateLock.unlock()
-                if shouldWait {
-                    _ = self.sessionStartSemaphore.wait(timeout: .now() + 3.0)
-                }
-
-                self.stateLock.lock()
-                let startTime = self.sessionStartTime
-                self.stateLock.unlock()
-                guard let startTime else {
-                    self.finishAudioTrack(group: group, error: nil)
-                    return
-                }
-
+        if let aInput = audioInput, let aOutput = audioOutput {
+            aInput.requestMediaDataWhenReady(on: audioQueue) { [weak self] in
+                guard let self else { return }
                 while aInput.isReadyForMoreMediaData {
+                    if self.isAudioMarkedFinished() { return }
                     if self.cancellation.isCancelled {
                         self.finishAudioTrack(group: group, error: CancellationError())
                         return
@@ -1012,8 +1168,8 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
                     let continueLoop: Bool = autoreleasepool {
                         if self.reader.status == .reading, let sampleBuffer = aOutput.copyNextSampleBuffer() {
                             let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-                            if pts < startTime { return true }
-                            if !aInput.append(sampleBuffer) {
+                            if pts < sessionStart { return true }
+                            if self.writer.status != .writing || !aInput.append(sampleBuffer) {
                                 let err = self.writer.error ?? VideoCompressionError.transcodingFailed("Audio encoder rejected buffer.")
                                 self.finishAudioTrack(group: group, error: err)
                                 return false
@@ -1034,78 +1190,83 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             group.notify(queue: videoQueue) { [self] in
-                self.stateLock.lock()
-                let recordedError = self.failureError
-                let hadFrames = (self.sessionStartTime != nil)
-                self.stateLock.unlock()
+                autoreleasepool {
+                    self.stateLock.lock()
+                    let recordedError = self.failureError
+                    self.writerFinalized = true
+                    self.stateLock.unlock()
 
-                if self.cancellation.isCancelled || recordedError is CancellationError {
-                    self.reader.cancelReading()
-                    self.writer.cancelWriting()
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                if let recordedError {
-                    self.reader.cancelReading()
-                    self.writer.cancelWriting()
-                    continuation.resume(throwing: recordedError)
-                    return
-                }
-                if !hadFrames {
-                    self.reader.cancelReading()
-                    self.writer.cancelWriting()
-                    continuation.resume(throwing: VideoCompressionError.transcodingFailed("No video frames found in selected range."))
-                    return
-                }
-                if self.reader.status == .failed {
-                    self.writer.cancelWriting()
-                    continuation.resume(throwing: self.reader.error ?? VideoCompressionError.transcodingFailed("Reader failed."))
-                    return
-                }
-
-                self.writer.finishWriting { [self] in
-                    if self.cancellation.isCancelled {
+                    if self.cancellation.isCancelled || recordedError is CancellationError {
+                        self.cancelReaderWriterSafely()
                         continuation.resume(throwing: CancellationError())
-                    } else if self.writer.status == .completed {
-                        self.onProgress(1.0)
-                        continuation.resume(returning: ())
-                    } else {
-                        let msg = self.writer.error?.localizedDescription ?? "Writer did not finish cleanly."
+                        return
+                    }
+                    if let recordedError {
+                        self.cancelReaderWriterSafely()
+                        continuation.resume(throwing: recordedError)
+                        return
+                    }
+                    if self.reader.status == .failed {
+                        self.cancelReaderWriterSafely()
+                        continuation.resume(throwing: self.reader.error ?? VideoCompressionError.transcodingFailed("Reader failed."))
+                        return
+                    }
+                    if self.writer.status != .writing {
+                        self.cancelReaderWriterSafely()
+                        let msg = self.writer.error?.localizedDescription ?? "Writer entered unexpected state."
                         continuation.resume(throwing: VideoCompressionError.transcodingFailed(msg))
+                        return
+                    }
+
+                    self.writer.finishWriting { [self] in
+                        autoreleasepool {
+                            if self.reader.status == .reading {
+                                self.reader.cancelReading()
+                            }
+                            if self.cancellation.isCancelled {
+                                continuation.resume(throwing: CancellationError())
+                            } else if self.writer.status == .completed {
+                                self.onProgress(1.0)
+                                continuation.resume(returning: ())
+                            } else {
+                                let msg = self.writer.error?.localizedDescription ?? "Writer did not finish cleanly."
+                                continuation.resume(throwing: VideoCompressionError.transcodingFailed(msg))
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    private func ensureSessionStarted(at firstPTS: CMTime) -> CMTime {
-        var didStartNow = false
+    func forceTeardownIfIncomplete() {
         stateLock.lock()
-        let resolved: CMTime
-        if let existing = sessionStartTime {
-            resolved = existing
-        } else {
-            sessionStartTime = firstPTS
-            didStartNow = true
-            resolved = firstPTS
-        }
+        let alreadyFinalized = writerFinalized
+        writerFinalized = true
         stateLock.unlock()
-
-        if didStartNow {
-            writer.startSession(atSourceTime: resolved)
-            signalAudioIfNeeded()
-        }
-        return resolved
+        guard !alreadyFinalized else { return }
+        cancelReaderWriterSafely()
     }
 
-    private func signalAudioIfNeeded() {
-        stateLock.lock()
-        let shouldSignal = !signaledAudioStart
-        signaledAudioStart = true
-        stateLock.unlock()
-        if shouldSignal {
-            sessionStartSemaphore.signal()
+    private func cancelReaderWriterSafely() {
+        if reader.status == .reading {
+            reader.cancelReading()
         }
+        if writer.status == .writing {
+            writer.cancelWriting()
+        }
+    }
+
+    private func isVideoMarkedFinished() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return videoFinished
+    }
+
+    private func isAudioMarkedFinished() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return audioFinished
     }
 
     private func finishVideoTrack(group: DispatchGroup, error: Error?) {
@@ -1113,13 +1274,20 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
         let shouldLeave = !videoFinished
         videoFinished = true
         if let error, failureError == nil { failureError = error }
+        let siblingStillOpen = (audioInput != nil && !audioFinished)
         stateLock.unlock()
 
-        signalAudioIfNeeded()
         guard shouldLeave else { return }
-        videoInput.markAsFinished()
-        if error != nil { reader.cancelReading() }
+        if writer.status == .writing {
+            videoInput.markAsFinished()
+        }
         group.leave()
+
+        if let error, siblingStillOpen {
+            audioQueue.async { [weak self] in
+                self?.finishAudioTrack(group: group, error: error)
+            }
+        }
     }
 
     private func finishAudioTrack(group: DispatchGroup, error: Error?) {
@@ -1127,11 +1295,19 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
         let shouldLeave = !audioFinished
         audioFinished = true
         if let error, failureError == nil { failureError = error }
+        let siblingStillOpen = !videoFinished
         stateLock.unlock()
 
         guard shouldLeave else { return }
-        audioInput?.markAsFinished()
-        if error != nil { reader.cancelReading() }
+        if writer.status == .writing {
+            audioInput?.markAsFinished()
+        }
         group.leave()
+
+        if let error, siblingStillOpen {
+            videoQueue.async { [weak self] in
+                self?.finishVideoTrack(group: group, error: error)
+            }
+        }
     }
 }

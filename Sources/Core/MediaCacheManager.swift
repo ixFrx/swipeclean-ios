@@ -131,6 +131,16 @@ final class MediaCacheManager {
         lastPreheatPixelSize = .zero
     }
 
+    /// Aggressively releases all PhotoKit caching, decoded display images, and shared URL caches
+    /// during memory warnings or periodic batch memory-hygiene sweeps.
+    func purgeAllCaches() {
+        cachingManager.stopCachingImagesForAllAssets()
+        memoryCache.removeAllObjects()
+        preheatedAssetsByID.removeAll()
+        lastPreheatPixelSize = .zero
+        URLCache.shared.removeAllCachedResponses()
+    }
+
     @discardableResult
     func requestDisplayImage(
         for asset: PHAsset,

@@ -50,12 +50,15 @@ enum PhotoCompressionResult: Sendable {
 
 enum PhotoCompressionError: LocalizedError, Sendable {
     case unavailableImageData
+    case iCloudDownloadTimedOut
     case encodingFailed(String)
 
     var errorDescription: String? {
         switch self {
         case .unavailableImageData:
             return "Unable to load full-resolution photo data from Photos or iCloud."
+        case .iCloudDownloadTimedOut:
+            return "iCloud photo download timed out — skipped so the batch keeps moving."
         case .encodingFailed(let detail):
             return "Photo HEIC compression failed: \(detail)"
         }
@@ -84,6 +87,11 @@ private final class SendableCIContextHolder: @unchecked Sendable {
 /// Runs strictly inside `autoreleasepool` and honors `CompressionSettings` + Auto-Album organization.
 enum PhotoCompressorService {
     private static let ciContextHolder = SendableCIContextHolder()
+
+    /// Clears internal Metal / CoreImage intermediate caches during memory warnings or batch sweeps.
+    static func clearGPUCaches() {
+        ciContextHolder.context.clearCaches()
+    }
 
     static func isRAWAsset(_ asset: PHAsset) -> Bool {
         guard asset.mediaType == .image else { return false }
@@ -164,9 +172,13 @@ enum PhotoCompressorService {
         overrideIncludeLivePhotos: Bool? = nil,
         targetAlbumID: String? = nil,
         knownOriginalBytes: Int64,
+        encodePriority: TaskPriority = .utility,
         cancellation: CompressionCancellationHandle,
         onProgress: @escaping @Sendable (PhotoCompressionProgress) -> Void
     ) async throws -> PhotoCompressionResult {
+        defer {
+            cancellation.releaseResources()
+        }
         if cancellation.isCancelled { throw CancellationError() }
 
         let allowLive = overrideIncludeLivePhotos ?? settings.includeLivePhotos
@@ -199,9 +211,12 @@ enum PhotoCompressorService {
 
         let fetched = try await requestFullImageData(
             for: phAsset,
+            inactivityTimeoutSeconds: 60,
+            maxWallTimeoutSeconds: 120,
             cancellation: cancellation,
             onCloudProgress: { onProgress(.downloadingFromCloud($0)) }
         )
+        cancellation.clearPhotoRequestID()
         if cancellation.isCancelled { throw CancellationError() }
 
         let imageData = fetched.data
@@ -230,7 +245,7 @@ enum PhotoCompressorService {
             .appendingPathComponent("swipeclean_heic_\(UUID().uuidString).heic")
         defer { try? FileManager.default.removeItem(at: tempOutputURL) }
 
-        let encodeOutput = try await Task.detached(priority: .userInitiated) { () throws -> (bytes: Int64, width: Int, height: Int) in
+        let encodeOutput = try await Task.detached(priority: encodePriority) { () throws -> (bytes: Int64, width: Int, height: Int) in
             try encodeDataToHEIC(
                 imageData: imageData,
                 dataUTI: dataUTI,
@@ -438,11 +453,40 @@ enum PhotoCompressorService {
 
     private static func requestFullImageData(
         for phAsset: PHAsset,
+        inactivityTimeoutSeconds: TimeInterval = 60,
+        maxWallTimeoutSeconds: TimeInterval = 120,
         cancellation: CompressionCancellationHandle,
         onCloudProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> (data: Data, dataUTI: String?) {
         try await withCheckedThrowingContinuation { continuation in
-            let resumeGuard = OSAllocatedUnfairLock(initialState: false)
+            struct ImageFetchState {
+                var resumed = false
+                var requestID: PHImageRequestID = PHInvalidImageRequestID
+                var lastActivityDate = Date()
+            }
+
+            let stateLock = OSAllocatedUnfairLock(initialState: ImageFetchState())
+            let startDate = Date()
+
+            let finishOnce: @Sendable (Result<(data: Data, dataUTI: String?), Error>, Bool) -> Void = { result, cancelRequest in
+                let reqToCancel: PHImageRequestID? = stateLock.withLock { st in
+                    if st.resumed { return nil }
+                    st.resumed = true
+                    return cancelRequest ? st.requestID : PHInvalidImageRequestID
+                }
+                guard let reqToCancel else { return }
+                if reqToCancel != PHInvalidImageRequestID {
+                    PHImageManager.default().cancelImageRequest(reqToCancel)
+                }
+                cancellation.clearPhotoRequestID()
+                switch result {
+                case .success(let payload):
+                    continuation.resume(returning: payload)
+                case .failure(let err):
+                    continuation.resume(throwing: err)
+                }
+            }
+
             let options = PHImageRequestOptions()
             options.isNetworkAccessAllowed = true
             options.deliveryMode = .highQualityFormat
@@ -450,36 +494,52 @@ enum PhotoCompressorService {
             options.isSynchronous = false
             options.progressHandler = { progress, error, _, _ in
                 guard error == nil else { return }
+                stateLock.withLock { $0.lastActivityDate = Date() }
                 onCloudProgress(progress)
+            }
+
+            let watchdogTask = Task.detached(priority: .utility) {
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    if Task.isCancelled { return }
+                    if cancellation.isCancelled {
+                        finishOnce(.failure(CancellationError()), cancelRequest: true)
+                        return
+                    }
+                    let snapshot = stateLock.withLock { ($0.resumed, $0.lastActivityDate) }
+                    if snapshot.0 { return }
+                    let now = Date()
+                    if now.timeIntervalSince(snapshot.1) >= inactivityTimeoutSeconds
+                        || now.timeIntervalSince(startDate) >= maxWallTimeoutSeconds
+                    {
+                        finishOnce(.failure(PhotoCompressionError.iCloudDownloadTimedOut), cancelRequest: true)
+                        return
+                    }
+                }
             }
 
             let requestID = PHImageManager.default().requestImageDataAndOrientation(
                 for: phAsset,
                 options: options
             ) { data, dataUTI, _, info in
-                let alreadyResumed = resumeGuard.withLock { flag -> Bool in
-                    if flag { return true }
-                    flag = true
-                    return false
-                }
-                guard !alreadyResumed else { return }
-
+                watchdogTask.cancel()
                 let isCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
                 if isCancelled || cancellation.isCancelled {
-                    continuation.resume(throwing: CancellationError())
+                    finishOnce(.failure(CancellationError()), cancelRequest: false)
                     return
                 }
                 if let error = info?[PHImageErrorKey] as? Error {
-                    continuation.resume(throwing: error)
+                    finishOnce(.failure(error), cancelRequest: false)
                     return
                 }
                 guard let data, !data.isEmpty else {
-                    continuation.resume(throwing: PhotoCompressionError.unavailableImageData)
+                    finishOnce(.failure(PhotoCompressionError.unavailableImageData), cancelRequest: false)
                     return
                 }
-                continuation.resume(returning: (data, dataUTI))
+                finishOnce(.success((data, dataUTI)), cancelRequest: false)
             }
 
+            stateLock.withLock { $0.requestID = requestID }
             cancellation.setPhotoRequestID(requestID)
         }
     }

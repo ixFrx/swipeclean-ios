@@ -20,17 +20,23 @@ enum SweepBotMood: Equatable, Sendable {
 struct SweepBotView: View {
     let mood: SweepBotMood
     var size: CGFloat = 180
+    var isAnimationPaused: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var animationStartDate: Date = Date()
 
+    private var shouldPauseTimeline: Bool {
+        reduceMotion || isAnimationPaused || scenePhase != .active
+    }
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: nil, paused: reduceMotion)) { timeline in
-            let elapsed = reduceMotion
+        TimelineView(.animation(minimumInterval: nil, paused: shouldPauseTimeline)) { timeline in
+            let elapsed = shouldPauseTimeline
                 ? (mood == .celebrating ? 0.65 : 0.0)
                 : max(0, timeline.date.timeIntervalSince(animationStartDate))
             let currentMood = mood
-            let isReduced = reduceMotion
+            let isStatic = shouldPauseTimeline
 
             Canvas { context, canvasSize in
                 Self.drawScene(
@@ -38,7 +44,7 @@ struct SweepBotView: View {
                     size: canvasSize,
                     mood: currentMood,
                     elapsed: elapsed,
-                    reducedMotion: isReduced
+                    reducedMotion: isStatic
                 )
             }
             .frame(width: size, height: size)

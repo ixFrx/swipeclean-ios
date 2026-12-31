@@ -202,31 +202,65 @@ struct CleanHomeView: View {
         .buttonStyle(CardPressStyle())
     }
 
-    // MARK: - 2. Conditional Active Wave Resume Card
+    // MARK: - 2. Conditional Crash-Recovery & Unfinished Batch Resume Banner
 
     private func activeWaveResumeCard(_ saved: PersistedBatchQueueState) -> some View {
-        let title = saved.scopeTitle ?? "Paused Wave"
-        let left = saved.pendingAssetIDs.count
+        let title = saved.scopeTitle ?? "Batch Shrink"
+        let completed = saved.completedCount
+        let total = max(1, saved.totalCount)
+        let resumeNumber = saved.nextResumeItemNumber
+        let savedStr = saved.totalSavedBytes > 0
+            ? " • \(ByteSizeFormatter.format(saved.totalSavedBytes)) saved so far"
+            : ""
+        let statusPrefix: String = {
+            switch saved.pauseReason {
+            case .pausedByUser:
+                return "Paused at \(completed.formatted()) of \(total.formatted())"
+            case .pausedForOriginalsFlush:
+                return "Flush checkpoint at \(completed.formatted()) of \(total.formatted())"
+            default:
+                return "Interrupted at \(completed.formatted()) of \(total.formatted())"
+            }
+        }()
 
-        return HStack(spacing: 12) {
-            Image(systemName: "arrow.clockwise.circle.fill")
-                .font(.title2)
-                .foregroundStyle(OLEDTheme.cyanAccent)
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .top, spacing: 11) {
+                Image(systemName: "arrow.clockwise.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle(OLEDTheme.cyanAccent)
+                    .padding(.top, 1)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Resume \(title)")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text("\(left.formatted()) items left • \(ByteSizeFormatter.format(saved.totalSavedBytes)) saved so far")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.62))
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(OLEDTheme.cyanAccent)
+                        .lineLimit(1)
+                    Text("\(statusPrefix)\(savedStr)")
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Zero completed items were lost. Continue cleanly where you left off.")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.60))
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    HapticsManager.shared.buttonTap()
+                    Task { await libraryStore.clearUnfinishedBatchQueue() }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.5))
+                        .padding(6)
+                        .background(Color.white.opacity(0.08), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss unfinished batch")
             }
 
-            Spacer(minLength: 4)
-
-            Button("Resume") {
+            Button {
                 HapticsManager.shared.buttonTap()
                 resumedWaveLaunch = ActiveWaveLaunch(
                     title: title,
@@ -235,34 +269,28 @@ struct CleanHomeView: View {
                     targetAlbumID: saved.targetAlbumID,
                     planID: saved.planID,
                     chunkID: saved.chunkID,
+                    paceModeOverride: saved.paceMode,
                     resumedQueueState: saved
                 )
-            }
-            .font(.caption.weight(.bold))
-            .foregroundStyle(.black)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(OLEDTheme.cyanAccent, in: Capsule())
-            .buttonStyle(.plain)
-
-            Button {
-                HapticsManager.shared.buttonTap()
-                Task { await libraryStore.clearUnfinishedBatchQueue() }
             } label: {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.white.opacity(0.5))
-                    .padding(6)
-                    .background(Color.white.opacity(0.08), in: Circle())
+                HStack(spacing: 6) {
+                    Image(systemName: "play.fill")
+                        .font(.caption.weight(.bold))
+                    Text("Resume from #\(resumeNumber.formatted())")
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                }
+                .foregroundStyle(.black)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11)
+                .background(OLEDTheme.cyanAccent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss unfinished wave")
         }
         .padding(14)
         .background(Color(red: 0.08, green: 0.11, blue: 0.13), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(OLEDTheme.cyanAccent.opacity(0.40), lineWidth: 1)
+                .strokeBorder(OLEDTheme.cyanAccent.opacity(0.42), lineWidth: 1)
         )
     }
 

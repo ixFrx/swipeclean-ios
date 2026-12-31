@@ -189,6 +189,85 @@ enum PhotoShrinkPreset: String, Codable, CaseIterable, Identifiable, Hashable, S
     }
 }
 
+/// Controls compression speed vs. thermal & memory safety for batch/wave runs.
+enum CompressionPaceMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case steady
+    case fast
+
+    static let userDefaultsKey = "swipeclean_compressionPaceMode"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .steady: return "Steady"
+        case .fast: return "Fast"
+        }
+    }
+
+    var badgeTitle: String {
+        switch self {
+        case .steady: return "Steady (Recommended)"
+        case .fast: return "Fast (Full Speed)"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .steady:
+            return "Cooler & safer • ~70% speed with smart breathers & cache sweeps"
+        case .fast:
+            return "Full speed • Best for small quick batches (10–50 items)"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .steady: return "snowflake"
+        case .fast: return "bolt.fill"
+        }
+    }
+
+    /// Loads persisted pace preference from UserDefaults (defaults to `.steady`).
+    static func loadPersistedPreference() -> CompressionPaceMode {
+        if let raw = UserDefaults.standard.string(forKey: userDefaultsKey),
+           let parsed = CompressionPaceMode(rawValue: raw) {
+            return parsed
+        }
+        return .steady
+    }
+
+    func persistToUserDefaults() {
+        UserDefaults.standard.set(rawValue, forKey: Self.userDefaultsKey)
+    }
+
+    /// Automatically recommends `.steady` whenever > 50 videos or > 200 photos are selected.
+    static func recommended(forItemCount count: Int, isVideoHeavy: Bool) -> CompressionPaceMode {
+        if isVideoHeavy {
+            return count > 50 ? .steady : loadPersistedPreference()
+        } else {
+            return count > 200 ? .steady : loadPersistedPreference()
+        }
+    }
+}
+
+/// Optional safety pause interval prompting the user to flush originals before filling device storage.
+enum AutoPauseFlushInterval: Int, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case off = 0
+    case every100 = 100
+    case every250 = 250
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: return "Off"
+        case .every100: return "Every 100"
+        case .every250: return "Every 250"
+        }
+    }
+}
+
 /// Complete persisted Compression Studio & App Behavior Preferences (100% `Codable` + `Sendable`).
 struct CompressionSettings: Codable, Hashable, Sendable {
     // Video Controls
@@ -216,6 +295,8 @@ struct CompressionSettings: Codable, Hashable, Sendable {
     // Wave & Device Safety
     var thermalCooldownGuard: Bool
     var excludeAlreadyShrunkByDefault: Bool
+    var paceMode: CompressionPaceMode
+    var autoPauseFlushInterval: AutoPauseFlushInterval
 
     // Display Preferences
     var homeHeroDisplayMode: HomeHeroDisplayMode
@@ -240,6 +321,8 @@ struct CompressionSettings: Codable, Hashable, Sendable {
         recordCompressedIDs: true,
         thermalCooldownGuard: true,
         excludeAlreadyShrunkByDefault: true,
+        paceMode: .steady,
+        autoPauseFlushInterval: .off,
         homeHeroDisplayMode: .verifiedOnly,
         manualBaselineBytes: nil
     )
@@ -263,6 +346,8 @@ struct CompressionSettings: Codable, Hashable, Sendable {
         recordCompressedIDs: Bool = true,
         thermalCooldownGuard: Bool = true,
         excludeAlreadyShrunkByDefault: Bool = true,
+        paceMode: CompressionPaceMode = .steady,
+        autoPauseFlushInterval: AutoPauseFlushInterval = .off,
         homeHeroDisplayMode: HomeHeroDisplayMode = .verifiedOnly,
         manualBaselineBytes: Int64? = nil
     ) {
@@ -284,6 +369,8 @@ struct CompressionSettings: Codable, Hashable, Sendable {
         self.recordCompressedIDs = recordCompressedIDs
         self.thermalCooldownGuard = thermalCooldownGuard
         self.excludeAlreadyShrunkByDefault = excludeAlreadyShrunkByDefault
+        self.paceMode = paceMode
+        self.autoPauseFlushInterval = autoPauseFlushInterval
         self.homeHeroDisplayMode = homeHeroDisplayMode
         self.manualBaselineBytes = manualBaselineBytes
     }
@@ -310,6 +397,8 @@ struct CompressionSettings: Codable, Hashable, Sendable {
         self.recordCompressedIDs = try c.decodeIfPresent(Bool.self, forKey: .recordCompressedIDs) ?? d.recordCompressedIDs
         self.thermalCooldownGuard = try c.decodeIfPresent(Bool.self, forKey: .thermalCooldownGuard) ?? d.thermalCooldownGuard
         self.excludeAlreadyShrunkByDefault = try c.decodeIfPresent(Bool.self, forKey: .excludeAlreadyShrunkByDefault) ?? d.excludeAlreadyShrunkByDefault
+        self.paceMode = try c.decodeIfPresent(CompressionPaceMode.self, forKey: .paceMode) ?? CompressionPaceMode.loadPersistedPreference()
+        self.autoPauseFlushInterval = try c.decodeIfPresent(AutoPauseFlushInterval.self, forKey: .autoPauseFlushInterval) ?? d.autoPauseFlushInterval
         self.homeHeroDisplayMode = try c.decodeIfPresent(HomeHeroDisplayMode.self, forKey: .homeHeroDisplayMode) ?? d.homeHeroDisplayMode
         self.manualBaselineBytes = try c.decodeIfPresent(Int64.self, forKey: .manualBaselineBytes)
     }

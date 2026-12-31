@@ -2,79 +2,29 @@ import Photos
 import SwiftUI
 import UIKit
 
-/// Active Wave / Batch Runner executing strictly 1 asset at a time with:
-/// - **SweepBot v2** live moods (`.miniActive` while shrinking, `.coolingDown` during Thermal Guard, `.celebrating` on completion)
-/// - **Thermal Cooldown Guard** automatic pause/resume when iPhone reaches `.serious`/`.critical`
-/// - **Background Keep-Alive** (`.mixWithOthers` silent audio + iOS 26 `BGContinuedProcessingTask`)
-/// - **Auto-Resuming Persisted Queue** (`Documents/batch_shrink_queue.json`) on VideoToolbox background interruptions
-/// - **OLED Blackout Mode** (`moon.fill` pure `#000000` screen with dim 35% progress & thermal status)
-/// - **Per-Wave Micro-Flush Flow:** Prominent **`Flush Wave Originals Now (X.XX GB)`** button on completion!
+/// Active Wave / Batch Runner UI bound cleanly to `ChunkedBatchEngine.shared`:
+/// - **Zero Background GPU Drain:** Completely unmounts `SweepBotView` and animated progress bars
+///   while OLED Blackout Mode is active (and `SweepBotView` also pauses automatically on `scenePhase != .active`).
+/// - **Live Pace & Thermal Telemetry:** Displays `Steady Pace • Cool` / `Steady Pace • Warm (pacing)` /
+///   `Cooling down…` pill, realistic rolling ETA (`~14m left`), current item progress bar, and live Pace switcher.
+/// - **Memory-Safe UI Feed:** Shows strictly the last 50 items so 11,000-video runs keep flat RAM.
+/// - **Safety Pause & Micro-Flush:** Supports pause/resume, optional auto-pause originals flush, and
+///   prominent **`Flush Wave Originals Now (X.XX GB)`** on completion!
 struct ActiveWaveRunnerView: View {
-    let launch: ActiveWaveLaunch
+    let launch: ActiveWaveLaunch?
     let libraryStore: PhotoLibraryStore
     let onFinishedAll: () -> Void
 
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) private var dismiss
 
-    @State private var backgroundManager = BatchBackgroundManager()
-    @State private var queuePersistence = BatchQueuePersistenceStore()
-    @State private var thermalGuard = ThermalGuard()
-
-    @State private var activeQueueState: PersistedBatchQueueState?
-    @State private var isRunning = false
-    @State private var isPausedByIOS = false
-    @State private var isCompleted = false
+    @State private var engine = ChunkedBatchEngine.shared
     @State private var isBlackoutActive = false
-
-    @State private var currentItemProgress: Double = 0
-    @State private var currentPhaseLabel: String = "Preparing…"
-    @State private var currentItemMetaTag: String = ""
-    @State private var processedRecords: [PersistedBatchRecord] = []
-    @State private var totalSavedBytes: Int64 = 0
-    @State private var totalBeforeBytes: Int64 = 0
-    @State private var totalAfterBytes: Int64 = 0
-    @State private var waveOriginalAssetIDs: [String] = []
-    @State private var queueTotalCount: Int = 1
-
-    @State private var queueTask: Task<Void, Never>?
-    @State private var activeHandle = CompressionCancellationHandle()
-    @State private var hasFlushedWaveOriginals = false
-    @State private var flushStatusMessage: String?
     @State private var assetForXRay: PHAsset?
+    @State private var hasInitializedLaunch = false
 
-    private var completedCount: Int { processedRecords.count }
-
-    private var launchMediaScope: CompressionMediaScope {
-        switch launch.category {
-        case .screenRecordings: return .screenRecordingsOnly
-        case .videos: return .videosOnly
-        case .photosAndRAW, .screenshots: return .photosOnly
-        case .files: return .mixed
-        }
-    }
-
-    private var remainingCount: Int {
-        activeQueueState?.pendingAssetIDs.count ?? max(0, queueTotalCount - completedCount)
-    }
-
-    private var shrunkSuccessCount: Int {
-        processedRecords.filter {
-            if case .saved = $0.outcome { return true }
-            return false
-        }.count
-    }
-
-    private var skippedCount: Int {
-        processedRecords.filter {
-            if case .skipped = $0.outcome { return true }
-            return false
-        }.count
-    }
-
-    private var flushableOriginalsBytes: Int64 {
-        let meta = libraryStore.allMetadataSnapshot()
-        return waveOriginalAssetIDs.reduce(0) { $0 + (meta[$1]?.fileSizeBytes ?? 0) }
+    private var navTitle: String {
+        if !engine.batchTitle.isEmpty { return engine.batchTitle }
+        return launch?.title ?? "Shrink Batch"
     }
 
     var body: some View {
@@ -82,21 +32,22 @@ struct ActiveWaveRunnerView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                if isCompleted {
-                    waveVictoryView
-                } else if isPausedByIOS {
-                    pausedByIOSView
-                } else {
-                    activeRunnerBody
-                }
-
-                if isBlackoutActive {
+                if isBlackoutActive && engine.isRunning {
+                    // Unmount animated runner content while in OLED Blackout so GPU draws zero 120Hz frames!
                     oledBlackoutOverlay
                         .transition(.opacity)
                         .zIndex(200)
+                } else {
+                    if engine.isCompleted {
+                        waveVictoryView
+                    } else if let reason = engine.pauseReason {
+                        pausedStateView(reason: reason)
+                    } else {
+                        activeRunnerBody
+                    }
                 }
 
-                if libraryStore.isPerformingDeletion {
+                if libraryStore.isPerformingDeletion || engine.isFlushingOriginals {
                     SweepBotActiveOverlay(
                         title: "Flushing Wave Originals…",
                         subtitle: "Confirm deletion in Apple Photos to free temporary space immediately."
@@ -106,8 +57,8 @@ struct ActiveWaveRunnerView: View {
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: isBlackoutActive)
-            .animation(.easeInOut(duration: 0.2), value: thermalGuard.isCoolingDown)
-            .navigationTitle(launch.title)
+            .animation(.easeInOut(duration: 0.2), value: engine.thermalGuard.isCoolingDown)
+            .navigationTitle(navTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -115,7 +66,7 @@ struct ActiveWaveRunnerView: View {
             .statusBarHidden(isBlackoutActive)
             .persistentSystemOverlays(isBlackoutActive ? .hidden : .automatic)
             .toolbar {
-                if isRunning && !isBlackoutActive {
+                if engine.isRunning && !isBlackoutActive {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             HapticsManager.shared.buttonTap()
@@ -127,9 +78,10 @@ struct ActiveWaveRunnerView: View {
                         }
                         .accessibilityLabel("Enable OLED Blackout Mode")
                     }
-                } else if !isRunning && !isBlackoutActive {
+                } else if !engine.isRunning && !isBlackoutActive {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Close") {
+                            engine.resetIdleIfDismissedAfterCompletion()
                             onFinishedAll()
                             dismiss()
                         }
@@ -140,7 +92,7 @@ struct ActiveWaveRunnerView: View {
             }
         }
         .preferredColorScheme(.dark)
-        .interactiveDismissDisabled(isRunning)
+        .interactiveDismissDisabled(engine.isRunning)
         .sheet(
             isPresented: Binding(
                 get: { assetForXRay != nil },
@@ -152,252 +104,434 @@ struct ActiveWaveRunnerView: View {
             }
         }
         .onAppear {
-            if !isRunning && !isCompleted && !isPausedByIOS {
-                startInitialExecution()
+            guard !hasInitializedLaunch else { return }
+            hasInitializedLaunch = true
+            engine.attachLibraryStore(libraryStore)
+            if let launch {
+                engine.start(launch: launch, store: libraryStore)
             }
         }
-        .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .active && isPausedByIOS {
-                autoResumePausedWave()
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            if isPausedByIOS {
-                autoResumePausedWave()
-            }
-        }
-        .onDisappear {
-            isBlackoutActive = false
-            if isRunning {
-                stopKeepingPersistence()
-            } else {
-                UIApplication.shared.isIdleTimerDisabled = false
-                backgroundManager.stopBatchSession(succeeded: false)
+        .onChange(of: engine.isRunning) { _, running in
+            if !running && isBlackoutActive {
+                isBlackoutActive = false
             }
         }
     }
 
-    // MARK: - Active Runner View (With SweepBot v2 + Thermal Cooldown Pill)
+    // MARK: - Active Runner View (Live Pace Telemetry + ETA + Last 50 Activity Feed)
 
     private var activeRunnerBody: some View {
-        let displayIndex = min(completedCount + 1, max(queueTotalCount, 1))
+        let displayIndex = min(engine.completedCount + 1, max(engine.totalCount, 1))
+        let pillAccent: Color = {
+            if engine.thermalGuard.isCoolingDown || engine.thermalGuard.isHot { return OLEDTheme.amberAccent }
+            if engine.thermalGuard.isWarm { return OLEDTheme.amberAccent }
+            return engine.paceMode == .steady ? OLEDTheme.emeraldAccent : OLEDTheme.cyanAccent
+        }()
 
-        return VStack(spacing: 16) {
-            Spacer(minLength: 4)
+        return VStack(spacing: 14) {
+            Spacer(minLength: 2)
 
-            if thermalGuard.isCoolingDown {
-                // Thermal Cooldown Banner with SweepBot's icy cooling state
+            // Live Pace + Thermal Telemetry Pill + ETA
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: engine.thermalGuard.isCoolingDown ? "thermometer.snowflake" : engine.paceMode.systemImage)
+                        .font(.caption2.weight(.bold))
+                    Text(engine.liveStatusPillText)
+                        .font(.caption.weight(.bold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(pillAccent)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(pillAccent.opacity(0.14), in: Capsule())
+                .overlay(Capsule().strokeBorder(pillAccent.opacity(0.32), lineWidth: 0.8))
+
+                Spacer(minLength: 4)
+
+                if let eta = engine.formattedETA {
+                    Label(eta, systemImage: "clock")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.75))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(OLEDTheme.elevatedSurface, in: Capsule())
+                }
+
+                // Quick live pace toggle (Steady <-> Fast) without stopping the queue
+                Button {
+                    HapticsManager.shared.buttonTap()
+                    engine.setPaceMode(engine.paceMode == .steady ? .fast : .steady)
+                } label: {
+                    Text(engine.paceMode == .steady ? "Go Fast" : "Go Steady")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(OLEDTheme.cyanAccent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(OLEDTheme.cyanAccent.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if engine.thermalGuard.isCoolingDown {
                 VStack(spacing: 10) {
-                    SweepBotView(mood: .coolingDown, size: 120)
+                    SweepBotView(mood: .coolingDown, size: 112, isAnimationPaused: isBlackoutActive)
 
                     HStack(spacing: 8) {
                         Image(systemName: "thermometer.snowflake")
                             .foregroundStyle(OLEDTheme.amberAccent)
-                        Text("Cooling iPhone to stay smooth… (\(thermalGuard.cooldownSecondsRemaining)s)")
-                            .font(.subheadline.weight(.bold).monospacedDigit())
+                        Text("Cooling iPhone to stay smooth…")
+                            .font(.subheadline.weight(.bold))
                             .foregroundStyle(OLEDTheme.amberAccent)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(OLEDTheme.amberAccent.opacity(0.15), in: Capsule())
 
-                    Text("Wave will automatically resume once thermal state returns to nominal.")
+                    Text("Checking temperature every 5s. Will automatically resume once cool.")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.60))
                         .multilineTextAlignment(.center)
                 }
-                .padding(16)
+                .padding(14)
                 .frame(maxWidth: .infinity)
                 .background(Color(red: 0.06, green: 0.09, blue: 0.13), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(OLEDTheme.cyanAccent.opacity(0.35), lineWidth: 1))
             }
 
-            VStack(spacing: 14) {
+            VStack(spacing: 13) {
                 HStack(spacing: 12) {
-                    if !thermalGuard.isCoolingDown {
-                        SweepBotView(mood: .miniActive, size: 54)
+                    if !engine.thermalGuard.isCoolingDown {
+                        SweepBotView(mood: .miniActive, size: 52, isAnimationPaused: isBlackoutActive)
                     }
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("Processing \(displayIndex.formatted()) of \(queueTotalCount.formatted())")
+                        Text("Processing \(displayIndex.formatted()) of \(max(engine.totalCount, 1).formatted())")
                             .font(.headline.monospacedDigit())
                             .foregroundStyle(.white)
-                        Text(libraryStore.compressionSettings.summaryTag(for: launchMediaScope))
+                        Text(libraryStore.compressionSettings.summaryTag(for: engine.mediaScope))
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(OLEDTheme.cyanAccent)
+                            .lineLimit(1)
                     }
 
                     Spacer()
 
-                    Text(thermalGuard.statusLabel)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(thermalGuard.isHot ? OLEDTheme.amberAccent : OLEDTheme.emeraldAccent)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            (thermalGuard.isHot ? OLEDTheme.amberAccent : OLEDTheme.emeraldAccent).opacity(0.14),
-                            in: Capsule()
-                        )
+                    Text("\(Int((engine.overallFraction * 100.0).rounded()))%")
+                        .font(.subheadline.weight(.heavy).monospacedDigit())
+                        .foregroundStyle(OLEDTheme.emeraldAccent)
                 }
 
-                ProgressView(
-                    value: queueTotalCount > 0
-                        ? min(1.0, (Double(completedCount) + currentItemProgress) / Double(queueTotalCount))
-                        : 0
-                )
-                .tint(OLEDTheme.emeraldAccent)
+                ProgressView(value: engine.overallFraction)
+                    .tint(OLEDTheme.emeraldAccent)
 
                 Divider().background(Color.white.opacity(0.08))
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text(currentPhaseLabel)
+                        Text(engine.currentPhaseLabel)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.92))
+                            .lineLimit(1)
                         Spacer()
-                        Text("\(Int(min(max(currentItemProgress, 0), 1) * 100))%")
+                        Text("\(Int(min(max(engine.currentItemProgress, 0), 1) * 100))%")
                             .font(.subheadline.weight(.bold).monospacedDigit())
                             .foregroundStyle(OLEDTheme.cyanAccent)
                     }
 
-                    ProgressView(value: min(max(currentItemProgress, 0), 1))
+                    ProgressView(value: min(max(engine.currentItemProgress, 0), 1))
                         .tint(OLEDTheme.cyanAccent)
 
-                    if !currentItemMetaTag.isEmpty {
-                        Text(currentItemMetaTag)
+                    if !engine.currentItemMetaTag.isEmpty {
+                        Text(engine.currentItemMetaTag)
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.white.opacity(0.55))
                     }
                 }
             }
-            .padding(16)
+            .padding(15)
             .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
 
-            // Rolling Space Saved Counter
-            HStack {
-                Label("Wave Net Space Saved", systemImage: "internaldrive.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.84))
-                Spacer()
-                Text(ByteSizeFormatter.format(totalSavedBytes))
-                    .font(.headline.weight(.bold).monospacedDigit())
-                    .foregroundStyle(OLEDTheme.emeraldAccent)
-                    .contentTransition(.numericText())
+            // Compact Aggregate Stats + Rolling Space Saved Counter
+            VStack(spacing: 8) {
+                HStack {
+                    Label("Net Space Saved", systemImage: "internaldrive.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.84))
+                    Spacer()
+                    Text(ByteSizeFormatter.format(engine.totalSavedBytes))
+                        .font(.headline.weight(.bold).monospacedDigit())
+                        .foregroundStyle(OLEDTheme.emeraldAccent)
+                        .contentTransition(.numericText())
+                }
+
+                HStack(spacing: 14) {
+                    Label("\(engine.shrunkCount.formatted()) shrunk", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(OLEDTheme.emeraldAccent)
+                    if engine.skippedCount > 0 {
+                        Label("\(engine.skippedCount.formatted()) skipped", systemImage: "minus.circle")
+                            .foregroundStyle(.white.opacity(0.58))
+                    }
+                    if engine.failedCount > 0 {
+                        Label("\(engine.failedCount.formatted()) failed", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(OLEDTheme.amberAccent)
+                    }
+                    Spacer()
+                }
+                .font(.caption2.weight(.semibold).monospacedDigit())
             }
-            .padding(15)
+            .padding(14)
             .background(Color(red: 0.075, green: 0.105, blue: 0.10), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(OLEDTheme.emeraldAccent.opacity(0.32), lineWidth: 1))
 
-            if !processedRecords.isEmpty {
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(spacing: 8) {
-                        ForEach(processedRecords.reversed()) { record in
-                            recordRow(record)
+            // Capped Last-50 Recent Activity Feed (Zero Unbounded RAM Growth!)
+            if !engine.recentRecords.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    if engine.completedCount > 50 {
+                        Text("RECENT ACTIVITY (LAST 50 OF \(engine.completedCount.formatted()))")
+                            .font(.system(size: 10, weight: .bold))
+                            .tracking(0.6)
+                            .foregroundStyle(.white.opacity(0.45))
+                            .padding(.horizontal, 2)
+                    }
+
+                    ScrollView(showsIndicators: false) {
+                        LazyVStack(spacing: 8) {
+                            ForEach(engine.recentRecords.reversed()) { record in
+                                recordRow(record)
+                            }
                         }
                     }
+                    .frame(maxHeight: 195)
                 }
-                .frame(maxHeight: 210)
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
             VStack(spacing: 10) {
                 Text(
-                    backgroundManager.keepRunningInBackground
-                        ? "Background keep-alive active • Tap the moon icon for zero-glow OLED Blackout Mode."
+                    engine.backgroundManager.keepRunningInBackground
+                        ? "Background keep-alive active • Tap the moon icon for zero-glow OLED Blackout."
                         : "Screen stays awake while shrinking 1 asset at a time."
                 )
                 .font(.caption2)
                 .foregroundStyle(.white.opacity(0.45))
                 .multilineTextAlignment(.center)
 
-                Button(role: .destructive) {
-                    cancelAndClearWave()
-                } label: {
-                    Text("Cancel Wave")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(OLEDTheme.coralAccent)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(OLEDTheme.coralAccent.opacity(0.15), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                HStack(spacing: 10) {
+                    Button {
+                        HapticsManager.shared.buttonTap()
+                        engine.pauseByUser()
+                    } label: {
+                        Label("Pause", systemImage: "pause.fill")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(OLEDTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(role: .destructive) {
+                        HapticsManager.shared.buttonTap()
+                        engine.stopAndKeepProgress()
+                    } label: {
+                        Text("Stop & Keep")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(OLEDTheme.coralAccent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(OLEDTheme.coralAccent.opacity(0.15), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
         .padding(18)
     }
 
-    // MARK: - Paused By iOS Interruption Recovery View
+    // MARK: - Paused States (User / iOS Interruption / Safety Originals Flush)
 
-    private var pausedByIOSView: some View {
-        VStack(spacing: 20) {
-            Spacer()
+    private func pausedStateView(reason: BatchPauseReason) -> some View {
+        let resumeNumber = min(max(1, engine.totalCount), engine.currentIndex + 1)
 
-            SweepBotView(mood: .idle, size: 140)
+        return ScrollView(showsIndicators: false) {
+            VStack(spacing: 18) {
+                Spacer(minLength: 10)
 
-            VStack(spacing: 8) {
-                Text("Wave Paused by iOS")
-                    .font(.title2.bold())
-                    .foregroundStyle(.white)
-                Text("iOS temporarily paused background encoding while another app was active. Tap below to resume the remaining \(remainingCount.formatted()) items cleanly.")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.65))
-                    .multilineTextAlignment(.center)
-            }
+                SweepBotView(mood: .idle, size: 126)
 
-            VStack(spacing: 12) {
-                Button {
-                    HapticsManager.shared.buttonTap()
-                    autoResumePausedWave()
-                } label: {
-                    Label("Resume Wave (\(remainingCount.formatted()) left)", systemImage: "play.fill")
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(.black)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 16)
-                        .background(OLEDTheme.cyanAccent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                VStack(spacing: 8) {
+                    Text(pausedHeadline(for: reason))
+                        .font(.title2.bold())
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+
+                    Text(pausedDescription(for: reason, resumeNumber: resumeNumber))
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.68))
+                        .multilineTextAlignment(.center)
                 }
-                .buttonStyle(.plain)
 
-                Button(role: .destructive) {
-                    cancelAndClearWave()
-                } label: {
-                    Text("Cancel & Clear Queue")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(OLEDTheme.coralAccent)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                // Progress Snapshot Card
+                VStack(spacing: 8) {
+                    HStack {
+                        Text("Progress")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.6))
+                        Spacer()
+                        Text("\(engine.completedCount.formatted()) / \(engine.totalCount.formatted())")
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                    }
+                    if engine.totalSavedBytes > 0 {
+                        HStack {
+                            Text("Net Saved So Far")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.6))
+                            Spacer()
+                            Text(ByteSizeFormatter.format(engine.totalSavedBytes))
+                                .font(.subheadline.weight(.bold).monospacedDigit())
+                                .foregroundStyle(OLEDTheme.emeraldAccent)
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
+                .padding(14)
+                .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
+
+                if let flushMsg = engine.flushStatusMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(OLEDTheme.emeraldAccent)
+                        Text(flushMsg)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity)
+                    .background(Color(red: 0.08, green: 0.12, blue: 0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+
+                VStack(spacing: 10) {
+                    // Show prominent Flush Originals button when paused for flush OR when many originals accumulated
+                    if engine.flushableOriginalsCount > 0 && !engine.hasFlushedCurrentOriginals {
+                        Button {
+                            HapticsManager.shared.buttonTap()
+                            Task { await engine.flushWaveOriginalsNow() }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "trash.fill")
+                                let sizeStr = engine.flushableOriginalsBytes > 0
+                                    ? " (\(ByteSizeFormatter.format(engine.flushableOriginalsBytes)))"
+                                    : " (\(engine.flushableOriginalsCount.formatted()))"
+                                Text("Flush Originals Now\(sizeStr)")
+                                    .font(.headline.weight(.bold).monospacedDigit())
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 15)
+                            .background(OLEDTheme.coralAccent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        HapticsManager.shared.buttonTap()
+                        engine.resumeCurrentBatchIfPaused()
+                    } label: {
+                        Label("Resume from #\(resumeNumber.formatted()) (\(engine.remainingCount.formatted()) left)", systemImage: "play.fill")
+                            .font(.headline.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.black)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 16)
+                            .background(OLEDTheme.cyanAccent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        HapticsManager.shared.buttonTap()
+                        engine.stopAndKeepProgress()
+                    } label: {
+                        Text("Finish Here & Keep Progress")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(role: .destructive) {
+                        HapticsManager.shared.buttonTap()
+                        engine.cancelAndClearQueue()
+                        if engine.completedCount == 0 {
+                            onFinishedAll()
+                            dismiss()
+                        }
+                    } label: {
+                        Text("Clear Unfinished Queue")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(OLEDTheme.coralAccent)
+                            .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            Spacer()
+            .padding(22)
         }
-        .padding(22)
     }
 
-    // MARK: - OLED Blackout Overlay (Includes Thermal Status)
+    private func pausedHeadline(for reason: BatchPauseReason) -> String {
+        switch reason {
+        case .pausedByUser:
+            return "Batch Paused"
+        case .pausedBySystem:
+            return "Shrinking Paused by iOS"
+        case .pausedForOriginalsFlush:
+            return "Checkpoint • Clear Originals"
+        case .interruptedCrashRecovery:
+            return "Resuming Interrupted Batch"
+        }
+    }
+
+    private func pausedDescription(for reason: BatchPauseReason, resumeNumber: Int) -> String {
+        switch reason {
+        case .pausedByUser:
+            return "Your progress is safely saved. Resume from item #\(resumeNumber.formatted()) whenever you're ready."
+        case .pausedBySystem:
+            return "iOS paused background video encoding to manage device resources. Zero completed items were lost — tap below to continue cleanly."
+        case .pausedForOriginalsFlush:
+            return "Auto-pause limit reached so temporary storage stays lean. Flush completed originals to Recently Deleted, then continue!"
+        case .interruptedCrashRecovery:
+            return "All completed items were saved safely on disk. Tap below to pick up right at item #\(resumeNumber.formatted())."
+        }
+    }
+
+    // MARK: - OLED Blackout Overlay (Pure `#000000`, Zero Heavy Animations!)
 
     private var oledBlackoutOverlay: some View {
-        let displayIndex = min(completedCount + 1, max(queueTotalCount, 1))
+        let displayIndex = min(engine.completedCount + 1, max(engine.totalCount, 1))
         return ZStack {
             Color.black.ignoresSafeArea()
 
             VStack(spacing: 10) {
-                if thermalGuard.isCoolingDown {
-                    Text("Cooling iPhone… (\(thermalGuard.cooldownSecondsRemaining)s)")
-                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                if engine.thermalGuard.isCoolingDown {
+                    Text("Cooling iPhone…")
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(OLEDTheme.amberAccent.opacity(0.55))
                 }
-                Text("Compressing \(displayIndex.formatted()) of \(queueTotalCount.formatted()) • \(ByteSizeFormatter.format(totalSavedBytes)) saved")
+                Text("Shrinking \(displayIndex.formatted()) of \(max(engine.totalCount, 1).formatted()) • \(ByteSizeFormatter.format(engine.totalSavedBytes)) saved")
                     .font(.subheadline.weight(.medium).monospacedDigit())
                     .foregroundStyle(Color.white.opacity(0.35))
                     .multilineTextAlignment(.center)
 
-                Text("Thermal: \(thermalGuard.statusLabel) • Tap anywhere to wake")
+                let etaBit = engine.formattedETA.map { " • \($0)" } ?? ""
+                Text("\(engine.liveStatusPillText)\(etaBit) • Tap anywhere to wake")
                     .font(.caption)
-                    .foregroundStyle(Color.white.opacity(0.25))
+                    .foregroundStyle(Color.white.opacity(0.24))
+                    .multilineTextAlignment(.center)
             }
             .padding(.horizontal, 28)
         }
@@ -405,19 +539,19 @@ struct ActiveWaveRunnerView: View {
         .onTapGesture { isBlackoutActive = false }
     }
 
-    // MARK: - Wave Victory View with Per-Wave Micro-Flush Button!
+    // MARK: - Wave Victory View with Per-Wave Micro-Flush Button
 
     private var waveVictoryView: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 18) {
                 VStack(spacing: 10) {
-                    SweepBotView(mood: .celebrating, size: 176)
+                    SweepBotView(mood: .celebrating, size: 170)
 
-                    Text("Wave Complete!")
+                    Text("Batch Complete!")
                         .font(.title2.bold())
                         .foregroundStyle(.white)
 
-                    Text("\(ByteSizeFormatter.formatHero(totalSavedBytes)) Net Saved")
+                    Text("\(ByteSizeFormatter.formatHero(engine.totalSavedBytes)) Net Saved")
                         .font(.system(.title, design: .rounded).weight(.heavy).monospacedDigit())
                         .foregroundStyle(
                             LinearGradient(
@@ -428,18 +562,22 @@ struct ActiveWaveRunnerView: View {
                         )
                         .contentTransition(.numericText())
 
-                    if totalBeforeBytes > 0 && totalAfterBytes > 0 {
-                        Text("\(ByteSizeFormatter.format(totalBeforeBytes)) → \(ByteSizeFormatter.format(totalAfterBytes))")
+                    if engine.totalBeforeBytes > 0 && engine.totalAfterBytes > 0 {
+                        Text("\(ByteSizeFormatter.format(engine.totalBeforeBytes)) → \(ByteSizeFormatter.format(engine.totalAfterBytes))")
                             .font(.subheadline.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.84))
                     }
 
                     HStack(spacing: 14) {
-                        Label("\(shrunkSuccessCount.formatted()) shrunk", systemImage: "checkmark.circle.fill")
+                        Label("\(engine.shrunkCount.formatted()) shrunk", systemImage: "checkmark.circle.fill")
                             .foregroundStyle(.white.opacity(0.88))
-                        if skippedCount > 0 {
-                            Label("\(skippedCount.formatted()) skipped", systemImage: "minus.circle")
+                        if engine.skippedCount > 0 {
+                            Label("\(engine.skippedCount.formatted()) skipped", systemImage: "minus.circle")
                                 .foregroundStyle(.white.opacity(0.58))
+                        }
+                        if engine.failedCount > 0 {
+                            Label("\(engine.failedCount.formatted()) failed", systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(OLEDTheme.amberAccent)
                         }
                     }
                     .font(.caption.weight(.semibold).monospacedDigit())
@@ -450,17 +588,18 @@ struct ActiveWaveRunnerView: View {
                 .background(Color(red: 0.075, green: 0.10, blue: 0.105), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(OLEDTheme.emeraldAccent.opacity(0.42), lineWidth: 1))
 
-                // PER-WAVE MICRO-FLUSH BUTTON (Prevents temporary storage bloat across waves!)
-                if !waveOriginalAssetIDs.isEmpty && !hasFlushedWaveOriginals {
+                // PER-WAVE MICRO-FLUSH BUTTON
+                if engine.flushableOriginalsCount > 0 && !engine.hasFlushedCurrentOriginals {
                     Button {
-                        flushWaveOriginalsNow()
+                        HapticsManager.shared.buttonTap()
+                        Task { await engine.flushWaveOriginalsNow() }
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "trash.fill")
-                            let sizeStr = flushableOriginalsBytes > 0
-                                ? " (\(ByteSizeFormatter.format(flushableOriginalsBytes)))"
-                                : " (\(waveOriginalAssetIDs.count))"
-                            Text("Flush Wave Originals Now\(sizeStr)")
+                            let sizeStr = engine.flushableOriginalsBytes > 0
+                                ? " (\(ByteSizeFormatter.format(engine.flushableOriginalsBytes)))"
+                                : " (\(engine.flushableOriginalsCount.formatted()))"
+                            Text("Flush Originals Now\(sizeStr)")
                                 .font(.headline.weight(.bold).monospacedDigit())
                         }
                         .foregroundStyle(.white)
@@ -469,7 +608,7 @@ struct ActiveWaveRunnerView: View {
                         .background(OLEDTheme.coralAccent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                } else if let flushStatusMessage {
+                } else if let flushStatusMessage = engine.flushStatusMessage {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(OLEDTheme.emeraldAccent)
@@ -484,10 +623,11 @@ struct ActiveWaveRunnerView: View {
 
                 Button {
                     HapticsManager.shared.buttonTap()
+                    engine.resetIdleIfDismissedAfterCompletion()
                     onFinishedAll()
                     dismiss()
                 } label: {
-                    Text("Back to Mission")
+                    Text("Done")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.black)
                         .frame(maxWidth: .infinity)
@@ -496,14 +636,15 @@ struct ActiveWaveRunnerView: View {
                 }
                 .buttonStyle(.plain)
 
-                if !processedRecords.isEmpty {
+                if !engine.recentRecords.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("WAVE RESULTS (TAP (i) FOR X-RAY)")
+                        let headerSuffix = engine.completedCount > 50 ? " (LAST 50)" : ""
+                        Text("RECENT RESULTS\(headerSuffix) • TAP (i) FOR X-RAY")
                             .font(.caption2.weight(.bold))
                             .tracking(0.7)
                             .foregroundStyle(.white.opacity(0.45))
 
-                        ForEach(processedRecords) { record in
+                        ForEach(engine.recentRecords.reversed()) { record in
                             recordRow(record)
                         }
                     }
@@ -580,410 +721,5 @@ struct ActiveWaveRunnerView: View {
         }
         .padding(11)
         .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
-    // MARK: - Execution Pipeline
-
-    private func startInitialExecution() {
-        if let resumed = launch.resumedQueueState {
-            runWave(from: resumed)
-        } else {
-            let settings = libraryStore.compressionSettings
-            let initial = PersistedBatchQueueState(
-                orderedAssetIDs: launch.assetIDs,
-                pendingAssetIDs: launch.assetIDs,
-                preset: settings.videoPreset,
-                photoPreset: settings.photoPreset,
-                includeLivePhotos: settings.includeLivePhotos,
-                targetAlbumID: launch.targetAlbumID,
-                scopeTitle: launch.title,
-                completedRecords: [],
-                totalSavedBytes: 0,
-                planID: launch.planID,
-                chunkID: launch.chunkID,
-                category: launch.category,
-                waveOriginalAssetIDs: [],
-                totalBeforeBytes: 0,
-                totalAfterBytes: 0,
-                settings: settings
-            )
-            runWave(from: initial)
-        }
-    }
-
-    private func autoResumePausedWave() {
-        guard isPausedByIOS, let state = activeQueueState, !state.pendingAssetIDs.isEmpty else { return }
-        runWave(from: state)
-    }
-
-    private func runWave(from initialState: PersistedBatchQueueState) {
-        queueTask?.cancel()
-        activeHandle.cancel()
-
-        activeQueueState = initialState
-        processedRecords = initialState.completedRecords
-        totalSavedBytes = initialState.totalSavedBytes
-        totalBeforeBytes = initialState.totalBeforeBytes
-        totalAfterBytes = initialState.totalAfterBytes
-        waveOriginalAssetIDs = initialState.waveOriginalAssetIDs
-        queueTotalCount = max(
-            initialState.orderedAssetIDs.count,
-            initialState.completedRecords.count + initialState.pendingAssetIDs.count
-        )
-
-        isPausedByIOS = false
-        isCompleted = false
-        isRunning = true
-        currentItemProgress = 0
-        currentPhaseLabel = "Preparing wave…"
-
-        UIApplication.shared.isIdleTimerDisabled = true
-        backgroundManager.startBatchSession(
-            totalCount: queueTotalCount,
-            completedCount: processedRecords.count,
-            savedBytes: totalSavedBytes
-        )
-
-        queueTask = Task { @MainActor in
-            var state = initialState
-            await queuePersistence.save(state)
-
-            var pausedByInterruption = false
-            var cancelledByUser = false
-
-            while let nextID = state.pendingAssetIDs.first {
-                if Task.isCancelled {
-                    cancelledByUser = true
-                    break
-                }
-
-                // Smart Thermal Cooldown Guard check cleanly between items
-                await thermalGuard.waitForSafeTemperatureIfNeeded(
-                    guardEnabled: state.settings.thermalCooldownGuard
-                )
-                if Task.isCancelled {
-                    cancelledByUser = true
-                    break
-                }
-
-                guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [nextID], options: nil).firstObject else {
-                    state.pendingAssetIDs.removeFirst()
-                    activeQueueState = state
-                    await queuePersistence.save(state)
-                    continue
-                }
-
-                let cachedMeta = libraryStore.cachedMetadata(for: nextID)
-                let knownBytes = cachedMeta?.fileSizeBytes ?? LibraryIndexEngine.computeAssetByteSize(asset)
-                let isScreenRec = libraryStore.isScreenRecording(asset)
-                let resTag = cachedMeta?.resolutionTag ?? (asset.mediaType == .video ? "Video" : "Photo")
-                let itemCategory: StorageCategory = {
-                    if isScreenRec { return .screenRecordings }
-                    if asset.mediaType == .video { return .videos }
-                    if asset.mediaSubtypes.contains(.photoScreenshot) { return .screenshots }
-                    return .photosAndRAW
-                }()
-
-                currentItemProgress = 0
-                currentItemMetaTag = "\(resTag) • \(knownBytes > 0 ? ByteSizeFormatter.format(knownBytes) : "iCloud")"
-                currentPhaseLabel = asset.mediaType == .video ? "Loading video…" : "Loading photo…"
-
-                let handle = CompressionCancellationHandle()
-                activeHandle = handle
-                let startedInBackground = (UIApplication.shared.applicationState != .active)
-
-                do {
-                    let record: PersistedBatchRecord
-
-                    if asset.mediaType == .video {
-                        let result = try await VideoCompressorService.compressWithSettings(
-                            phAsset: asset,
-                            settings: state.settings,
-                            isKnownScreenRecording: isScreenRec,
-                            targetAlbumID: state.targetAlbumID,
-                            knownOriginalBytes: knownBytes,
-                            cancellation: handle
-                        ) { progress in
-                            Task { @MainActor in
-                                switch progress {
-                                case .downloadingFromCloud(let p):
-                                    currentPhaseLabel = "Downloading video from iCloud…"
-                                    currentItemProgress = p * 0.4
-                                case .transcoding(let p):
-                                    currentPhaseLabel = isScreenRec ? "Shrinking Screen Recording (HEVC)…" : "Shrinking Video (HEVC)…"
-                                    currentItemProgress = 0.4 + p * 0.56
-                                case .savingToLibrary:
-                                    currentPhaseLabel = "Saving copy & preserving albums…"
-                                    currentItemProgress = 0.98
-                                }
-                            }
-                        }
-
-                        switch result {
-                        case .saved(let orig, let comp, let fps, _, _, let createdID):
-                            let saved = max(0, orig - comp)
-                            state.totalSavedBytes += saved
-                            state.totalBeforeBytes += orig
-                            state.totalAfterBytes += comp
-                            state.waveOriginalAssetIDs.append(nextID)
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                totalSavedBytes = state.totalSavedBytes
-                                totalBeforeBytes = state.totalBeforeBytes
-                                totalAfterBytes = state.totalAfterBytes
-                                waveOriginalAssetIDs = state.waveOriginalAssetIDs
-                            }
-                            libraryStore.recordCompressionSaved(
-                                originalAssetID: nextID,
-                                createdAssetID: createdID,
-                                category: itemCategory,
-                                originalBytes: orig,
-                                compressedBytes: comp,
-                                recordLedgerNow: false
-                            )
-                            libraryStore.queueAssetsForTrash([nextID])
-                            record = PersistedBatchRecord(
-                                id: nextID,
-                                resolutionTag: resTag,
-                                duration: asset.duration,
-                                mediaKind: .video,
-                                outcome: .saved(originalBytes: orig, compressedBytes: comp, fps: fps)
-                            )
-
-                        case .skipped(let reason, _, _):
-                            record = PersistedBatchRecord(
-                                id: nextID,
-                                resolutionTag: resTag,
-                                duration: asset.duration,
-                                mediaKind: .video,
-                                outcome: .skipped(reason: reason)
-                            )
-                        }
-                    } else {
-                        let result = try await PhotoCompressorService.compressAndSave(
-                            phAsset: asset,
-                            settings: state.settings,
-                            targetAlbumID: state.targetAlbumID,
-                            knownOriginalBytes: knownBytes,
-                            cancellation: handle
-                        ) { progress in
-                            Task { @MainActor in
-                                switch progress {
-                                case .downloadingFromCloud(let p):
-                                    currentPhaseLabel = "Downloading photo from iCloud…"
-                                    currentItemProgress = p * 0.5
-                                case .encoding:
-                                    currentPhaseLabel = "Encoding Display-P3 HEIC…"
-                                    currentItemProgress = 0.74
-                                case .savingToLibrary:
-                                    currentPhaseLabel = "Saving HEIC & organizing albums…"
-                                    currentItemProgress = 0.96
-                                }
-                            }
-                        }
-
-                        switch result {
-                        case .saved(let orig, let comp, _, _, let createdID):
-                            let saved = max(0, orig - comp)
-                            state.totalSavedBytes += saved
-                            state.totalBeforeBytes += orig
-                            state.totalAfterBytes += comp
-                            state.waveOriginalAssetIDs.append(nextID)
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                totalSavedBytes = state.totalSavedBytes
-                                totalBeforeBytes = state.totalBeforeBytes
-                                totalAfterBytes = state.totalAfterBytes
-                                waveOriginalAssetIDs = state.waveOriginalAssetIDs
-                            }
-                            libraryStore.recordCompressionSaved(
-                                originalAssetID: nextID,
-                                createdAssetID: createdID,
-                                category: itemCategory,
-                                originalBytes: orig,
-                                compressedBytes: comp,
-                                recordLedgerNow: false
-                            )
-                            libraryStore.queueAssetsForTrash([nextID])
-                            record = PersistedBatchRecord(
-                                id: nextID,
-                                resolutionTag: resTag,
-                                duration: 0,
-                                mediaKind: .photo,
-                                outcome: .saved(originalBytes: orig, compressedBytes: comp, fps: 0)
-                            )
-
-                        case .skipped(let reason, _, _):
-                            record = PersistedBatchRecord(
-                                id: nextID,
-                                resolutionTag: resTag,
-                                duration: 0,
-                                mediaKind: .photo,
-                                outcome: .skipped(reason: reason)
-                            )
-                        }
-                    }
-
-                    state.pendingAssetIDs.removeFirst()
-                    state.completedRecords.append(record)
-                    processedRecords = state.completedRecords
-                    activeQueueState = state
-
-                    await queuePersistence.save(state)
-                    backgroundManager.updateProgress(
-                        completedCount: state.completedRecords.count,
-                        totalCount: queueTotalCount,
-                        savedBytes: state.totalSavedBytes
-                    )
-
-                    if let pid = state.planID, let cid = state.chunkID, !state.pendingAssetIDs.isEmpty {
-                        await libraryStore.wavePlanStore.updateChunkStatus(
-                            planID: pid,
-                            chunkID: cid,
-                            status: .paused(completedCount: state.completedRecords.count)
-                        )
-                    }
-                } catch is CancellationError {
-                    cancelledByUser = true
-                    break
-                } catch {
-                    let appNotActive = startedInBackground || (UIApplication.shared.applicationState != .active)
-                    if BatchQueuePersistenceStore.isRecoverableBackgroundInterruption(
-                        error,
-                        appWasBackgrounded: appNotActive
-                    ) {
-                        pausedByInterruption = true
-                        activeQueueState = state
-                        await queuePersistence.save(state)
-                        backgroundManager.notifyBatchPausedByIOS(remainingCount: state.pendingAssetIDs.count)
-                        break
-                    }
-
-                    let failRec = PersistedBatchRecord(
-                        id: nextID,
-                        resolutionTag: resTag,
-                        duration: asset.mediaType == .video ? asset.duration : 0,
-                        mediaKind: asset.mediaType == .video ? .video : .photo,
-                        outcome: .failed(message: error.localizedDescription)
-                    )
-                    state.pendingAssetIDs.removeFirst()
-                    state.completedRecords.append(failRec)
-                    processedRecords = state.completedRecords
-                    activeQueueState = state
-                    await queuePersistence.save(state)
-                }
-            }
-
-            UIApplication.shared.isIdleTimerDisabled = false
-            isBlackoutActive = false
-            isRunning = false
-
-            if pausedByInterruption {
-                isPausedByIOS = true
-                backgroundManager.stopBatchSession(succeeded: false)
-                await libraryStore.refreshUnfinishedBatchQueue()
-            } else if cancelledByUser {
-                backgroundManager.stopBatchSession(succeeded: false)
-                await libraryStore.refreshUnfinishedBatchQueue()
-            } else {
-                await queuePersistence.clear()
-                activeQueueState = nil
-                isCompleted = true
-                backgroundManager.stopBatchSession(succeeded: true)
-                await libraryStore.refreshUnfinishedBatchQueue()
-
-                let shrunk = state.completedRecords.filter {
-                    if case .saved = $0.outcome { return true }
-                    return false
-                }.count
-                let skipped = state.completedRecords.filter {
-                    if case .skipped = $0.outcome { return true }
-                    return false
-                }.count
-
-                if let pid = state.planID, let cid = state.chunkID {
-                    await libraryStore.wavePlanStore.updateChunkStatus(
-                        planID: pid,
-                        chunkID: cid,
-                        status: .completed(shrunkCount: shrunk, skippedCount: skipped, savedBytes: state.totalSavedBytes)
-                    )
-                }
-
-                if shrunk > 0 && state.totalSavedBytes > 0 {
-                    libraryStore.recordBatchWaveLedgerEntry(
-                        title: state.scopeTitle ?? "Wave Shrink",
-                        category: state.category,
-                        itemCount: shrunk,
-                        beforeBytes: state.totalBeforeBytes,
-                        afterBytes: state.totalAfterBytes
-                    )
-                    HapticsManager.shared.celebrationSequence()
-                }
-
-                backgroundManager.notifyWaveCompletedIfBackgrounded(
-                    waveTitle: state.scopeTitle ?? "Wave",
-                    shrunkCount: shrunk,
-                    savedBytes: state.totalSavedBytes
-                )
-            }
-        }
-    }
-
-    private func flushWaveOriginalsNow() {
-        guard !waveOriginalAssetIDs.isEmpty, !hasFlushedWaveOriginals else { return }
-        HapticsManager.shared.buttonTap()
-        let idsToDelete = waveOriginalAssetIDs
-        Task {
-            let outcome = await libraryStore.deleteSpecificAssets(
-                idsToDelete,
-                ledgerTitle: "Wave Originals Flush"
-            )
-            switch outcome {
-            case .deleted(let count, let diskBytes, _, _):
-                hasFlushedWaveOriginals = true
-                let sizeStr = diskBytes > 0 ? " (\(ByteSizeFormatter.format(diskBytes)))" : ""
-                flushStatusMessage = "Flushed \(count) wave originals\(sizeStr) to Recently Deleted! Net savings counted once."
-                HapticsManager.shared.celebrationSequence()
-            case .nothingToDelete:
-                hasFlushedWaveOriginals = true
-                flushStatusMessage = "Wave originals already cleared."
-            case .cancelled:
-                break
-            case .failed(let err):
-                flushStatusMessage = "Could not flush originals: \(err)"
-            }
-        }
-    }
-
-    private func stopKeepingPersistence() {
-        activeHandle.cancel()
-        queueTask?.cancel()
-        queueTask = nil
-        UIApplication.shared.isIdleTimerDisabled = false
-        isBlackoutActive = false
-        isRunning = false
-        backgroundManager.stopBatchSession(succeeded: false)
-    }
-
-    private func cancelAndClearWave() {
-        HapticsManager.shared.buttonTap()
-        activeHandle.cancel()
-        queueTask?.cancel()
-        queueTask = nil
-        UIApplication.shared.isIdleTimerDisabled = false
-        isBlackoutActive = false
-        isRunning = false
-        isPausedByIOS = false
-        activeQueueState = nil
-        backgroundManager.stopBatchSession(succeeded: false)
-
-        Task {
-            await queuePersistence.clear()
-            await libraryStore.refreshUnfinishedBatchQueue()
-        }
-        if !processedRecords.isEmpty {
-            isCompleted = true
-        } else {
-            onFinishedAll()
-            dismiss()
-        }
     }
 }

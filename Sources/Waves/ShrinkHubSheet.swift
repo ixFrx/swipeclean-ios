@@ -13,7 +13,32 @@ private enum ShrinkHubMode: String, CaseIterable, Identifiable {
     }
 }
 
-private enum WavePresetChip: Equatable {
+/// Explicit single-source-of-truth selection enum for Quick-Select chips.
+/// Guarantees ONLY ONE chip can ever highlight at a time (e.g., tapping `25%` when 25% == 100
+/// highlights ONLY `25%`, never `100`; tapping `All` when total == 50 highlights ONLY `All`).
+enum QuickSelectChoice: Hashable, Equatable {
+    case count(Int)      // e.g. 10, 50, 100, 250, 500
+    case percent(Int)    // e.g. 10, 20, 25, 50
+    case all
+    case custom(Int)
+
+    func resolvedCount(total: Int) -> Int {
+        guard total > 0 else { return 0 }
+        switch self {
+        case .count(let n):
+            return min(max(1, n), total)
+        case .percent(let pct):
+            let computed = Int((Double(total) * (Double(pct) / 100.0)).rounded())
+            return min(max(1, computed), total)
+        case .all:
+            return total
+        case .custom(let n):
+            return min(max(1, n), total)
+        }
+    }
+}
+
+private enum WavePresetChip: Hashable, Equatable {
     case percent(Int)
     case count(Int)
     case storageGB(Double)
@@ -30,8 +55,11 @@ private enum WavePresetChip: Equatable {
 
 /// Unified, plain-English **Shrink Hub Sheet** opened by tapping the primary accent button
 /// inside `BucketDetailView`. Combines **Quick Shrink** and **Split Into Waves (Divide & Conquer)**
-/// cleanly under one 2-segment switcher, with media-type-accurate quality controls and
-/// crystal-clear `Current Size → Est. After Size (save ~X)` previews.
+/// cleanly under one 2-segment switcher, with:
+/// - Exact single-selection `QuickSelectChoice` chips (zero multi-chip highlighting!)
+/// - **Compression Pace** selector (`Steady` Recommended vs `Fast`, auto-defaulting to `Steady` for large batches)
+/// - Media-type-accurate collapsible Quality & Safety settings (including optional auto-pause originals flush)
+/// - Crystal-clear `Current Size → Est. After Size (save ~X)` previews.
 struct ShrinkHubSheet: View {
     let bucket: MediaBucket
     let assetIDs: [String]
@@ -41,14 +69,18 @@ struct ShrinkHubSheet: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    @State private var backgroundManager = BatchBackgroundManager()
+    @State private var backgroundManager = BatchBackgroundManager.shared
     @State private var mode: ShrinkHubMode = .quickShrink
 
-    // Quick Shrink state
-    @State private var selectedCount: Int = 50
+    // Quick Shrink state (explicit single source of truth!)
+    @State private var selectedChoice: QuickSelectChoice = .count(50)
     @State private var skipAlreadyShrunk: Bool = true
     @State private var sortedEligibleIDs: [String] = []
     @State private var isPreparingEligible = true
+
+    // Compression Pace state
+    @State private var selectedPace: CompressionPaceMode = CompressionPaceMode.loadPersistedPreference()
+    @State private var userExplicitlyChosePaceInSession = false
 
     // Split Into Waves state
     @State private var waveChip: WavePresetChip = .count(100)
@@ -65,6 +97,8 @@ struct ShrinkHubSheet: View {
     @State private var customWaveCountText = ""
     @State private var activeLaunch: ActiveWaveLaunch?
 
+    private static let presetQuickCounts = [10, 50, 100, 250, 500]
+
     init(
         bucket: MediaBucket,
         assetIDs: [String],
@@ -79,8 +113,21 @@ struct ShrinkHubSheet: View {
         self.onDidFinishWork = onDidFinishWork
     }
 
+    private var isVideoHeavyScope: Bool {
+        mediaScope == .videosOnly || mediaScope == .screenRecordingsOnly
+    }
+
+    private var resolvedQuickCount: Int {
+        selectedChoice.resolvedCount(total: sortedEligibleIDs.count)
+    }
+
     private var effectiveSelectedIDs: [String] {
-        Array(sortedEligibleIDs.prefix(min(selectedCount, sortedEligibleIDs.count)))
+        Array(sortedEligibleIDs.prefix(resolvedQuickCount))
+    }
+
+    private var isLargeBatchSelected: Bool {
+        let count = mode == .quickShrink ? resolvedQuickCount : sortedEligibleIDs.count
+        return isVideoHeavyScope ? (count > 50) : (count > 200)
     }
 
     private var quickEstimate: (currentBytes: Int64, estimatedSaveBytes: Int64) {
@@ -110,6 +157,18 @@ struct ShrinkHubSheet: View {
             set: { newVal in
                 var copy = libraryStore.compressionSettings
                 copy.thermalCooldownGuard = newVal
+                libraryStore.updateCompressionSettings(copy)
+            }
+        )
+    }
+
+    private var autoPauseFlushBinding: Binding<AutoPauseFlushInterval> {
+        Binding(
+            get: { libraryStore.compressionSettings.autoPauseFlushInterval },
+            set: { newVal in
+                HapticsManager.shared.buttonTap()
+                var copy = libraryStore.compressionSettings
+                copy.autoPauseFlushInterval = newVal
                 libraryStore.updateCompressionSettings(copy)
             }
         )
@@ -170,11 +229,13 @@ struct ShrinkHubSheet: View {
         .preferredColorScheme(.dark)
         .presentationDetents([.large])
         .alert("Custom Item Count", isPresented: $showCustomQuickCountAlert) {
-            TextField("e.g. 150", text: $customQuickCountText)
+            TextField("e.g. 320", text: $customQuickCountText)
                 .keyboardType(.numberPad)
             Button("Apply") {
                 if let val = Int(customQuickCountText.trimmingCharacters(in: .whitespacesAndNewlines)), val > 0 {
-                    selectedCount = min(val, max(1, sortedEligibleIDs.count))
+                    let clamped = min(val, max(1, sortedEligibleIDs.count))
+                    selectedChoice = .custom(clamped)
+                    applyRecommendedPaceIfNotOverridden()
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -219,6 +280,7 @@ struct ShrinkHubSheet: View {
         }
         .task {
             skipAlreadyShrunk = libraryStore.compressionSettings.excludeAlreadyShrunkByDefault
+            selectedPace = libraryStore.compressionSettings.paceMode
             await prepareQuickShrinkList()
             await initializeWavePlan()
         }
@@ -228,20 +290,132 @@ struct ShrinkHubSheet: View {
                 await buildWavePlan()
             }
         }
+        .onChange(of: selectedChoice) { _, _ in
+            applyRecommendedPaceIfNotOverridden()
+        }
+    }
+
+    // MARK: - Compression Pace Selector (Shared in BOTH Quick Shrink & Split Into Waves)
+
+    private var compressionPaceCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Compression Pace")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.white)
+                Spacer()
+                if isLargeBatchSelected && selectedPace == .steady {
+                    Text("Auto-selected for large batch")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(OLEDTheme.emeraldAccent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(OLEDTheme.emeraldAccent.opacity(0.14), in: Capsule())
+                }
+            }
+
+            HStack(spacing: 10) {
+                paceOptionCard(
+                    pace: .steady,
+                    title: "Steady",
+                    badge: "Recommended",
+                    detail: "Cooler & safer • Smart breathers"
+                )
+                paceOptionCard(
+                    pace: .fast,
+                    title: "Fast",
+                    badge: "Full Speed",
+                    detail: "Best for small 10–50 batches"
+                )
+            }
+        }
+        .padding(14)
+        .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
+    }
+
+    private func paceOptionCard(
+        pace: CompressionPaceMode,
+        title: String,
+        badge: String,
+        detail: String
+    ) -> some View {
+        let isSelected = (selectedPace == pace)
+        let accent = (pace == .steady) ? OLEDTheme.emeraldAccent : OLEDTheme.cyanAccent
+
+        return Button {
+            HapticsManager.shared.buttonTap()
+            selectedPace = pace
+            userExplicitlyChosePaceInSession = true
+            pace.persistToUserDefaults()
+            var copy = libraryStore.compressionSettings
+            copy.paceMode = pace
+            libraryStore.updateCompressionSettings(copy)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: pace.systemImage)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(isSelected ? accent : .white.opacity(0.6))
+                    Text(title)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                    Spacer(minLength: 0)
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.subheadline)
+                        .foregroundStyle(isSelected ? accent : .white.opacity(0.28))
+                }
+
+                Text(badge)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(isSelected ? accent : .white.opacity(0.55))
+
+                Text(detail)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.60))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(11)
+            .background(
+                isSelected ? accent.opacity(0.14) : OLEDTheme.elevatedSurface,
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(isSelected ? accent.opacity(0.65) : Color.white.opacity(0.06), lineWidth: 1.1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Tab 1: Quick Shrink
 
     private var quickShrinkContent: some View {
         let total = max(0, sortedEligibleIDs.count)
-        let quarter = max(1, Int((Double(max(1, total)) * 0.25).rounded()))
+        let quarter = QuickSelectChoice.percent(25).resolvedCount(total: total)
         let count = effectiveSelectedIDs.count
         let noun = bucket.itemNoun(count: count, scope: mediaScope)
         let est = quickEstimate
         let estAfter = max(0, est.currentBytes - est.estimatedSaveBytes)
 
+        // Only show fixed-count chips that are <= total (never show 500 on a 42-item bucket!)
+        let visibleCountChips = Self.presetQuickCounts.filter { $0 <= total }
+        let customLabel: String = {
+            if case .custom(let n) = selectedChoice {
+                return "Custom: \(n.formatted())"
+            }
+            return "Custom…"
+        }()
+        let isCustomSelected: Bool = {
+            if case .custom = selectedChoice { return true }
+            return false
+        }()
+
         return VStack(alignment: .leading, spacing: 16) {
-            // How many items picker
+            // How many items picker (STRICT single-selection via QuickSelectChoice enum equality!)
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("How many largest items?")
@@ -253,27 +427,41 @@ struct ShrinkHubSheet: View {
                         .foregroundStyle(.white.opacity(0.55))
                 }
 
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 82), spacing: 8)], spacing: 8) {
-                    quickCountChip("10", count: min(10, total), disabled: total == 0)
-                    quickCountChip("50", count: min(50, total), disabled: total == 0)
-                    quickCountChip("100", count: min(100, total), disabled: total == 0)
-                    quickCountChip("250", count: min(250, total), disabled: total == 0)
-                    quickCountChip("500", count: min(500, total), disabled: total == 0)
-                    quickCountChip("25% (\(quarter))", count: min(quarter, total), disabled: total == 0)
-                    quickCountChip("All (\(total.formatted()))", count: total, disabled: total == 0)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 8) {
+                    ForEach(visibleCountChips, id: \.self) { n in
+                        quickChoiceChip("\(n.formatted())", choice: .count(n), disabled: total == 0)
+                    }
+
+                    if total >= 4 {
+                        quickChoiceChip("25% (\(quarter.formatted()))", choice: .percent(25), disabled: total == 0)
+                    }
+
+                    quickChoiceChip("All (\(total.formatted()))", choice: .all, disabled: total == 0)
 
                     Button {
                         HapticsManager.shared.buttonTap()
-                        customQuickCountText = "\(selectedCount)"
+                        customQuickCountText = "\(resolvedQuickCount)"
                         showCustomQuickCountAlert = true
                     } label: {
-                        Text("Custom…")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(OLEDTheme.cyanAccent)
+                        Text(customLabel)
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(isCustomSelected ? .black : OLEDTheme.cyanAccent)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.80)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
-                            .background(OLEDTheme.cyanAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(OLEDTheme.cyanAccent.opacity(0.38), lineWidth: 0.9))
+                            .padding(.horizontal, 6)
+                            .background(
+                                isCustomSelected ? OLEDTheme.emeraldAccent : OLEDTheme.cyanAccent.opacity(0.14),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(
+                                        isCustomSelected ? Color.clear : OLEDTheme.cyanAccent.opacity(0.38),
+                                        lineWidth: 0.9
+                                    )
+                            )
                     }
                     .buttonStyle(.plain)
                     .disabled(total == 0)
@@ -282,6 +470,9 @@ struct ShrinkHubSheet: View {
             .padding(14)
             .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
+
+            // Compression Pace Selector (Steady Recommended vs Fast)
+            compressionPaceCard
 
             // Skip already shrunk toggle
             Toggle(isOn: $skipAlreadyShrunk) {
@@ -299,7 +490,7 @@ struct ShrinkHubSheet: View {
             .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
 
-            // Media-type-aware collapsible Quality Settings
+            // Media-type-aware collapsible Quality & Safety Settings
             collapsibleQualityCard
 
             // Crystal-clear Before -> Est. After Savings Card + CTA
@@ -351,11 +542,12 @@ struct ShrinkHubSheet: View {
         }
     }
 
-    private func quickCountChip(_ title: String, count: Int, disabled: Bool) -> some View {
-        let active = !disabled && selectedCount == count && count > 0
+    /// Highlights IF AND ONLY IF `selectedChoice == choice` — impossible for two chips to highlight together!
+    private func quickChoiceChip(_ title: String, choice: QuickSelectChoice, disabled: Bool) -> some View {
+        let active = !disabled && (selectedChoice == choice)
         return Button {
             HapticsManager.shared.buttonTap()
-            selectedCount = count
+            selectedChoice = choice
         } label: {
             Text(title)
                 .font(.caption.weight(.bold).monospacedDigit())
@@ -374,8 +566,18 @@ struct ShrinkHubSheet: View {
     // MARK: - Tab 2: Split Into Waves (Divide & Conquer)
 
     private var splitIntoWavesContent: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            // 1-tap Split Chips
+        let eligibleTotal = sortedEligibleIDs.count
+        let customWaveLabel: String = {
+            if case .customCount(let n) = waveChip { return "Custom: \(n.formatted())" }
+            return "Custom…"
+        }()
+        let isCustomWaveSelected: Bool = {
+            if case .customCount = waveChip { return true }
+            return false
+        }()
+
+        return VStack(alignment: .leading, spacing: 16) {
+            // 1-tap Split Chips (explicit WavePresetChip equality!)
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text("Wave Size")
@@ -415,26 +617,30 @@ struct ShrinkHubSheet: View {
                         waveChipButton("10%", chip: .percent(10))
                         waveChipButton("20%", chip: .percent(20))
                         waveChipButton("25%", chip: .percent(25))
-                        waveChipButton("100 items", chip: .count(100))
-                        waveChipButton("250 items", chip: .count(250))
+                        if eligibleTotal == 0 || eligibleTotal >= 100 {
+                            waveChipButton("100 items", chip: .count(100))
+                        }
+                        if eligibleTotal == 0 || eligibleTotal >= 250 {
+                            waveChipButton("250 items", chip: .count(250))
+                        }
                         waveChipButton("5 GB / wave", chip: .storageGB(5.0))
 
                         Button {
                             HapticsManager.shared.buttonTap()
-                            customWaveCountText = ""
+                            if case .customCount(let n) = waveChip {
+                                customWaveCountText = "\(n)"
+                            } else {
+                                customWaveCountText = ""
+                            }
                             showCustomWaveCountAlert = true
                         } label: {
-                            let isCustom: Bool = {
-                                if case .customCount = waveChip { return true }
-                                return false
-                            }()
-                            Text("Custom…")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(isCustom ? .black : OLEDTheme.cyanAccent)
+                            Text(customWaveLabel)
+                                .font(.caption.weight(.bold).monospacedDigit())
+                                .foregroundStyle(isCustomWaveSelected ? .black : OLEDTheme.cyanAccent)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
                                 .background(
-                                    isCustom ? OLEDTheme.cyanAccent : OLEDTheme.cyanAccent.opacity(0.14),
+                                    isCustomWaveSelected ? OLEDTheme.cyanAccent : OLEDTheme.cyanAccent.opacity(0.14),
                                     in: Capsule()
                                 )
                         }
@@ -466,6 +672,9 @@ struct ShrinkHubSheet: View {
             .padding(14)
             .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
+
+            // Compression Pace Selector inside Waves tab too!
+            compressionPaceCard
 
             collapsibleQualityCard
 
@@ -586,7 +795,7 @@ struct ShrinkHubSheet: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Media-Type-Aware Collapsible Quality Settings Card
+    // MARK: - Media-Type-Aware Collapsible Quality & Safety Card
 
     private var collapsibleQualityCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -601,7 +810,7 @@ struct ShrinkHubSheet: View {
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(OLEDTheme.cyanAccent)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Quality Settings")
+                        Text("Quality & Safety")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                         Text(libraryStore.compressionSettings.summaryTag(for: mediaScope))
@@ -696,6 +905,26 @@ struct ShrinkHubSheet: View {
                     .tint(OLEDTheme.coralAccent)
                 }
 
+                Divider().background(Color.white.opacity(0.08))
+
+                // Optional Safe Auto-Stop Limit to prevent filling temporary phone storage on huge batches
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Pause & Prompt to Flush Originals")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+
+                    Picker("Auto-Pause Flush", selection: autoPauseFlushBinding) {
+                        ForEach(AutoPauseFlushInterval.allCases) { interval in
+                            Text(interval.title).tag(interval)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    Text("Prevents temporary storage from filling up during huge multi-thousand-item batches.")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.52))
+                }
+
                 Button {
                     HapticsManager.shared.buttonTap()
                     showFullTuningSheet = true
@@ -733,10 +962,42 @@ struct ShrinkHubSheet: View {
         }.value
 
         sortedEligibleIDs = sorted
-        if selectedCount > sorted.count || selectedCount <= 0 {
-            selectedCount = min(50, sorted.count)
-        }
+        normalizeSelectedChoice(forTotal: sorted.count)
+        applyRecommendedPaceIfNotOverridden()
         isPreparingEligible = false
+    }
+
+    private func normalizeSelectedChoice(forTotal total: Int) {
+        guard total > 0 else {
+            selectedChoice = .all
+            return
+        }
+        switch selectedChoice {
+        case .count(let n) where n > total:
+            if total >= 50 {
+                selectedChoice = .count(50)
+            } else if total >= 10 {
+                selectedChoice = .count(10)
+            } else {
+                selectedChoice = .all
+            }
+        case .custom(let n) where n > total:
+            selectedChoice = .custom(total)
+        case .percent where total < 4:
+            selectedChoice = .all
+        default:
+            break
+        }
+    }
+
+    private func applyRecommendedPaceIfNotOverridden() {
+        guard !userExplicitlyChosePaceInSession else { return }
+        let selectedItemsCount = resolvedQuickCount
+        if isVideoHeavyScope ? (selectedItemsCount > 50) : (selectedItemsCount > 200) {
+            selectedPace = .steady
+        } else {
+            selectedPace = CompressionPaceMode.loadPersistedPreference()
+        }
     }
 
     private func initializeWavePlan() async {
@@ -786,20 +1047,25 @@ struct ShrinkHubSheet: View {
             category: bucket.bucketKind.defaultStorageCategory,
             targetAlbumID: bucket.albumIdentifier,
             planID: nil,
-            chunkID: nil
+            chunkID: nil,
+            paceModeOverride: selectedPace
         )
     }
 
     private func launchWave(chunk: WaveChunk, plan: WavePlan) {
         HapticsManager.shared.buttonTap()
         Task { await libraryStore.wavePlanStore.savePlan(plan) }
+        let paceForChunk: CompressionPaceMode = userExplicitlyChosePaceInSession
+            ? selectedPace
+            : CompressionPaceMode.recommended(forItemCount: chunk.assetIDs.count, isVideoHeavy: isVideoHeavyScope)
         activeLaunch = ActiveWaveLaunch(
             title: "\(bucket.title) • \(chunk.title)",
             assetIDs: chunk.assetIDs,
             category: plan.category,
             targetAlbumID: plan.targetAlbumID,
             planID: plan.id,
-            chunkID: chunk.id
+            chunkID: chunk.id,
+            paceModeOverride: paceForChunk
         )
     }
 }

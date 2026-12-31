@@ -95,6 +95,7 @@ final class PhotoLibraryStore {
     private(set) var indexRevision: Int = 0
     private(set) var isInitialized: Bool = false
     private(set) var isPerformingDeletion: Bool = false
+    private(set) var isBatchRunning: Bool = false
 
     // Background LibraryIndexEngine progress (non-blocking — Home renders immediately in <0.5s!)
     private(set) var isIndexingLibrary: Bool = false
@@ -144,6 +145,8 @@ final class PhotoLibraryStore {
     @ObservationIgnored private var indexingTask: Task<Void, Never>?
     @ObservationIgnored private var bannerDismissTask: Task<Void, Never>?
     @ObservationIgnored private var isRegisteredObserver = false
+    @ObservationIgnored private var needsPostBatchRefresh = false
+    @ObservationIgnored private var batchDirtyPersistenceCounter = 0
 
     // MARK: - Computed Properties
 
@@ -241,6 +244,9 @@ final class PhotoLibraryStore {
         }
 
         refreshAuthorizationStatus()
+        Task.detached(priority: .utility) {
+            await BatchTempFileCleaner.sweepStaleTempFiles()
+        }
         if hasPhotoAccess {
             registerChangeObserverIfNeeded()
             refreshQuickBucketCounts()
@@ -248,6 +254,36 @@ final class PhotoLibraryStore {
             Task {
                 await hydrateMissingTrashQueueSizes()
                 await pruneExternallyDeletedIDsIfAuthorized()
+            }
+        }
+    }
+
+    /// Pauses `PHPhotoLibraryChangeObserver` structural refreshes and `LibraryIndexEngine` full re-scans
+    /// while a Wave / Batch Shrink job is actively running, preventing 190+ PhotoKit IPC & SwiftUI diff
+    /// storms during massive video runs. Runs ONE single clean debounced refresh once the batch stops.
+    func setBatchRunning(_ running: Bool) {
+        guard isBatchRunning != running else { return }
+        isBatchRunning = running
+
+        if running {
+            // Pause any active heavy library indexing pass so VideoToolbox gets uninterrupted RAM & CPU
+            if isIndexingLibrary {
+                indexingTask?.cancel()
+                indexingTask = nil
+                isIndexingLibrary = false
+            }
+            debouncedChangeTask?.cancel()
+            debouncedChangeTask = nil
+            batchDirtyPersistenceCounter = 0
+        } else {
+            // Flush any pending coalesced state immediately on batch pause/stop/complete
+            if batchDirtyPersistenceCounter > 0 {
+                batchDirtyPersistenceCounter = 0
+                schedulePersistence()
+            }
+            if needsPostBatchRefresh {
+                needsPostBatchRefresh = false
+                scheduleDebouncedStructuralRefresh(delayNanoseconds: 600_000_000)
             }
         }
     }
@@ -277,6 +313,7 @@ final class PhotoLibraryStore {
     func updateCompressionSettings(_ settings: CompressionSettings) {
         guard compressionSettings != settings else { return }
         compressionSettings = settings
+        settings.paceMode.persistToUserDefaults()
         schedulePersistence()
     }
 
@@ -336,8 +373,14 @@ final class PhotoLibraryStore {
     }
 
     /// 300ms-debounced handler ignoring iCloud download metadata updates (`changedIndexes` only)
-    /// so massive deletions or background edits never cause UI stutter or reset Shuffle decks.
+    /// AND pausing ALL heavy re-scans/UI diffs while `isBatchRunning` is true so 190+ compressed
+    /// video saves never trigger 190+ PhotoKit IPC & SwiftUI refresh storms.
     private func handleExternalLibraryChange(_ change: PHChange) {
+        if isBatchRunning {
+            needsPostBatchRefresh = true
+            return
+        }
+
         let previousStatus = authorizationStatus
         refreshAuthorizationStatus()
         guard hasPhotoAccess else { return }
@@ -367,15 +410,15 @@ final class PhotoLibraryStore {
         scheduleDebouncedStructuralRefresh()
     }
 
-    private func scheduleDebouncedStructuralRefresh() {
+    private func scheduleDebouncedStructuralRefresh(delayNanoseconds: UInt64 = 300_000_000) {
         debouncedChangeTask?.cancel()
         debouncedChangeTask = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(nanoseconds: 300_000_000)
+                try await Task.sleep(nanoseconds: delayNanoseconds)
             } catch {
                 return
             }
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, !self.isBatchRunning else { return }
             self.bucketDetailCache.removeAll()
             self.refreshQuickBucketCounts()
             self.libraryChangeRevision += 1
@@ -386,7 +429,7 @@ final class PhotoLibraryStore {
     // MARK: - Background Library Indexing & Instant Counts
 
     func startBackgroundLibraryIndex(force: Bool = false) {
-        guard hasPhotoAccess else { return }
+        guard hasPhotoAccess, !isBatchRunning else { return }
         if isIndexingLibrary && !force { return }
         indexingTask?.cancel()
         isIndexingLibrary = true
@@ -1319,17 +1362,36 @@ final class PhotoLibraryStore {
 
     // MARK: - Trash Queue & Native Batch Deletion (Zero Double-Counting!)
 
-    func queueAssetsForTrash(_ assetIDs: [String]) {
+    func queueAssetsForTrash(_ assetIDs: [String], deferPersistenceIfBatchRunning: Bool = false) {
         var addedAny = false
+        var addedBytes: Int64 = 0
+        var hasUnknownSize = false
+
         for id in assetIDs where !trashQueueSet.contains(id) {
             trashQueueSet.insert(id)
             trashQueueOrder.append(id)
             addedAny = true
+            if let size = metadataByID[id]?.fileSizeBytes, size > 0 {
+                addedBytes += size
+            } else {
+                hasUnknownSize = true
+            }
         }
         guard addedAny else { return }
-        recomputeTrashQueueBytes()
-        schedulePersistence()
-        Task { await hydrateMissingTrashQueueSizes() }
+        trashQueueTotalBytes += addedBytes
+
+        if deferPersistenceIfBatchRunning && isBatchRunning {
+            batchDirtyPersistenceCounter += 1
+            if batchDirtyPersistenceCounter >= 10 {
+                batchDirtyPersistenceCounter = 0
+                schedulePersistence()
+            }
+        } else {
+            schedulePersistence()
+            if hasUnknownSize {
+                Task { await hydrateMissingTrashQueueSizes() }
+            }
+        }
     }
 
     func removeFromTrashQueue(assetID: String, persist: Bool = true) {
@@ -1530,7 +1592,8 @@ final class PhotoLibraryStore {
         originalBytes: Int64,
         compressedBytes: Int64,
         recordLedgerNow: Bool = true,
-        ledgerTitle: String? = nil
+        ledgerTitle: String? = nil,
+        deferPersistenceIfBatchRunning: Bool = false
     ) {
         let netSaved = max(0, originalBytes - compressedBytes)
         if let createdAssetID, !createdAssetID.isEmpty, compressionSettings.recordCompressedIDs {
@@ -1556,7 +1619,16 @@ final class PhotoLibraryStore {
                 )
             )
         }
-        schedulePersistence()
+
+        if deferPersistenceIfBatchRunning && isBatchRunning {
+            batchDirtyPersistenceCounter += 1
+            if batchDirtyPersistenceCounter >= 10 {
+                batchDirtyPersistenceCounter = 0
+                schedulePersistence()
+            }
+        } else {
+            schedulePersistence()
+        }
     }
 
     /// Appends a single consolidated Cleanup History Ledger row when a Wave or Batch Shrink finishes.

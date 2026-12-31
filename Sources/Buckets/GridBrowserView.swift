@@ -18,6 +18,11 @@ private enum GridSortMode: String, CaseIterable, Identifiable {
     }
 }
 
+private enum GridQuickSelectChoice: Hashable, Equatable {
+    case top(Int)
+    case all
+}
+
 /// Ultra-fast 120Hz `LazyVGrid` media browser for ANY `MediaBucket`.
 /// Supports 3/4/5-column toggle, `PHCachingImageManager` prefetching, sort switcher,
 /// multi-select mode (range, Top-N, All), instant Trash Selected or Shrink Selected,
@@ -33,6 +38,7 @@ struct GridBrowserView: View {
     @State private var columnCount: Int = 3
     @State private var isSelecting = false
     @State private var selectedIDs: Set<String> = []
+    @State private var activeQuickSelect: GridQuickSelectChoice?
     @State private var lastSelectedIndex: Int?
     @State private var isLoading = true
 
@@ -123,6 +129,7 @@ struct GridBrowserView: View {
                         isSelecting.toggle()
                         if !isSelecting {
                             selectedIDs.removeAll()
+                            activeQuickSelect = nil
                             lastSelectedIndex = nil
                         }
                     }
@@ -227,16 +234,24 @@ struct GridBrowserView: View {
             }
 
             if isSelecting {
+                let total = orderedIDs.count
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
-                        quickSelectPill("Top 25") { selectTop(25) }
-                        quickSelectPill("Top 50") { selectTop(50) }
-                        quickSelectPill("Top 100") { selectTop(100) }
-                        quickSelectPill("All (\(orderedIDs.count))") { selectedIDs = Set(orderedIDs) }
+                        ForEach([25, 50, 100].filter { $0 <= total }, id: \.self) { n in
+                            quickSelectPill("Top \(n)", choice: .top(n)) {
+                                selectTop(n)
+                                activeQuickSelect = .top(n)
+                            }
+                        }
+                        quickSelectPill("All (\(total.formatted()))", choice: .all) {
+                            selectedIDs = Set(orderedIDs)
+                            activeQuickSelect = .all
+                        }
                         if !selectedIDs.isEmpty {
                             Button("Clear") {
                                 HapticsManager.shared.buttonTap()
                                 selectedIDs.removeAll()
+                                activeQuickSelect = nil
                                 lastSelectedIndex = nil
                             }
                             .font(.caption.weight(.bold))
@@ -253,17 +268,18 @@ struct GridBrowserView: View {
         .background(Color(red: 0.06, green: 0.06, blue: 0.075))
     }
 
-    private func quickSelectPill(_ title: String, action: @escaping () -> Void) -> some View {
-        Button {
+    private func quickSelectPill(_ title: String, choice: GridQuickSelectChoice, action: @escaping () -> Void) -> some View {
+        let isSelected = (activeQuickSelect == choice)
+        return Button {
             HapticsManager.shared.buttonTap()
             action()
         } label: {
             Text(title)
                 .font(.caption2.weight(.bold).monospacedDigit())
-                .foregroundStyle(.white)
+                .foregroundStyle(isSelected ? .black : .white)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(Color.white.opacity(0.11), in: Capsule())
+                .background(isSelected ? OLEDTheme.emeraldAccent : Color.white.opacity(0.11), in: Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -330,6 +346,7 @@ struct GridBrowserView: View {
     private func handleTileTap(index: Int, assetID: String) {
         if isSelecting {
             HapticsManager.shared.buttonTap()
+            activeQuickSelect = nil
             if selectedIDs.contains(assetID) {
                 selectedIDs.remove(assetID)
             } else {
@@ -366,13 +383,16 @@ struct GridBrowserView: View {
         let ids = orderedIDs.filter { selectedIDs.contains($0) }
         guard !ids.isEmpty else { return }
         HapticsManager.shared.buttonTap()
+        let isVideoHeavy = (bucket.effectiveMediaScope == .videosOnly || bucket.effectiveMediaScope == .screenRecordingsOnly)
+        let recommendedPace = CompressionPaceMode.recommended(forItemCount: ids.count, isVideoHeavy: isVideoHeavy)
         waveLaunchForSelected = ActiveWaveLaunch(
             title: "Grid Shrink • \(bucket.title)",
             assetIDs: ids,
             category: bucket.bucketKind.defaultStorageCategory,
             targetAlbumID: bucket.albumIdentifier,
             planID: nil,
-            chunkID: nil
+            chunkID: nil,
+            paceModeOverride: recommendedPace
         )
     }
 

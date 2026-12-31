@@ -44,12 +44,18 @@ struct RootView: View {
         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: libraryStore.deletionBannerMessage != nil)
         .preferredColorScheme(.dark)
         .task {
+            BatchNotificationManager.shared.configureAtLaunch()
+            ChunkedBatchEngine.shared.attachLibraryStore(libraryStore)
             await libraryStore.bootstrap()
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
                 libraryStore.refreshAuthorizationStatus()
+                BatchNotificationManager.shared.clearLiveNotifications()
+                if !ChunkedBatchEngine.shared.isRunning {
+                    Task { await libraryStore.refreshUnfinishedBatchQueue() }
+                }
             case .inactive, .background:
                 Task { await libraryStore.flushPersistenceImmediately() }
             @unknown default:

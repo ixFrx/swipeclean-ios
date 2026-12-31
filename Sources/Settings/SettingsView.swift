@@ -1,19 +1,25 @@
 import SwiftUI
+import UIKit
 
-/// Clean OLED dark-mode Settings sheet for SwipeClean v5.1:
+/// Clean OLED dark-mode Settings sheet for SwipeClean v5.1+:
 /// - Sticky Default Video Audio (`Unmuted` / `Muted`)
-/// - Default Compression Quality, Thermal Cooldown Guard, and Background Running
+/// - Default Compression Quality, Pace Mode (`Steady` vs `Fast`), Auto-Pause Flush Limit, Thermal Guard & Background Running
+/// - Zero-Spam Notifications (Silent 25% / 50% / 75% Milestone Updates toggle)
 /// - Local Performance Caches (Library Size Index & Places Cache)
-/// - Verified Storage Counters Reset & About SwipeClean v5.1
+/// - Batch Diagnostics Log viewer (`Documents/batch_diagnostics.log`, copyable & clearable)
+/// - Verified Storage Counters Reset & About SwipeClean
 struct SettingsView: View {
     let libraryStore: PhotoLibraryStore
 
     @Environment(\.dismiss) private var dismiss
 
-    @State private var backgroundManager = BatchBackgroundManager()
+    @State private var backgroundManager = BatchBackgroundManager.shared
+    @State private var notificationManager = BatchNotificationManager.shared
     @State private var cachedIndexEntries: Int = 0
     @State private var cachedPlacesEntries: Int = 0
+    @State private var diagnosticsCount: Int = 0
     @State private var showTuningSheet = false
+    @State private var showDiagnosticsSheet = false
     @State private var showClearSizeCacheConfirm = false
     @State private var showClearPlacesCacheConfirm = false
     @State private var showResetStatsAlert = false
@@ -24,6 +30,30 @@ struct SettingsView: View {
             set: { newMuted in
                 HapticsManager.shared.buttonTap()
                 libraryStore.setVideoMuted(newMuted)
+            }
+        )
+    }
+
+    private var paceModeBinding: Binding<CompressionPaceMode> {
+        Binding(
+            get: { libraryStore.compressionSettings.paceMode },
+            set: { newPace in
+                HapticsManager.shared.buttonTap()
+                var copy = libraryStore.compressionSettings
+                copy.paceMode = newPace
+                libraryStore.updateCompressionSettings(copy)
+            }
+        )
+    }
+
+    private var autoPauseFlushBinding: Binding<AutoPauseFlushInterval> {
+        Binding(
+            get: { libraryStore.compressionSettings.autoPauseFlushInterval },
+            set: { newVal in
+                HapticsManager.shared.buttonTap()
+                var copy = libraryStore.compressionSettings
+                copy.autoPauseFlushInterval = newVal
+                libraryStore.updateCompressionSettings(copy)
             }
         )
     }
@@ -45,6 +75,16 @@ struct SettingsView: View {
             set: { newVal in
                 HapticsManager.shared.buttonTap()
                 backgroundManager.keepRunningInBackground = newVal
+            }
+        )
+    }
+
+    private var silentMilestonesBinding: Binding<Bool> {
+        Binding(
+            get: { notificationManager.silentMilestonesEnabled },
+            set: { newVal in
+                HapticsManager.shared.buttonTap()
+                notificationManager.silentMilestonesEnabled = newVal
             }
         )
     }
@@ -79,10 +119,10 @@ struct SettingsView: View {
                             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
                         }
 
-                        // Compression & Background Safety
+                        // Compression Pace, Quality & Background Safety
                         VStack(alignment: .leading, spacing: 10) {
                             sectionTitle("Shrinking & Background")
-                            VStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 12) {
                                 Button {
                                     HapticsManager.shared.buttonTap()
                                     showTuningSheet = true
@@ -105,6 +145,46 @@ struct SettingsView: View {
 
                                 Divider().background(Color.white.opacity(0.08))
 
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text("Default Compression Pace")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                        Spacer()
+                                        Text(libraryStore.compressionSettings.paceMode == .steady ? "Cooler & Safer" : "Full Speed")
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundStyle(libraryStore.compressionSettings.paceMode == .steady ? OLEDTheme.emeraldAccent : OLEDTheme.cyanAccent)
+                                    }
+                                    Picker("Default Compression Pace", selection: paceModeBinding) {
+                                        ForEach(CompressionPaceMode.allCases) { pace in
+                                            Text(pace.badgeTitle).tag(pace)
+                                        }
+                                    }
+                                    .pickerStyle(.segmented)
+                                    Text(libraryStore.compressionSettings.paceMode.subtitle)
+                                        .font(.caption2)
+                                        .foregroundStyle(.white.opacity(0.54))
+                                }
+
+                                Divider().background(Color.white.opacity(0.08))
+
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("Pause & Prompt to Flush Originals")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                    Picker("Auto-Pause Flush", selection: autoPauseFlushBinding) {
+                                        ForEach(AutoPauseFlushInterval.allCases) { interval in
+                                            Text(interval.title).tag(interval)
+                                        }
+                                    }
+                                    .pickerStyle(.segmented)
+                                    Text("Optional safety checkpoint so large batches never fill temporary storage before clearing Trash.")
+                                        .font(.caption2)
+                                        .foregroundStyle(.white.opacity(0.54))
+                                }
+
+                                Divider().background(Color.white.opacity(0.08))
+
                                 Toggle("Pause Briefly If iPhone Warms Up", isOn: thermalGuardBinding)
                                     .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                                     .tint(OLEDTheme.amberAccent)
@@ -120,10 +200,55 @@ struct SettingsView: View {
                             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
                         }
 
-                        // Local Performance Caches
+                        // Notifications
                         VStack(alignment: .leading, spacing: 10) {
-                            sectionTitle("Local Speed Caches")
+                            sectionTitle("Notifications")
+                            VStack(alignment: .leading, spacing: 10) {
+                                Toggle(isOn: silentMilestonesBinding) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Silent Milestone Updates (25% / 50% / 75%)")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                        Text("Quietly updates one Lock Screen banner with zero sound or vibration. Batch completion & pause alerts stay active.")
+                                            .font(.caption2)
+                                            .foregroundStyle(.white.opacity(0.55))
+                                    }
+                                }
+                                .tint(OLEDTheme.emeraldAccent)
+                            }
+                            .padding(14)
+                            .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
+                        }
+
+                        // Diagnostics & Local Speed Caches
+                        VStack(alignment: .leading, spacing: 10) {
+                            sectionTitle("Diagnostics & Caches")
                             VStack(spacing: 0) {
+                                Button {
+                                    HapticsManager.shared.buttonTap()
+                                    showDiagnosticsSheet = true
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: "waveform.path.ecg")
+                                            .font(.subheadline.weight(.semibold)).foregroundStyle(OLEDTheme.emeraldAccent)
+                                            .frame(width: 32, height: 32)
+                                            .background(OLEDTheme.emeraldAccent.opacity(0.15), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("Batch Diagnostics Log").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                                            Text(diagnosticsCount > 0 ? "\(diagnosticsCount) recent events, thermal & memory logs" : "No batch events logged yet")
+                                                .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.55))
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.white.opacity(0.32))
+                                    }
+                                    .padding(14)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Divider().background(Color.white.opacity(0.08)).padding(.leading, 56)
+
                                 cacheRow(
                                     icon: "internaldrive.fill",
                                     accent: OLEDTheme.cyanAccent,
@@ -217,6 +342,11 @@ struct SettingsView: View {
                 mediaScope: .mixed
             )
         }
+        .sheet(isPresented: $showDiagnosticsSheet, onDismiss: {
+            Task { await refreshCounts() }
+        }) {
+            BatchDiagnosticsSheet()
+        }
         .task { await refreshCounts() }
         .confirmationDialog("Rebuild Library Size Index?", isPresented: $showClearSizeCacheConfirm, titleVisibility: .visible) {
             Button("Clear & Rebuild", role: .destructive) {
@@ -276,5 +406,105 @@ struct SettingsView: View {
     private func refreshCounts() async {
         cachedIndexEntries = await libraryStore.cachedFileSizeEntryCount()
         cachedPlacesEntries = await libraryStore.cachedPlacesEntryCount()
+        diagnosticsCount = await BatchDiagnosticsLogger.shared.recentLines(limit: 50).count
+    }
+}
+
+// MARK: - Settings -> Batch Diagnostics Viewer Sheet
+
+private struct BatchDiagnosticsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var lines: [String] = []
+    @State private var copiedConfirmation = false
+    @State private var isLoading = true
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+
+                if isLoading {
+                    ProgressView().tint(OLEDTheme.cyanAccent)
+                } else if lines.isEmpty {
+                    ContentUnavailableView(
+                        "No Batch Events Yet",
+                        systemImage: "waveform.path.ecg",
+                        description: Text("Batch starts, thermal cooldowns, memory warnings, pauses, and item errors are logged here automatically in plain English.")
+                    )
+                    .foregroundStyle(.white)
+                } else {
+                    ScrollView(showsIndicators: true) {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(Array(lines.reversed().enumerated()), id: \.offset) { _, line in
+                                Text(line)
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(colorForLogLine(line))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(10)
+                                    .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                        }
+                        .padding(16)
+                    }
+                }
+            }
+            .navigationTitle("Batch Diagnostics")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Color.black, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if !lines.isEmpty {
+                        Button("Clear", role: .destructive) {
+                            HapticsManager.shared.buttonTap()
+                            Task {
+                                await BatchDiagnosticsLogger.shared.clear()
+                                lines = []
+                            }
+                        }
+                        .foregroundStyle(OLEDTheme.coralAccent)
+                    }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !lines.isEmpty {
+                        Button {
+                            HapticsManager.shared.buttonTap()
+                            Task {
+                                let text = await BatchDiagnosticsLogger.shared.exportPlainText(limit: 50)
+                                UIPasteboard.general.string = text
+                                copiedConfirmation = true
+                                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                                copiedConfirmation = false
+                            }
+                        } label: {
+                            Label(copiedConfirmation ? "Copied!" : "Copy", systemImage: copiedConfirmation ? "checkmark" : "doc.on.doc")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(copiedConfirmation ? OLEDTheme.emeraldAccent : OLEDTheme.cyanAccent)
+                        }
+                    }
+
+                    Button("Done") { dismiss() }
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.white)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .task {
+            lines = await BatchDiagnosticsLogger.shared.recentLines(limit: 50)
+            isLoading = false
+        }
+    }
+
+    private func colorForLogLine(_ line: String) -> Color {
+        if line.contains("[Memory]") || line.contains("[ItemError]") {
+            return OLEDTheme.coralAccent
+        } else if line.contains("[Thermal]") || line.contains("[Background]") {
+            return OLEDTheme.amberAccent
+        } else if line.contains("[Pace]") || line.contains("[Hygiene]") {
+            return OLEDTheme.cyanAccent
+        }
+        return .white.opacity(0.84)
     }
 }

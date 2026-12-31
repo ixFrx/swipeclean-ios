@@ -205,6 +205,7 @@ struct ActiveWaveLaunch: Identifiable, Hashable, Sendable {
     let targetAlbumID: String?
     let planID: UUID?
     let chunkID: UUID?
+    let paceModeOverride: CompressionPaceMode?
     let resumedQueueState: PersistedBatchQueueState?
 
     init(
@@ -215,6 +216,7 @@ struct ActiveWaveLaunch: Identifiable, Hashable, Sendable {
         targetAlbumID: String?,
         planID: UUID?,
         chunkID: UUID?,
+        paceModeOverride: CompressionPaceMode? = nil,
         resumedQueueState: PersistedBatchQueueState? = nil
     ) {
         self.id = id
@@ -224,6 +226,7 @@ struct ActiveWaveLaunch: Identifiable, Hashable, Sendable {
         self.targetAlbumID = targetAlbumID
         self.planID = planID
         self.chunkID = chunkID
+        self.paceModeOverride = paceModeOverride
         self.resumedQueueState = resumedQueueState
     }
 

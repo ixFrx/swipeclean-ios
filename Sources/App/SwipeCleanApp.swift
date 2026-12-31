@@ -1,7 +1,20 @@
 import SwiftUI
+import UIKit
+
+@MainActor
+final class SwipeCleanAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        BatchNotificationManager.shared.configureAtLaunch()
+        return true
+    }
+}
 
 @main
 struct SwipeCleanApp: App {
+    @UIApplicationDelegateAdaptor(SwipeCleanAppDelegate.self) private var appDelegate
     @State private var libraryStore = PhotoLibraryStore()
 
     var body: some Scene {
