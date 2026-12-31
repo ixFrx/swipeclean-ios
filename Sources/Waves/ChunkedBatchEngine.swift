@@ -487,12 +487,8 @@ actor BatchQueuePersistenceStore {
         appWasBackgrounded: Bool
     ) -> Bool {
         if error is CancellationError { return false }
-        if error is VideoCompressionError {
-            if case .iCloudDownloadTimedOut = error { return false }
-        }
-        if error is PhotoCompressionError {
-            if case .iCloudDownloadTimedOut = error { return false }
-        }
+        if case VideoCompressionError.iCloudDownloadTimedOut = error { return false }
+        if case PhotoCompressionError.iCloudDownloadTimedOut = error { return false }
 
         let recoverableCodes: Set<Int> = [
             -11847, // AVErrorOperationInterrupted
