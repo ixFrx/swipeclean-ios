@@ -503,7 +503,7 @@ enum PhotoCompressorService {
                     try? await Task.sleep(nanoseconds: 5_000_000_000)
                     if Task.isCancelled { return }
                     if cancellation.isCancelled {
-                        finishOnce(.failure(CancellationError()), cancelRequest: true)
+                        finishOnce(.failure(CancellationError()), true)
                         return
                     }
                     let snapshot = stateLock.withLock { ($0.resumed, $0.lastActivityDate) }
@@ -512,7 +512,7 @@ enum PhotoCompressorService {
                     if now.timeIntervalSince(snapshot.1) >= inactivityTimeoutSeconds
                         || now.timeIntervalSince(startDate) >= maxWallTimeoutSeconds
                     {
-                        finishOnce(.failure(PhotoCompressionError.iCloudDownloadTimedOut), cancelRequest: true)
+                        finishOnce(.failure(PhotoCompressionError.iCloudDownloadTimedOut), true)
                         return
                     }
                 }
@@ -525,18 +525,18 @@ enum PhotoCompressorService {
                 watchdogTask.cancel()
                 let isCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
                 if isCancelled || cancellation.isCancelled {
-                    finishOnce(.failure(CancellationError()), cancelRequest: false)
+                    finishOnce(.failure(CancellationError()), false)
                     return
                 }
                 if let error = info?[PHImageErrorKey] as? Error {
-                    finishOnce(.failure(error), cancelRequest: false)
+                    finishOnce(.failure(error), false)
                     return
                 }
                 guard let data, !data.isEmpty else {
-                    finishOnce(.failure(PhotoCompressionError.unavailableImageData), cancelRequest: false)
+                    finishOnce(.failure(PhotoCompressionError.unavailableImageData), false)
                     return
                 }
-                finishOnce(.success((data, dataUTI)), cancelRequest: false)
+                finishOnce(.success((data, dataUTI)), false)
             }
 
             stateLock.withLock { $0.requestID = requestID }

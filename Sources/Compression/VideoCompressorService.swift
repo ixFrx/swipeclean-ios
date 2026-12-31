@@ -756,7 +756,7 @@ enum VideoCompressorService {
                         try? await Task.sleep(nanoseconds: 5_000_000_000)
                         if Task.isCancelled { return }
                         if cancellation.isCancelled {
-                            finishOnce(.failure(CancellationError()), cancelRequest: true)
+                            finishOnce(.failure(CancellationError()), true)
                             return
                         }
                         let snapshot = stateLock.withLock { ($0.resumed, $0.lastActivityDate) }
@@ -765,7 +765,7 @@ enum VideoCompressorService {
                         let idleElapsed = now.timeIntervalSince(snapshot.1)
                         let wallElapsed = now.timeIntervalSince(startDate)
                         if idleElapsed >= inactivityTimeoutSeconds || wallElapsed >= maxWallTimeoutSeconds {
-                            finishOnce(.failure(VideoCompressionError.iCloudDownloadTimedOut), cancelRequest: true)
+                            finishOnce(.failure(VideoCompressionError.iCloudDownloadTimedOut), true)
                             return
                         }
                     }
@@ -781,18 +781,18 @@ enum VideoCompressorService {
                 watchdogTask?.cancel()
                 let isCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
                 if isCancelled || cancellation.isCancelled {
-                    finishOnce(.failure(CancellationError()), cancelRequest: false)
+                    finishOnce(.failure(CancellationError()), false)
                     return
                 }
                 if let error = info?[PHImageErrorKey] as? Error {
-                    finishOnce(.failure(error), cancelRequest: false)
+                    finishOnce(.failure(error), false)
                     return
                 }
                 guard let avAsset else {
-                    finishOnce(.failure(VideoCompressionError.unavailableAVAsset), cancelRequest: false)
+                    finishOnce(.failure(VideoCompressionError.unavailableAVAsset), false)
                     return
                 }
-                finishOnce(.success(SendableAVAssetBox(avAsset: avAsset)), cancelRequest: false)
+                finishOnce(.success(SendableAVAssetBox(avAsset: avAsset)), false)
             }
 
             stateLock.withLock { $0.requestID = requestID }
