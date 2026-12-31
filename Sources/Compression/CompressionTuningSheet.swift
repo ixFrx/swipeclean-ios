@@ -63,12 +63,31 @@ struct CompressionTuningSheet: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Defaults") {
                         HapticsManager.shared.buttonTap()
-                        let preservedHero = settings.homeHeroDisplayMode
-                        let preservedBaseline = settings.manualBaselineBytes
-                        var reset = CompressionSettings.default
-                        reset.homeHeroDisplayMode = preservedHero
-                        reset.manualBaselineBytes = preservedBaseline
-                        settings = reset
+                        let defaults = CompressionSettings.default
+                        var updated = settings
+                        if mediaScope.showsVideoControls {
+                            updated.videoPreset = defaults.videoPreset
+                            updated.videoProfile = defaults.videoProfile
+                            updated.customVideoResolutionCap = defaults.customVideoResolutionCap
+                            updated.customVideoRelativeMultiplier = defaults.customVideoRelativeMultiplier
+                            updated.capVideoAt30FPS = defaults.capVideoAt30FPS
+                            updated.audioBitrateKbps = defaults.audioBitrateKbps
+                        }
+                        if mediaScope.showsScreenRecordingControls {
+                            updated.capScreenRecordingsAt30FPS = defaults.capScreenRecordingsAt30FPS
+                            updated.autoAlbumShrunkRecordings = defaults.autoAlbumShrunkRecordings
+                        }
+                        if mediaScope.showsPhotoControls {
+                            updated.photoPreset = defaults.photoPreset
+                            updated.useCustomPhotoTuning = defaults.useCustomPhotoTuning
+                            updated.customPhotoQuality = defaults.customPhotoQuality
+                            updated.customPhotoLongEdge = defaults.customPhotoLongEdge
+                            updated.livePhotoMode = defaults.livePhotoMode
+                            updated.autoAlbumShrunkScreenshots = defaults.autoAlbumShrunkScreenshots
+                        }
+                        updated.preserveExistingUserAlbums = defaults.preserveExistingUserAlbums
+                        updated.recordCompressedIDs = defaults.recordCompressedIDs
+                        settings = updated
                     }
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.75))
@@ -204,7 +223,7 @@ struct CompressionTuningSheet: View {
                         Text("Smart Screen Recording Compression")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
-                        Text("Tuned for sharp on-screen text at 1.4–3.8 Mbps (60fps) or 0.8–2.2 Mbps (30fps).")
+                        Text("Tuned for sharp on-screen text at 1.2–3.2 Mbps (60fps) or 0.7–2.0 Mbps (30fps).")
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.56))
                     }

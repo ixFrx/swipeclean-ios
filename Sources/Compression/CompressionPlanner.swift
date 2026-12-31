@@ -109,6 +109,21 @@ enum CompressionPlanner {
     /// Margin over `floorBps` below which an already-HEVC, non-downscaled, non-FPS-capped video is skipped.
     static let videoLeanFloorMargin: Double = 1.20
 
+    /// Hard mathematical invariant shared across Photo & Video compressors and UI sheets:
+    /// returns `true` iff `outputBytes` saves strictly `>= minFraction` of `reclaimableOriginalBytes`.
+    /// Guarantees it is structurally impossible to report "Output (X) stayed within N% of Y"
+    /// unless `Double(Y - X) / Double(Y) < N%` is literally true.
+    static func meetsMinimumSavings(
+        reclaimableOriginalBytes: Int64,
+        outputBytes: Int64,
+        minFraction: Double
+    ) -> Bool {
+        guard reclaimableOriginalBytes > 0, outputBytes > 0 else { return false }
+        guard outputBytes < reclaimableOriginalBytes else { return false }
+        let savedFraction = Double(reclaimableOriginalBytes - outputBytes) / Double(reclaimableOriginalBytes)
+        return savedFraction >= minFraction
+    }
+
     // MARK: - Unified Entry Point from Cached `AssetMetadataRecord`
 
     static func plan(
@@ -127,6 +142,15 @@ enum CompressionPlanner {
     ) -> CompressionPlan {
         if respectSkipAlreadyShrunk && isAlreadyShrunk {
             return .willSkip(reason: .alreadyShrunkBySwipeClean)
+        }
+
+        // Un-enriched legacy size-only records lack mediaType/dimensions — never misroute a video into planPhoto!
+        guard record.isEnriched && (record.isVideo || record.isPhoto) else {
+            return .willCompress(
+                estimatedOutputBytes: 0,
+                estimatedSavingsPercent: 30,
+                actionSummary: "Optimize Media"
+            )
         }
 
         if record.isVideo {
@@ -329,14 +353,20 @@ enum CompressionPlanner {
         }
 
         // Fast pre-encode lean check (shared identically with PhotoCompressorService!)
-        if !isRAW && !isPNG && isHEIC && !willDownscale && activeStillBytes > 0 {
-            let bytesPerMP = Double(activeStillBytes) / sourceMP
-            if activeStillBytes <= leanThreshold {
+        // Always compare against total reclaimable original bytes so multi-resource/edited photos
+        // (e.g. 6.2 MB total bundle with a 1.35 MB rendered still) are NEVER falsely pre-skipped!
+        if !isRAW && !isPNG && isHEIC && !willDownscale && totalFileSizeBytes > 0 {
+            if totalFileSizeBytes <= leanThreshold {
                 return .willSkip(reason: .alreadyLean(detail: "Compact HEIC"))
             }
-            // If below adaptive bloat threshold AND already close to target quality density, don't promise big savings
-            if bytesPerMP <= photoAdaptiveBloatBytesPerMP && bytesPerMP <= nominalTargetBpm * 1.10 && totalFileSizeBytes <= activeStillBytes {
-                return .willSkip(reason: .alreadyLean(detail: "Compact HEIC"))
+            let hasMultiResourceOverhead = activeStillBytes > 0
+                && Double(totalFileSizeBytes) > Double(activeStillBytes) * 1.08
+            if !hasMultiResourceOverhead && activeStillBytes > 0 {
+                let bytesPerMP = Double(activeStillBytes) / sourceMP
+                // If below adaptive bloat threshold AND already close to target quality density, don't promise big savings
+                if bytesPerMP <= photoAdaptiveBloatBytesPerMP && bytesPerMP <= nominalTargetBpm * 1.10 {
+                    return .willSkip(reason: .alreadyLean(detail: "Compact HEIC"))
+                }
             }
         }
 
@@ -346,6 +376,7 @@ enum CompressionPlanner {
 
         let estOutput = estimateStillOutputBytes(
             stillBytes: activeStillBytes,
+            reclaimableTotalBytes: totalFileSizeBytes,
             sourceMP: sourceMP,
             targetMP: targetMP,
             willDownscale: willDownscale,
@@ -358,7 +389,11 @@ enum CompressionPlanner {
         let savedBytes = max(0, totalFileSizeBytes - clampedOutput)
         let pct = Int((Double(savedBytes) / Double(totalFileSizeBytes) * 100.0).rounded())
 
-        if !isRAW && !isPNG && !willDownscale && pct < 8 {
+        if !isRAW && !isPNG && !willDownscale && !meetsMinimumSavings(
+            reclaimableOriginalBytes: totalFileSizeBytes,
+            outputBytes: clampedOutput,
+            minFraction: photoMinimumSavingsFraction
+        ) {
             return .willSkip(reason: .alreadyLean(detail: "Compact HEIC"))
         }
 
@@ -367,6 +402,9 @@ enum CompressionPlanner {
             if isPNG || isScreenshot { return willDownscale ? "Resize & Convert to HEIC" : "Convert to Compact HEIC" }
             if willDownscale, let cap = maxLongEdge {
                 return "Downscale (\(cap)px Cap) • HEIC \(Int((quality * 100).rounded()))%"
+            }
+            if activeStillBytes > 0 && Double(totalFileSizeBytes) > Double(activeStillBytes) * 1.12 {
+                return "Flatten Edited Bundle → HEIC \(Int((quality * 100).rounded()))%"
             }
             let bpm = Double(activeStillBytes) / sourceMP
             if bpm > photoAdaptiveBloatBytesPerMP {
@@ -411,21 +449,25 @@ enum CompressionPlanner {
             : effectiveCapShortEdge
         let willDownscale = sourceShortEdge > 0 && (sourceShortEdge - actualOutputShortEdge) > 1.0
 
-        let sourceFPS = nominalFPS > 0 ? nominalFPS : 30.0
+        let safeNominalFPS = (nominalFPS.isFinite && nominalFPS > 0) ? nominalFPS : 30.0
+        let safeDuration = (duration.isFinite && duration > 0) ? duration : 0
+        let safeBitrateBps = (bitrateBps.isFinite && bitrateBps > 0) ? bitrateBps : 0
+
+        let sourceFPS = safeNominalFPS
         let shouldCap30FPS = (isScreenRecording && settings.capScreenRecordingsAt30FPS) || settings.capVideoAt30FPS
         let willCapFPS = shouldCap30FPS && sourceFPS > 34.0
         let effectiveOutputFPS = willCapFPS ? 30.0 : sourceFPS
 
         let audioBps = Double(settings.effectiveAudioBitrateBps)
-        let fileDerivedVideoBps: Double = (fileSizeBytes > 0 && duration > 0.2)
-            ? max(0, (Double(fileSizeBytes) * 8.0 / duration) - audioBps)
+        let fileDerivedVideoBps: Double = (fileSizeBytes > 0 && safeDuration > 0.2)
+            ? max(0, (Double(fileSizeBytes) * 8.0 / safeDuration) - audioBps)
             : 0
         let effectiveSourceBps: Double = {
-            if bitrateBps > 0 && fileDerivedVideoBps > 0 {
+            if safeBitrateBps > 0 && fileDerivedVideoBps > 0 {
                 // Protect against broken/under-reported AVAssetTrack estimatedDataRate on VFR/fragmented files
-                return max(bitrateBps, fileDerivedVideoBps * 0.94)
+                return max(safeBitrateBps, fileDerivedVideoBps * 0.94)
             }
-            return bitrateBps > 0 ? bitrateBps : fileDerivedVideoBps
+            return safeBitrateBps > 0 ? safeBitrateBps : fileDerivedVideoBps
         }()
 
         // Never assume HEVC when unknown — avoids falsely skipping H.264 videos!
@@ -440,10 +482,18 @@ enum CompressionPlanner {
         )
 
         // Pre-encode / pre-download lean skip check:
-        // NEVER pre-skip if downscaling, capping FPS, confirmed non-HEVC (H.264/AVC), or above floor * 1.20!
+        // NEVER pre-skip if downscaling, capping FPS, or above floor margin —
+        // AND NEVER promise savings when the target bitrate is already >= 95% of source bitrate!
         if !willDownscale && !willCapFPS && effectiveSourceBps > 0 {
             if isSourceHEVC == true && effectiveSourceBps <= bitratePlan.floorBps * videoLeanFloorMargin {
                 let mbps = String(format: "%.1f Mbps HEVC", effectiveSourceBps / 1_000_000.0)
+                return .willSkip(reason: .alreadyLean(detail: mbps))
+            }
+            // If target bitrate is already >= 95% of source bitrate (e.g. a very lean 1.4 Mbps H.264 clip
+            // already below the 1080p HEVC quality floor), re-encoding cannot save >= 5% at safe quality.
+            if Double(bitratePlan.targetBps) >= effectiveSourceBps * 0.95 {
+                let codecTag = (isSourceHEVC == true) ? " HEVC" : ""
+                let mbps = String(format: "%.1f Mbps%@", effectiveSourceBps / 1_000_000.0, codecTag)
                 return .willSkip(reason: .alreadyLean(detail: mbps))
             }
             // Even when codec isn't loaded yet (cached index), if the TOTAL file video bitrate is ALREADY
@@ -455,7 +505,7 @@ enum CompressionPlanner {
         }
 
         // Unindexed iCloud video (size/duration unknown): mark shrinkable
-        guard fileSizeBytes > 0, duration > 0.2 else {
+        guard fileSizeBytes > 0, safeDuration > 0.2 else {
             return .willCompress(
                 estimatedOutputBytes: 0,
                 estimatedSavingsPercent: isScreenRecording ? 60 : (willDownscale ? 55 : 35),
@@ -471,13 +521,18 @@ enum CompressionPlanner {
 
         // Accurate output byte estimate: (targetVideoBps + audioBps) * duration / 8 * 1.03 container overhead
         let estTotalBps = Double(bitratePlan.targetBps) + audioBps
-        let rawEstBytes = Int64(((estTotalBps * duration) / 8.0 * 1.03).rounded())
+        let rawEstBytes = Int64(((estTotalBps * safeDuration) / 8.0 * 1.03).rounded())
         let clampedOutput = min(fileSizeBytes, max(50_000, rawEstBytes))
         let savedBytes = max(0, fileSizeBytes - clampedOutput)
         let pct = Int((Double(savedBytes) / Double(fileSizeBytes) * 100.0).rounded())
 
-        if !willDownscale && !willCapFPS && isSourceHEVC == true && pct < 8 {
-            let mbps = String(format: "%.1f Mbps HEVC", effectiveSourceBps / 1_000_000.0)
+        if !willDownscale && !willCapFPS && !meetsMinimumSavings(
+            reclaimableOriginalBytes: fileSizeBytes,
+            outputBytes: clampedOutput,
+            minFraction: videoMinimumSavingsFraction
+        ) {
+            let codecTag = (isSourceHEVC == true) ? " HEVC" : ""
+            let mbps = String(format: "%.1f Mbps%@", effectiveSourceBps / 1_000_000.0, codecTag)
             return .willSkip(reason: .alreadyLean(detail: mbps))
         }
 
@@ -506,6 +561,7 @@ enum CompressionPlanner {
 
     private static func estimateStillOutputBytes(
         stillBytes: Int64,
+        reclaimableTotalBytes: Int64 = 0,
         sourceMP: Double,
         targetMP: Double,
         willDownscale: Bool,
@@ -530,6 +586,15 @@ enum CompressionPlanner {
             let densityEst = targetMP * nominalTargetBpm
             return Int64(max(120_000.0, min(Double(stillBytes) * 0.85, (areaEst + densityEst) * 0.5)).rounded())
         }
+        // If pass 1 at requested quality already clears >= 12% of total reclaimable bytes
+        // (e.g. edited multi-resource photo), PhotoCompressorService accepts pass 1 without step-down!
+        let pass1Est = min(Double(stillBytes), max(120_000.0, targetMP * nominalTargetBpm))
+        if reclaimableTotalBytes > 0 {
+            let pass1Savings = 1.0 - (pass1Est / Double(reclaimableTotalBytes))
+            if pass1Savings >= 0.12 {
+                return Int64(pass1Est.rounded())
+            }
+        }
         if sourceBpm > photoAdaptiveBloatBytesPerMP {
             // Adaptive step-down brings bloated native-res photos cleanly into ~105–130 KB/MP OLED sweet spot
             let adaptiveQuality = max(0.64, quality - 0.12)
@@ -537,8 +602,7 @@ enum CompressionPlanner {
             let est = min(Double(stillBytes) * 0.72, targetMP * adaptiveBpm * 1.08)
             return Int64(max(180_000.0, est).rounded())
         }
-        let est = min(Double(stillBytes), targetMP * nominalTargetBpm)
-        return Int64(max(120_000.0, est).rounded())
+        return Int64(pass1Est.rounded())
     }
 
     private static func videoActionSummary(

@@ -803,6 +803,7 @@ private struct FolderCleanerSessionView: View {
     private func openAndIndexFolder() async {
         isLoading = true
         accessError = nil
+        defer { isLoading = false }
 
         do {
             let resolved = try FilesCleanerService.openBookmarkedFolder(bookmark)
@@ -815,12 +816,11 @@ private struct FolderCleanerSessionView: View {
             }
 
             let indexed = await FilesCleanerService.indexFiles(in: resolved.url)
+            guard !Task.isCancelled else { return }
             allFiles = indexed
             applySort(sortOrder, forceReshuffle: true)
-            isLoading = false
         } catch {
             accessError = error.localizedDescription
-            isLoading = false
         }
     }
 
@@ -911,16 +911,22 @@ private struct FolderCleanerSessionView: View {
     private func executePermanentFallback() {
         let targets = pendingPermanentItems
         pendingPermanentItems = []
-        guard !targets.isEmpty else { return }
+        guard !targets.isEmpty, !isDeleting else { return }
+        isDeleting = true
 
         Task {
             let result = await FilesCleanerService.permanentlyRemoveFiles(targets)
+            isDeleting = false
             if !result.deletedIDs.isEmpty {
                 applyDeletedFiles(ids: result.deletedIDs, freedBytes: result.freedBytes)
                 HapticsManager.shared.deletionSucceeded()
+                let suffix = result.failedCount > 0 ? " (\(result.failedCount) could not be deleted)" : ""
                 libraryStore.showDeletionBanner(
-                    "Permanently deleted \(result.deletedIDs.count) \(result.deletedIDs.count == 1 ? "file" : "files") (\(ByteSizeFormatter.format(result.freedBytes)) freed)."
+                    "Permanently deleted \(result.deletedIDs.count) \(result.deletedIDs.count == 1 ? "file" : "files") (\(ByteSizeFormatter.format(result.freedBytes)) freed)\(suffix)."
                 )
+            } else if result.failedCount > 0 {
+                HapticsManager.shared.deletionFailed()
+                libraryStore.showDeletionBanner("Could not delete \(result.failedCount) file(s). Check folder permissions in Files.")
             }
         }
     }

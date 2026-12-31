@@ -16,11 +16,13 @@ struct ActiveWaveRunnerView: View {
     let onFinishedAll: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var engine = ChunkedBatchEngine.shared
     @State private var isBlackoutActive = false
     @State private var assetForXRay: PHAsset?
     @State private var hasInitializedLaunch = false
+    @State private var autoBlackoutTask: Task<Void, Never>?
 
     private var navTitle: String {
         if !engine.batchTitle.isEmpty { return engine.batchTitle }
@@ -56,8 +58,15 @@ struct ActiveWaveRunnerView: View {
                     .zIndex(250)
                 }
             }
-            .animation(.easeInOut(duration: 0.2), value: isBlackoutActive)
+            .animation(.easeInOut(duration: 0.35), value: isBlackoutActive)
             .animation(.easeInOut(duration: 0.2), value: engine.thermalGuard.isCoolingDown)
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    if !isBlackoutActive {
+                        scheduleAutoOLEDBlackoutIfNeeded()
+                    }
+                }
+            )
             .navigationTitle(navTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
@@ -104,16 +113,51 @@ struct ActiveWaveRunnerView: View {
             }
         }
         .onAppear {
-            guard !hasInitializedLaunch else { return }
-            hasInitializedLaunch = true
-            engine.attachLibraryStore(libraryStore)
-            if let launch {
-                engine.start(launch: launch, store: libraryStore)
+            engine.isRunnerVisible = true
+            if !hasInitializedLaunch {
+                hasInitializedLaunch = true
+                engine.attachLibraryStore(libraryStore)
+                if let launch {
+                    engine.start(launch: launch, store: libraryStore)
+                }
+            }
+            UIApplication.shared.isIdleTimerDisabled = engine.isRunning
+            scheduleAutoOLEDBlackoutIfNeeded()
+        }
+        .onDisappear {
+            engine.isRunnerVisible = false
+            cancelAutoOLEDBlackoutTimer()
+            if !engine.isRunning {
+                UIApplication.shared.isIdleTimerDisabled = false
             }
         }
         .onChange(of: engine.isRunning) { _, running in
-            if !running && isBlackoutActive {
-                isBlackoutActive = false
+            UIApplication.shared.isIdleTimerDisabled = running
+            if !running {
+                cancelAutoOLEDBlackoutTimer()
+                if isBlackoutActive {
+                    isBlackoutActive = false
+                }
+            } else {
+                scheduleAutoOLEDBlackoutIfNeeded()
+            }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                UIApplication.shared.isIdleTimerDisabled = engine.isRunning
+                scheduleAutoOLEDBlackoutIfNeeded()
+            } else {
+                cancelAutoOLEDBlackoutTimer()
+            }
+        }
+        .onChange(of: assetForXRay?.localIdentifier) { _, _ in
+            scheduleAutoOLEDBlackoutIfNeeded()
+        }
+        .onChange(of: isBlackoutActive) { _, blackout in
+            if blackout {
+                cancelAutoOLEDBlackoutTimer()
+            } else {
+                scheduleAutoOLEDBlackoutIfNeeded()
             }
         }
     }
@@ -310,9 +354,11 @@ struct ActiveWaveRunnerView: View {
 
             VStack(spacing: 10) {
                 Text(
-                    engine.backgroundManager.keepRunningInBackground
-                        ? "Background keep-alive active • Tap the moon icon for zero-glow OLED Blackout."
-                        : "Screen stays awake while shrinking 1 asset at a time."
+                    engine.backgroundManager.autoOLEDBlackoutEnabled
+                        ? "Screen stays awake • Auto OLED Blackout after 30s idle • Tap moon anytime."
+                        : (engine.backgroundManager.keepRunningInBackground
+                            ? "Screen stays awake • Tap the moon icon for zero-glow OLED Blackout."
+                            : "Screen stays awake while shrinking 1 asset at a time.")
                 )
                 .font(.caption2)
                 .foregroundStyle(.white.opacity(0.45))
@@ -501,11 +547,59 @@ struct ActiveWaveRunnerView: View {
         case .pausedByUser:
             return "Your progress is safely saved. Resume from item #\(resumeNumber.formatted()) whenever you're ready."
         case .pausedBySystem:
-            return "iOS paused background video encoding to manage device resources. Zero completed items were lost — tap below to continue cleanly."
+            let processPhrase: String = {
+                switch engine.category {
+                case .videos: return "background video encoding"
+                case .screenRecordings: return "background screen recording compression"
+                case .screenshots: return "background screenshot compression"
+                case .photosAndRAW: return "background photo compression"
+                case .files: return "background media compression"
+                }
+            }()
+            return "iOS paused \(processPhrase) to manage device resources. Zero completed items were lost — tap below to continue cleanly."
         case .pausedForOriginalsFlush:
             return "Auto-pause limit reached so temporary storage stays lean. Flush completed originals to Recently Deleted, then continue!"
         case .interruptedCrashRecovery:
             return "All completed items were saved safely on disk. Tap below to pick up right at item #\(resumeNumber.formatted())."
+        }
+    }
+
+    // MARK: - Overnight Auto OLED Blackout (30s Inactivity Timer)
+
+    private func cancelAutoOLEDBlackoutTimer() {
+        autoBlackoutTask?.cancel()
+        autoBlackoutTask = nil
+    }
+
+    private func scheduleAutoOLEDBlackoutIfNeeded() {
+        cancelAutoOLEDBlackoutTimer()
+        guard engine.isRunning,
+              engine.backgroundManager.autoOLEDBlackoutEnabled,
+              !isBlackoutActive,
+              assetForXRay == nil,
+              scenePhase == .active
+        else {
+            return
+        }
+
+        autoBlackoutTask = Task { @MainActor in
+            do {
+                try await Task.sleep(nanoseconds: 30_000_000_000)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled,
+                  engine.isRunning,
+                  engine.backgroundManager.autoOLEDBlackoutEnabled,
+                  !isBlackoutActive,
+                  assetForXRay == nil,
+                  scenePhase == .active
+            else {
+                return
+            }
+            withAnimation(.easeInOut(duration: 0.45)) {
+                isBlackoutActive = true
+            }
         }
     }
 

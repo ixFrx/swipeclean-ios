@@ -25,6 +25,7 @@ final class BatchBackgroundManager {
     static let shared = BatchBackgroundManager()
 
     private static let keepRunningDefaultsKey = "swipeclean_batchKeepRunningInBackground"
+    private static let autoOLEDBlackoutDefaultsKey = "swipeclean_autoOLEDBlackoutEnabled"
     /// Tracks every identifier ever registered with `BGTaskScheduler` during this app lifetime so we
     /// NEVER call `BGTaskScheduler.shared.register` twice for the same ID (which throws fatal ObjC exception).
     private static var registeredTaskIdentifiers = Set<String>()
@@ -35,7 +36,16 @@ final class BatchBackgroundManager {
         }
     }
 
+    /// Automatically fades active foreground batches into `#000000` OLED Blackout Mode after 30s of
+    /// inactivity (ON by default) so overnight runs stay awake in foreground without screen burn-in or Auto-Lock.
+    var autoOLEDBlackoutEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(autoOLEDBlackoutEnabled, forKey: Self.autoOLEDBlackoutDefaultsKey)
+        }
+    }
+
     @ObservationIgnored private var isSessionActive = false
+    @ObservationIgnored private var activeSessionToken: UUID = UUID()
     @ObservationIgnored private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var silentAudioPlayer: AVAudioPlayer?
     @ObservationIgnored private var audioInterruptionObserver: NSObjectProtocol?
@@ -60,6 +70,11 @@ final class BatchBackgroundManager {
         } else {
             self.keepRunningInBackground = true
         }
+        if UserDefaults.standard.object(forKey: Self.autoOLEDBlackoutDefaultsKey) != nil {
+            self.autoOLEDBlackoutEnabled = UserDefaults.standard.bool(forKey: Self.autoOLEDBlackoutDefaultsKey)
+        } else {
+            self.autoOLEDBlackoutEnabled = true
+        }
     }
 
     func startBatchSession(
@@ -72,6 +87,8 @@ final class BatchBackgroundManager {
     ) {
         stopBatchSession(succeeded: false)
         isSessionActive = true
+        let sessionToken = UUID()
+        activeSessionToken = sessionToken
         onSystemExpiration = onExpiration
         lastKnownTotalCount = max(1, totalCount)
         lastKnownCompletedCount = max(0, completedCount)
@@ -88,7 +105,7 @@ final class BatchBackgroundManager {
 
         beginUIKitBackgroundTask()
         startSilentAudioKeepAlive()
-        startContinuedProcessingTaskIfAvailable()
+        startContinuedProcessingTaskIfAvailable(sessionToken: sessionToken)
     }
 
     /// Updates the iOS 26 Live Activity (`BGContinuedProcessingTask`) smoothly both on item completion
@@ -139,6 +156,7 @@ final class BatchBackgroundManager {
 
     func stopBatchSession(succeeded: Bool) {
         isSessionActive = false
+        activeSessionToken = UUID()
         onSystemExpiration = nil
         stopSilentAudioKeepAlive()
         endUIKitBackgroundTask()
@@ -285,29 +303,30 @@ final class BatchBackgroundManager {
 
     // MARK: - Layer 2: Hardened iOS 26 `BGContinuedProcessingTask`
 
-    private func startContinuedProcessingTaskIfAvailable() {
+    private func startContinuedProcessingTaskIfAvailable(sessionToken: UUID) {
         #if canImport(BackgroundTasks)
         guard #available(iOS 26.0, *) else { return }
 
         // Read Bundle ID verbatim (case-sensitive!) so it matches BGTaskSchedulerPermittedIdentifiers
         guard let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty else { return }
 
-        // Also check Info.plist permitted identifiers so sideloaded builds with rewritten bundle IDs
-        // degrade cleanly to Layer 1 instead of triggering a BGTaskScheduler crash!
-        if let permitted = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] {
-            let expectedPrefix = "\(bundleID).batch-shrink."
-            let hasMatchingWildcard = permitted.contains { entry in
-                entry == "\(bundleID).batch-shrink.*" || entry.hasPrefix(expectedPrefix)
+        // Strictly require BGTaskSchedulerPermittedIdentifiers to exist AND match this bundle ID so
+        // sideloaded builds with rewritten bundle IDs degrade cleanly to Layer 1 instead of crashing!
+        guard let permitted = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] else {
+            return
+        }
+        let expectedPrefix = "\(bundleID).batch-shrink."
+        let hasMatchingWildcard = permitted.contains { entry in
+            entry == "\(bundleID).batch-shrink.*" || entry.hasPrefix(expectedPrefix)
+        }
+        if !hasMatchingWildcard {
+            Task.detached(priority: .utility) {
+                await BatchDiagnosticsLogger.shared.log(
+                    category: "Background",
+                    "BGTaskScheduler identifier mismatch (sideloaded bundle ID \(bundleID)); using audio keep-alive fallback."
+                )
             }
-            if !hasMatchingWildcard {
-                Task.detached(priority: .utility) {
-                    await BatchDiagnosticsLogger.shared.log(
-                        category: "Background",
-                        "BGTaskScheduler identifier mismatch (sideloaded bundle ID \(bundleID)); using audio keep-alive fallback."
-                    )
-                }
-                return
-            }
+            return
         }
 
         let identifier = "\(bundleID).batch-shrink.\(UUID().uuidString)"
@@ -320,7 +339,7 @@ final class BatchBackgroundManager {
         ) { [weak self] task in
             let boxed = SendableBGTaskBox(value: task)
             Task { @MainActor [weak self] in
-                self?.attachContinuedTask(boxed.value)
+                self?.attachContinuedTask(boxed.value, sessionToken: sessionToken)
             }
         }
         guard registered else { return }
@@ -356,14 +375,19 @@ final class BatchBackgroundManager {
 
     #if canImport(BackgroundTasks)
     @available(iOS 26.0, *)
-    private func attachContinuedTask(_ task: BGTask) {
+    private func attachContinuedTask(_ task: BGTask, sessionToken: UUID) {
         guard let continuedTask = task as? BGContinuedProcessingTask else {
             task.setTaskCompleted(success: false)
             return
         }
-        guard isSessionActive else {
+        guard isSessionActive && activeSessionToken == sessionToken else {
             continuedTask.setTaskCompleted(success: true)
             return
+        }
+
+        // Complete any previously attached task before replacing it
+        if continuedTaskHolder != nil {
+            finishContinuedProcessingTaskIfNeeded(succeeded: true)
         }
 
         continuedTaskHolder = continuedTask
@@ -382,7 +406,7 @@ final class BatchBackgroundManager {
 
         continuedTask.expirationHandler = { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.activeSessionToken == sessionToken else { return }
                 let callback = self.onSystemExpiration
                 self.finishContinuedProcessingTaskIfNeeded(succeeded: false)
                 callback?()

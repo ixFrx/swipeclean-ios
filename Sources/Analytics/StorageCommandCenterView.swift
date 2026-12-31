@@ -61,10 +61,12 @@ struct StorageCommandCenterView: View {
             TextField("e.g. 160", text: $baselineGBText)
                 .keyboardType(.decimalPad)
             Button("Save Baseline") {
-                let cleaned = baselineGBText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleaned = baselineGBText
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .replacingOccurrences(of: ",", with: ".")
                 if cleaned.isEmpty {
                     libraryStore.setManualBaselineBytes(nil)
-                } else if let gb = Double(cleaned), gb > 0 {
+                } else if let gb = Double(cleaned), gb.isFinite, gb > 0, gb <= 100_000 {
                     libraryStore.setManualBaselineBytes(Int64((gb * 1_000_000_000.0).rounded()))
                 }
             }

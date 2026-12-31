@@ -83,14 +83,18 @@ struct MainTabView: View {
 
         case .openBatchSummary:
             if batchEngine.hasSummaryAvailable || batchEngine.isRunning || batchEngine.isPaused {
-                showDeepLinkSummaryRunner = true
+                if !batchEngine.isRunnerVisible {
+                    showDeepLinkSummaryRunner = true
+                }
             } else {
                 showDeepLinkTrashSheet = true
             }
 
         case .resumeBatch:
             if batchEngine.isRunning || batchEngine.isPaused {
-                showDeepLinkSummaryRunner = true
+                if !batchEngine.isRunnerVisible {
+                    showDeepLinkSummaryRunner = true
+                }
             } else if let saved = libraryStore.unfinishedBatchQueue {
                 deepLinkResumeLaunch = ActiveWaveLaunch(
                     title: saved.scopeTitle ?? "Resumed Batch",
@@ -100,6 +104,7 @@ struct MainTabView: View {
                     planID: saved.planID,
                     chunkID: saved.chunkID,
                     paceModeOverride: saved.paceMode,
+                    respectSkipAlreadyShrunk: saved.respectSkipAlreadyShrunk,
                     resumedQueueState: saved
                 )
             } else {
@@ -114,6 +119,7 @@ struct MainTabView: View {
                             planID: saved.planID,
                             chunkID: saved.chunkID,
                             paceModeOverride: saved.paceMode,
+                            respectSkipAlreadyShrunk: saved.respectSkipAlreadyShrunk,
                             resumedQueueState: saved
                         )
                     }

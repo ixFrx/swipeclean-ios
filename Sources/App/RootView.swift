@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Root container handling authorization gating, lifecycle persistence flushes,
 /// and global post-deletion confirmation banners.
@@ -53,6 +54,7 @@ struct RootView: View {
             case .active:
                 libraryStore.refreshAuthorizationStatus()
                 BatchNotificationManager.shared.clearLiveNotifications()
+                UIApplication.shared.isIdleTimerDisabled = ChunkedBatchEngine.shared.isRunning
                 if !ChunkedBatchEngine.shared.isRunning {
                     Task { await libraryStore.refreshUnfinishedBatchQueue() }
                 }

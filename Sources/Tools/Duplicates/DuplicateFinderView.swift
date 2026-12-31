@@ -676,7 +676,7 @@ struct DuplicateFinderView: View {
         let ids = Array(selectedIDs)
         guard !ids.isEmpty else { return }
         Task {
-            let outcome = await libraryStore.deleteSpecificAssets(ids)
+            let outcome = await libraryStore.deleteSpecificAssets(ids, ledgerTitle: "Duplicate Cleanup")
             switch outcome {
             case .deleted:
                 pruneHandledIDs(Set(ids))
@@ -691,9 +691,21 @@ struct DuplicateFinderView: View {
     private func pruneHandledIDs(_ removed: Set<String>) {
         selectedIDs.subtract(removed)
         clusters = clusters.compactMap { cluster in
-            let remaining = cluster.items.filter { !removed.contains($0.id) }
+            var remaining = cluster.items.filter { !removed.contains($0.id) }
             guard remaining.count >= 2 else { return nil }
-            return DuplicateCluster(id: cluster.id, items: remaining)
+            // If the original Best Shot was removed, promote the highest-ranked remaining shot cleanly.
+            if !remaining.contains(where: \.isBestShot), let top = remaining.first {
+                remaining[0] = DuplicateCandidate(
+                    id: top.id,
+                    pixelWidth: top.pixelWidth,
+                    pixelHeight: top.pixelHeight,
+                    fileSizeBytes: top.fileSizeBytes,
+                    sharpnessScore: top.sharpnessScore,
+                    creationDate: top.creationDate,
+                    isBestShot: true
+                )
+            }
+            return DuplicateCluster(id: remaining[0].id, items: remaining)
         }
     }
 }

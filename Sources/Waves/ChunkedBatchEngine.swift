@@ -439,6 +439,7 @@ actor BatchQueuePersistenceStore {
                 state.autoPauseFlushInterval = cursor.autoPauseFlushInterval
                 state.pauseReason = cursor.pauseReason ?? .interruptedCrashRecovery
                 state.lastSavedTimestamp = cursor.lastSavedTimestamp
+                state.respectSkipAlreadyShrunk = cursor.respectSkipAlreadyShrunk
                 state.pendingAssetIDs = Array(state.orderedAssetIDs.dropFirst(safeIndex))
                 state.waveOriginalAssetIDs = loadOriginalsLog()
                 return state
@@ -497,7 +498,9 @@ actor BatchQueuePersistenceStore {
     ) -> Bool {
         if error is CancellationError { return false }
         if case VideoCompressionError.iCloudDownloadTimedOut = error { return false }
+        if case VideoCompressionError.missingVideoTrack = error { return false }
         if case PhotoCompressionError.iCloudDownloadTimedOut = error { return false }
+        if case PhotoCompressionError.unavailableImageData = error { return false }
 
         let recoverableCodes: Set<Int> = [
             -11847, // AVErrorOperationInterrupted
@@ -586,6 +589,9 @@ final class ChunkedBatchEngine {
     @ObservationIgnored private var chunkID: UUID?
 
     @ObservationIgnored private var queueTask: Task<Void, Never>?
+    @ObservationIgnored private var activeRunToken: UUID = UUID()
+    @ObservationIgnored private var hasRecordedLedgerForActiveBatch: Bool = false
+    @ObservationIgnored var isRunnerVisible: Bool = false
     @ObservationIgnored private var activeHandle = CompressionCancellationHandle()
     @ObservationIgnored private var memoryWarningObserver: NSObjectProtocol?
     @ObservationIgnored private var pendingMemoryWarningRecovery = false
@@ -912,6 +918,10 @@ final class ChunkedBatchEngine {
         queueTask?.cancel()
         activeHandle.cancel()
 
+        let runToken = UUID()
+        activeRunToken = runToken
+        hasRecordedLedgerForActiveBatch = false
+
         let batchID = initialState.batchID
         activeBatchID = batchID
         orderedAssetIDs = initialState.orderedAssetIDs
@@ -986,11 +996,22 @@ final class ChunkedBatchEngine {
 
         queueTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.runLoop(initialState: initialState, writeManifest: isFreshStart)
+            await self.runLoop(initialState: initialState, writeManifest: isFreshStart, runToken: runToken)
         }
     }
 
-    private func runLoop(initialState: PersistedBatchQueueState, writeManifest: Bool) async {
+    private func runLoop(initialState: PersistedBatchQueueState, writeManifest: Bool, runToken: UUID) async {
+        // Unified safety teardown: guarantees isIdleTimerDisabled, isBatchRunning, and breather flags
+        // NEVER get stuck on ANY exit path, while preventing an exiting superseded run from clobbering a newer run!
+        defer {
+            if self.activeRunToken == runToken {
+                self.stopMode = .none
+                self.isTakingBreather = false
+                UIApplication.shared.isIdleTimerDisabled = false
+                self.libraryStore?.setBatchRunning(false)
+            }
+        }
+
         let batchID = initialState.batchID
 
         if writeManifest {
@@ -1006,7 +1027,7 @@ final class ChunkedBatchEngine {
         var cancelledCompletely = false
 
         while currentIndex < orderedAssetIDs.count {
-            if Task.isCancelled || stopMode != .none {
+            if Task.isCancelled || stopMode != .none || activeRunToken != runToken {
                 break
             }
 
@@ -1066,8 +1087,28 @@ final class ChunkedBatchEngine {
             updateBackgroundLiveActivity(forceTitleUpdate: false)
 
             // ZERO-DOWNLOAD PRE-SKIP GATE:
-            // Check Already-Shrunk IDs, Live Photo policy, and cached CompressionPlanner lean rules
+            // Check Trash Queue membership, Already-Shrunk IDs, Live Photo policy, and enriched CompressionPlanner
             // BEFORE ever asking PhotoKit to download an asset over Wi-Fi / cellular from iCloud!
+            if libraryStore?.trashQueueSet.contains(nextID) == true {
+                let reasonLabel = "Already in Trash Queue"
+                skippedCount += 1
+                currentIndex += 1
+                completedCount += 1
+                currentItemProgress = 1.0
+                appendRecentRecord(
+                    PersistedBatchRecord(
+                        id: nextID,
+                        resolutionTag: resTag,
+                        duration: isVideo ? asset.duration : 0,
+                        mediaKind: isVideo ? .video : .photo,
+                        outcome: .skipped(reason: reasonLabel)
+                    )
+                )
+                await saveLightweightCursor(batchID: batchID, pauseReason: nil, appendedOriginalID: nil)
+                updateBackgroundLiveActivity(forceTitleUpdate: true)
+                continue
+            }
+
             let isAlreadyShrunkAsset = libraryStore?.isCompressedOutput(nextID) ?? false
             let preDownloadSkipReason: CompressionSkipReason? = {
                 if respectSkipAlreadyShrunk && isAlreadyShrunkAsset {
@@ -1076,7 +1117,7 @@ final class ChunkedBatchEngine {
                 if !isVideo && asset.mediaSubtypes.contains(.photoLive) && activeSettings.livePhotoMode == .skip {
                     return .livePhotoProtected
                 }
-                if let cachedMeta {
+                if let cachedMeta, cachedMeta.isEnriched && cachedMeta.isVideo == isVideo {
                     let plan = CompressionPlanner.plan(
                         record: cachedMeta,
                         isAlreadyShrunk: isAlreadyShrunkAsset,
@@ -1392,6 +1433,9 @@ final class ChunkedBatchEngine {
             }
         }
 
+        // If superseded by a newly launched batch, exit immediately without touching new run state!
+        guard activeRunToken == runToken else { return }
+
         // Determine final exit path cleanly
         if stopMode == .cancelAndClear {
             cancelledCompletely = true
@@ -1535,7 +1579,8 @@ final class ChunkedBatchEngine {
             await libraryStore?.wavePlanStore.updateChunkStatus(planID: pid, chunkID: cid, status: status)
         }
 
-        if shrunkCount > 0 && totalSavedBytes > 0 {
+        if shrunkCount > 0 && totalSavedBytes > 0 && !hasRecordedLedgerForActiveBatch {
+            hasRecordedLedgerForActiveBatch = true
             libraryStore?.recordBatchWaveLedgerEntry(
                 title: batchTitle.isEmpty ? "Wave Shrink" : batchTitle,
                 category: category,
@@ -1597,7 +1642,27 @@ final class ChunkedBatchEngine {
         await queuePersistence.clear()
         BatchNotificationManager.shared.clearBatchState(batchID: batchID)
         backgroundManager.stopBatchSession(succeeded: false)
+        UIApplication.shared.isIdleTimerDisabled = false
         libraryStore?.setBatchRunning(false)
+
+        if shrunkCount > 0 && totalSavedBytes > 0 && !hasRecordedLedgerForActiveBatch {
+            hasRecordedLedgerForActiveBatch = true
+            libraryStore?.recordBatchWaveLedgerEntry(
+                title: batchTitle.isEmpty ? "Wave Shrink" : batchTitle,
+                category: category,
+                itemCount: shrunkCount,
+                beforeBytes: totalBeforeBytes,
+                afterBytes: totalAfterBytes
+            )
+            if let pid = planID, let cid = chunkID {
+                await libraryStore?.wavePlanStore.updateChunkStatus(
+                    planID: pid,
+                    chunkID: cid,
+                    status: .paused(completedCount: completedCount)
+                )
+            }
+        }
+
         await libraryStore?.flushPersistenceImmediately()
         await libraryStore?.refreshUnfinishedBatchQueue()
 

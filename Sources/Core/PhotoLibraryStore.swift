@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import Photos
 import UIKit
+import os
 
 /// Result of attempting a single native PhotoKit batch deletion.
 enum BatchDeletionOutcome: Sendable {
@@ -146,6 +147,7 @@ final class PhotoLibraryStore {
     @ObservationIgnored private var bannerDismissTask: Task<Void, Never>?
     @ObservationIgnored private var isRegisteredObserver = false
     @ObservationIgnored private var needsPostBatchRefresh = false
+    @ObservationIgnored private var hasUnindexedLibraryChanges = false
     @ObservationIgnored private var batchDirtyPersistenceCounter = 0
 
     // MARK: - Computed Properties
@@ -389,6 +391,7 @@ final class PhotoLibraryStore {
 
         if previousStatus != authorizationStatus {
             baselineAllMediaFetch = fetchAllMediaBaseline()
+            hasUnindexedLibraryChanges = true
             scheduleDebouncedStructuralRefresh()
             return
         }
@@ -402,11 +405,16 @@ final class PhotoLibraryStore {
             let isNonIncrementalReset = !details.hasIncrementalChanges
             guard hasInsertions || hasRemovals || isNonIncrementalReset else { return }
 
+            if hasInsertions || isNonIncrementalReset {
+                hasUnindexedLibraryChanges = true
+            }
+
             if !details.removedObjects.isEmpty {
                 recentlyDeletedAssetIDs.formUnion(details.removedObjects.map(\.localIdentifier))
             }
         } else {
             baselineAllMediaFetch = fetchAllMediaBaseline()
+            hasUnindexedLibraryChanges = true
         }
 
         scheduleDebouncedStructuralRefresh()
@@ -425,6 +433,9 @@ final class PhotoLibraryStore {
             self.refreshQuickBucketCounts()
             self.libraryChangeRevision += 1
             await self.pruneExternallyDeletedIDsIfAuthorized()
+            if self.hasUnindexedLibraryChanges && !self.isIndexingLibrary {
+                self.startBackgroundLibraryIndex()
+            }
         }
     }
 
@@ -475,6 +486,7 @@ final class PhotoLibraryStore {
             self.bucketDetailCache.removeAll()
             self.recordDailyFootprintSnapshot(from: result.summary)
             self.recomputeTrashQueueBytes()
+            self.hasUnindexedLibraryChanges = false
             self.isIndexingLibrary = false
             self.indexRevision += 1
         }
@@ -803,11 +815,11 @@ final class PhotoLibraryStore {
         // Fast Path A: Already registered explicit IDs (sub-folders, Places, Bloat Radar, Saved Junk) -> ZERO PhotoKit calls!
         let registeredIDs = registeredBucketAssetIDs[bucket.id]
 
-        // Fast Path B: Core & Year buckets when enriched metadata cache is already loaded -> ZERO PhotoKit calls!
+        // Fast Path B: Core & Year buckets when enriched metadata cache is 100% up-to-date -> ZERO PhotoKit calls!
         let canResolvePurelyFromRAM: Bool = {
-            guard registeredIDs == nil, !metaSnapshot.isEmpty else { return false }
+            guard registeredIDs == nil, !metaSnapshot.isEmpty, !hasUnindexedLibraryChanges else { return false }
             let expectedTotal = bucketCounts[.allMedia] ?? 0
-            // Require metadata cache to match at least 95% of library so counts stay accurate.
+            // Require metadata cache to match at least 95% of library AND have zero unindexed insertions.
             guard expectedTotal > 0, metaSnapshot.count >= Int(Double(expectedTotal) * 0.95) else { return false }
             switch bucket.bucketKind {
             case .allMedia, .videos, .photos, .screenshots, .screenRecordings, .rawPhotos, .year, .yearMonth:
@@ -1258,14 +1270,25 @@ final class PhotoLibraryStore {
 
         let box = SendableStoreAssetBox(asset: asset)
         let fps: Double? = await withCheckedContinuation { continuation in
+            let resumedLock = OSAllocatedUnfairLock(initialState: false)
+            let resumeOnce: @Sendable (Double?) -> Void = { value in
+                let shouldResume = resumedLock.withLock { alreadyResumed -> Bool in
+                    if alreadyResumed { return false }
+                    alreadyResumed = true
+                    return true
+                }
+                guard shouldResume else { return }
+                continuation.resume(returning: value)
+            }
+
             let options = PHVideoRequestOptions()
             options.isNetworkAccessAllowed = false
-            options.deliveryMode = .fastFormat
+            options.deliveryMode = .highQualityFormat
             options.version = .current
 
             PHImageManager.default().requestAVAsset(forVideo: box.asset, options: options) { avAsset, _, _ in
                 guard let avAsset else {
-                    continuation.resume(returning: nil)
+                    resumeOnce(nil)
                     return
                 }
                 let avBox = SendableStoreAVBox(avAsset: avAsset)
@@ -1273,12 +1296,12 @@ final class PhotoLibraryStore {
                     do {
                         let tracks = try await avBox.avAsset.loadTracks(withMediaType: .video)
                         if let track = tracks.first {
-                            let nominal = try await track.load(.nominalFrameRate)
-                            continuation.resume(returning: nominal > 0 ? Double(nominal) : nil)
+                            let nominal = Double(try await track.load(.nominalFrameRate))
+                            resumeOnce((nominal.isFinite && nominal > 0) ? nominal : nil)
                             return
                         }
                     } catch {}
-                    continuation.resume(returning: nil)
+                    resumeOnce(nil)
                 }
             }
         }
@@ -1626,29 +1649,37 @@ final class PhotoLibraryStore {
         deferPersistenceIfBatchRunning: Bool = false
     ) {
         let netSaved = max(0, originalBytes - compressedBytes)
-        if let createdAssetID, !createdAssetID.isEmpty, compressionSettings.recordCompressedIDs {
-            compressedOutputAssetIDs.insert(createdAssetID)
+        var recordedNewOutputID = false
+        if let createdAssetID, !createdAssetID.isEmpty {
+            hasUnindexedLibraryChanges = true
+            if compressionSettings.recordCompressedIDs {
+                compressedOutputAssetIDs.insert(createdAssetID)
+                recordedNewOutputID = true
+            }
         }
-        guard netSaved > 0 else { return }
 
-        verifiedShrunkNetBytes += netSaved
-        verifiedItemsCleaned += 1
-        verifiedSavingsByCategory[category, default: 0] += netSaved
-        shrunkOriginalAssetIDs.insert(originalAssetID)
+        if netSaved > 0 {
+            verifiedShrunkNetBytes += netSaved
+            verifiedItemsCleaned += 1
+            verifiedSavingsByCategory[category, default: 0] += netSaved
+            shrunkOriginalAssetIDs.insert(originalAssetID)
 
-        if recordLedgerNow {
-            appendLedgerEntry(
-                CleanupLedgerEntry(
-                    title: ledgerTitle ?? "Shrink \(category.title)",
-                    category: category,
-                    itemCount: 1,
-                    beforeBytes: originalBytes,
-                    afterBytes: compressedBytes,
-                    netSavedBytes: netSaved,
-                    kind: .shrink
+            if recordLedgerNow {
+                appendLedgerEntry(
+                    CleanupLedgerEntry(
+                        title: ledgerTitle ?? "Shrink \(category.title)",
+                        category: category,
+                        itemCount: 1,
+                        beforeBytes: originalBytes,
+                        afterBytes: compressedBytes,
+                        netSavedBytes: netSaved,
+                        kind: .shrink
+                    )
                 )
-            )
+            }
         }
+
+        guard netSaved > 0 || recordedNewOutputID else { return }
 
         if deferPersistenceIfBatchRunning && isBatchRunning {
             batchDirtyPersistenceCounter += 1
@@ -1893,6 +1924,8 @@ final class PhotoLibraryStore {
     private func pruneExternallyDeletedIDsIfAuthorized() async {
         guard authorizationStatus == .authorized else { return }
         var allTrackedIDs = trashQueueSet
+        allTrackedIDs.formUnion(shrunkOriginalAssetIDs)
+        allTrackedIDs.formUnion(compressedOutputAssetIDs)
         for set in reviewedIDsByKey.values { allTrackedIDs.formUnion(set) }
         guard !allTrackedIDs.isEmpty else { return }
 

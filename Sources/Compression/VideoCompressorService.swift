@@ -84,15 +84,23 @@ enum VideoCompressionPreset: String, CaseIterable, Identifiable, Sendable {
         let relativeMultiplier: Double
         if settings.videoProfile == .custom {
             relativeMultiplier = settings.customVideoRelativeMultiplier
+        } else if settings.videoProfile == .ultraSharp {
+            if isScreenRecording {
+                relativeMultiplier = isSourceHEVC ? 0.64 : 0.56
+            } else {
+                relativeMultiplier = isSourceHEVC ? 0.72 : 0.62
+            }
         } else if isScreenRecording {
             relativeMultiplier = isSourceHEVC ? 0.56 : 0.48
         } else {
             relativeMultiplier = isSourceHEVC ? 0.62 : 0.52
         }
 
-        let relativeTarget = sourceBitrateBps > 0 ? (sourceBitrateBps * relativeMultiplier) : ceilingBps
+        let safeSourceBps = (sourceBitrateBps.isFinite && sourceBitrateBps > 0) ? sourceBitrateBps : 0
+        let relativeTarget = safeSourceBps > 0 ? (safeSourceBps * relativeMultiplier) : ceilingBps
         let finalTargetBps = max(floorBps, min(ceilingBps, relativeTarget))
-        return (Int(finalTargetBps.rounded()), ceilingBps, floorBps)
+        let safeTarget = finalTargetBps.isFinite ? finalTargetBps : ceilingBps
+        return (Int(safeTarget.rounded()), ceilingBps, floorBps)
     }
 
     func bitrateLabel(for specs: VideoSourceSpecs, settings: CompressionSettings = .default) -> String {
@@ -362,7 +370,8 @@ enum VideoCompressorService {
     ) async throws -> VideoSourceSpecs {
         let box = SendablePHAssetBox(asset: phAsset)
         let inspectedMeta: (bytes: Int64, isScreenRec: Bool) = await Task.detached(priority: .userInitiated) {
-            let bytes = (knownByteSize ?? 0) > 0 ? (knownByteSize ?? 0) : LibraryIndexEngine.computeAssetByteSize(box.asset)
+            let resourceBytes = LibraryIndexEngine.computeAssetByteSize(box.asset)
+            let bytes = max(resourceBytes, knownByteSize ?? 0)
             let isRec = isKnownScreenRecording ?? LibraryIndexEngine.isScreenRecordingAsset(box.asset)
             return (bytes, isRec)
         }.value
@@ -377,16 +386,22 @@ enum VideoCompressorService {
         if let avAsset = localAVAsset?.avAsset,
            let videoTrack = try? await avAsset.loadTracks(withMediaType: .video).first
         {
-            let naturalSize = (try? await videoTrack.load(.naturalSize)) ?? CGSize(width: phAsset.pixelWidth, height: phAsset.pixelHeight)
+            let rawNatural = (try? await videoTrack.load(.naturalSize)) ?? CGSize(width: phAsset.pixelWidth, height: phAsset.pixelHeight)
+            let naturalSize: CGSize = (rawNatural.width.isFinite && rawNatural.height.isFinite && abs(rawNatural.width) >= 2 && abs(rawNatural.height) >= 2)
+                ? rawNatural
+                : CGSize(width: max(2, phAsset.pixelWidth), height: max(2, phAsset.pixelHeight))
             let preferredTransform = (try? await videoTrack.load(.preferredTransform)) ?? .identity
-            let nominalFPS = Double((try? await videoTrack.load(.nominalFrameRate)) ?? 30)
-            let dataRate = Double((try? await videoTrack.load(.estimatedDataRate)) ?? 0)
+            let rawNominalFPS = Double((try? await videoTrack.load(.nominalFrameRate)) ?? 30)
+            let nominalFPS = finitePositive(rawNominalFPS)
+            let rawDataRate = Double((try? await videoTrack.load(.estimatedDataRate)) ?? 0)
+            let dataRate = finitePositive(rawDataRate)
             let isHEVC = await isHEVCVideoTrack(videoTrack)
             let transformed = naturalSize.applying(preferredTransform)
-            let displayW = max(1, Int(abs(transformed.width).rounded()))
-            let displayH = max(1, Int(abs(transformed.height).rounded()))
-            let fallbackBitrate = phAsset.duration > 0
-                ? max(0, (Double(inspectedMeta.bytes) * 8.0 / phAsset.duration) - 128_000.0)
+            let displayW = max(2, Int(abs(transformed.width).rounded()))
+            let displayH = max(2, Int(abs(transformed.height).rounded()))
+            let safeDuration = finitePositive(phAsset.duration)
+            let fallbackBitrate = safeDuration > 0
+                ? max(0, (Double(inspectedMeta.bytes) * 8.0 / safeDuration) - 128_000.0)
                 : 0
 
             return VideoSourceSpecs(
@@ -394,7 +409,7 @@ enum VideoCompressorService {
                 displayHeight: displayH,
                 naturalSize: naturalSize,
                 nominalFPS: nominalFPS > 0 ? nominalFPS : 30.0,
-                duration: phAsset.duration,
+                duration: safeDuration,
                 fileSizeBytes: inspectedMeta.bytes,
                 estimatedBitrate: dataRate > 0 ? dataRate : fallbackBitrate,
                 isSourceHEVC: isHEVC,
@@ -402,15 +417,16 @@ enum VideoCompressorService {
             )
         }
 
-        let fallbackBitrate = (phAsset.duration > 0 && inspectedMeta.bytes > 0)
-            ? max(0, (Double(inspectedMeta.bytes) * 8.0 / phAsset.duration) - 128_000.0)
+        let safeDuration = finitePositive(phAsset.duration)
+        let fallbackBitrate = (safeDuration > 0 && inspectedMeta.bytes > 0)
+            ? max(0, (Double(inspectedMeta.bytes) * 8.0 / safeDuration) - 128_000.0)
             : 20_000_000.0
         return VideoSourceSpecs(
             displayWidth: phAsset.pixelWidth,
             displayHeight: phAsset.pixelHeight,
             naturalSize: CGSize(width: phAsset.pixelWidth, height: phAsset.pixelHeight),
             nominalFPS: 30.0,
-            duration: phAsset.duration,
+            duration: safeDuration,
             fileSizeBytes: inspectedMeta.bytes,
             estimatedBitrate: fallbackBitrate,
             isSourceHEVC: false,
@@ -612,12 +628,26 @@ enum VideoCompressorService {
             throw VideoCompressionError.missingVideoTrack
         }
 
-        let naturalSize = try await videoTrack.load(.naturalSize)
+        let rawNaturalSize = try await videoTrack.load(.naturalSize)
+        let naturalSize: CGSize
+        if rawNaturalSize.width.isFinite && rawNaturalSize.height.isFinite
+            && abs(rawNaturalSize.width) >= 2 && abs(rawNaturalSize.height) >= 2
+        {
+            naturalSize = rawNaturalSize
+        } else if phAsset.pixelWidth >= 2 && phAsset.pixelHeight >= 2 {
+            naturalSize = CGSize(width: phAsset.pixelWidth, height: phAsset.pixelHeight)
+        } else {
+            throw VideoCompressionError.missingVideoTrack
+        }
+
         let preferredTransform = try await videoTrack.load(.preferredTransform)
-        let nominalFPS = Double(try await videoTrack.load(.nominalFrameRate))
+        let rawNominalFPS = Double(try await videoTrack.load(.nominalFrameRate))
+        let nominalFPS = finitePositive(rawNominalFPS)
         let sourceFPS = nominalFPS > 0 ? nominalFPS : 30.0
         let durationTime = try await avAsset.load(.duration)
-        let originalDuration = max(durationTime.seconds.isFinite ? durationTime.seconds : phAsset.duration, 0.1)
+        let loadedDuration = finitePositive(durationTime.seconds)
+        let assetFallbackDuration = finitePositive(phAsset.duration)
+        let originalDuration = max(loadedDuration > 0 ? loadedDuration : assetFallbackDuration, 0.1)
 
         // Optional 30fps cap for Screen Recordings (when toggled) or Custom Studio cap
         let shouldCap30FPS = (isScreenRec && settings.capScreenRecordingsAt30FPS) || settings.capVideoAt30FPS
@@ -627,9 +657,9 @@ enum VideoCompressorService {
         // Clamp optional trim range cleanly
         let validatedTrimRange: CMTimeRange?
         let expectedOutputDuration: TimeInterval
-        if let trimRange, trimRange.duration.seconds > 0.25 {
-            let clampedStart = max(0, min(trimRange.start.seconds, originalDuration - 0.25))
-            let clampedDuration = min(trimRange.duration.seconds, originalDuration - clampedStart)
+        if let trimRange, trimRange.duration.seconds.isFinite, trimRange.start.seconds.isFinite, trimRange.duration.seconds > 0.25 {
+            let clampedStart = max(0, min(trimRange.start.seconds, max(0, originalDuration - 0.25)))
+            let clampedDuration = min(trimRange.duration.seconds, max(0.1, originalDuration - clampedStart))
             if clampedStart > 0.04 || clampedDuration < originalDuration - 0.04 {
                 validatedTrimRange = CMTimeRange(
                     start: CMTime(seconds: clampedStart, preferredTimescale: 600),
@@ -655,32 +685,33 @@ enum VideoCompressorService {
             return 0
         }()
 
-        var originalBytes = knownOriginalBytes
-        if originalBytes <= 0 {
-            originalBytes = actualAVFileBytes > 0 ? actualAVFileBytes : LibraryIndexEngine.computeAssetByteSize(phAsset)
-        } else if actualAVFileBytes > originalBytes {
-            originalBytes = actualAVFileBytes
-        }
+        // SINGLE GROUND-TRUTH DENOMINATOR (`reclaimableOriginalBytes`):
+        // Total bytes across ALL PHAssetResource entries (.video, .fullSizeVideo, .adjustmentData, etc.),
+        // floored by `actualAVFileBytes` and `knownOriginalBytes`.
+        let phAssetBoxForSize = SendablePHAssetBox(asset: phAsset)
+        let totalAssetResourceBytes = await Task.detached(priority: .utility) {
+            LibraryIndexEngine.computeAssetByteSize(phAssetBoxForSize.asset)
+        }.value
+        let reclaimableOriginalBytes = max(totalAssetResourceBytes, actualAVFileBytes, knownOriginalBytes)
 
         let audioTracks = (try? await avAsset.loadTracks(withMediaType: .audio)) ?? []
         let audioTrack = audioTracks.first
-        let sourceAudioBps: Double = {
-            guard audioTrack != nil else { return 0 }
-            return 128_000.0
-        }()
+        let sourceAudioBps: Double = (audioTrack != nil) ? 128_000.0 : 0
         let measuredAudioDataRate: Double
         if let audioTrack {
-            measuredAudioDataRate = Double((try? await audioTrack.load(.estimatedDataRate)) ?? 0)
+            measuredAudioDataRate = finitePositive(Double((try? await audioTrack.load(.estimatedDataRate)) ?? 0))
         } else {
             measuredAudioDataRate = 0
         }
         let effectiveSourceAudioBps = measuredAudioDataRate > 0 ? measuredAudioDataRate : sourceAudioBps
         let hasBloatedAudio = measuredAudioDataRate > Double(settings.effectiveAudioBitrateBps) * 2.5
 
-        let bitrateBasisBytes = actualAVFileBytes > 0 ? actualAVFileBytes : originalBytes
-        let rawEstimatedDataRate = Double((try? await videoTrack.load(.estimatedDataRate)) ?? 0)
-        let fileDerivedVideoBps: Double = (bitrateBasisBytes > 0 && originalDuration > 0.2)
-            ? max(0, (Double(bitrateBasisBytes) * 8.0 / originalDuration) - effectiveSourceAudioBps)
+        // Measure the actual rendered stream's video bitrate strictly from `actualAVFileBytes` (when available)
+        // so an edited clip with a large unedited backup never computes an artificially inflated target bitrate.
+        let streamBitrateBasisBytes = actualAVFileBytes > 0 ? actualAVFileBytes : reclaimableOriginalBytes
+        let rawEstimatedDataRate = finitePositive(Double((try? await videoTrack.load(.estimatedDataRate)) ?? 0))
+        let fileDerivedVideoBps: Double = (streamBitrateBasisBytes > 0 && originalDuration > 0.2)
+            ? max(0, (Double(streamBitrateBasisBytes) * 8.0 / originalDuration) - effectiveSourceAudioBps)
             : 0
 
         // Guard against bogus/under-reported track `estimatedDataRate` on VFR/fragmented clips
@@ -693,6 +724,7 @@ enum VideoCompressorService {
 
         let isSourceHEVC = await isHEVCVideoTrack(videoTrack)
         let sourceCodecLabel = await codecLabel(for: videoTrack)
+        let sourceColorSpec = await inspectColorSpec(for: videoTrack)
 
         // Screen Recordings keep crisp text at up to 1080p short-edge unless user explicitly capped lower
         let effectiveCapShortEdge: CGFloat = isScreenRec ? min(capShortEdge, 1080) : capShortEdge
@@ -715,20 +747,29 @@ enum VideoCompressorService {
             settings: settings
         )
 
-        // Fast pre-encode skip ONLY when confirmed HEVC, not trimming, not downscaling, not lowering FPS,
-        // not bloated PCM audio, and source bitrate is cleanly within 1.20× lean floor.
+        // If an edited multi-resource video carries >12% reclaimable resource bloat beyond the rendered stream,
+        // flattening the `.current` version reclaims massive space even if the rendered stream is already lean.
+        let hasMultiResourceBloat = actualAVFileBytes > 0
+            && Double(reclaimableOriginalBytes) > Double(actualAVFileBytes) * 1.12
+
+        // Fast pre-encode skip when not trimming, not downscaling, not lowering FPS, not bloated audio,
+        // not multi-resource bloated, and either already lean HEVC OR target bitrate >= 95% of source.
         if validatedTrimRange == nil
             && isSameResolution
             && targetMaxFPS == nil
-            && isSourceHEVC
             && !hasBloatedAudio
+            && !hasMultiResourceBloat
             && sourceBitrateBps > 0
-            && sourceBitrateBps <= bitratePlan.floorBps * CompressionPlanner.videoLeanFloorMargin
+            && (
+                (isSourceHEVC && sourceBitrateBps <= bitratePlan.floorBps * CompressionPlanner.videoLeanFloorMargin)
+                || Double(bitratePlan.targetBps) >= sourceBitrateBps * 0.95
+            )
         {
             let mbpsString = String(format: "%.1f", sourceBitrateBps / 1_000_000.0)
             let floorMbps = String(format: "%.1f", bitratePlan.floorBps / 1_000_000.0)
-            let reasonText = CompressionSkipReason.alreadyLean(detail: "\(mbpsString) Mbps HEVC").runnerLabel
-            let origSnapshot = originalBytes
+            let detail = isSourceHEVC ? "\(mbpsString) Mbps HEVC" : "\(mbpsString) Mbps"
+            let reasonText = CompressionSkipReason.alreadyLean(detail: detail).runnerLabel
+            let origSnapshot = reclaimableOriginalBytes
             Task.detached(priority: .utility) {
                 await BatchDiagnosticsLogger.shared.log(
                     category: "VideoSkip",
@@ -737,7 +778,7 @@ enum VideoCompressorService {
             }
             return .skipped(
                 reason: reasonText,
-                originalBytes: originalBytes,
+                originalBytes: reclaimableOriginalBytes,
                 attemptedBytes: nil
             )
         }
@@ -755,6 +796,7 @@ enum VideoCompressorService {
             outputURL: tempOutputURL,
             outputDimensions: outputDimensions,
             preferredTransform: preferredTransform,
+            sourceColorSpec: sourceColorSpec,
             effectiveOutputFPS: effectiveOutputFPS,
             targetMaxFPS: targetMaxFPS,
             targetBitrate: bitratePlan.targetBps,
@@ -775,17 +817,19 @@ enum VideoCompressorService {
         var compressedBytes = Int64(outputValues.fileSize ?? 0)
         var effectiveTargetUsed = bitratePlan.targetBps
 
-        // Smart Single Retry Guard: if VideoToolbox still overshot our requested target by >15%
-        // and caused the clip to miss the 5% savings threshold, retry ONCE with a tighter cap!
-        let comparisonBytes = actualAVFileBytes > 0 ? max(originalBytes, actualAVFileBytes) : originalBytes
-        if !allowSaveEvenIfNotSmaller && comparisonBytes > 0 {
-            let maxAcceptableBytes = Double(comparisonBytes) * (1.0 - minimumSavingsFraction)
+        // Smart Single Retry Guard & Hard Mathematical Invariant:
+        // Strictly compare output against `reclaimableOriginalBytes` everywhere!
+        if !allowSaveEvenIfNotSmaller && reclaimableOriginalBytes > 0 {
             let actualOutVideoBps = expectedOutputDuration > 0.2
                 ? max(0, (Double(compressedBytes) * 8.0 / expectedOutputDuration) - Double(audioTrack != nil ? settings.effectiveAudioBitrateBps : 0))
                 : 0
             let didOvershootTarget = actualOutVideoBps > Double(bitratePlan.targetBps) * 1.15
 
-            if Double(compressedBytes) >= maxAcceptableBytes
+            if !CompressionPlanner.meetsMinimumSavings(
+                reclaimableOriginalBytes: reclaimableOriginalBytes,
+                outputBytes: compressedBytes,
+                minFraction: minimumSavingsFraction
+            )
                 && didOvershootTarget
                 && expectedOutputDuration <= 180
                 && !cancellation.isCancelled
@@ -813,6 +857,7 @@ enum VideoCompressorService {
                         outputURL: tempOutputURL,
                         outputDimensions: outputDimensions,
                         preferredTransform: preferredTransform,
+                        sourceColorSpec: sourceColorSpec,
                         effectiveOutputFPS: effectiveOutputFPS,
                         targetMaxFPS: targetMaxFPS,
                         targetBitrate: retryTarget,
@@ -832,14 +877,18 @@ enum VideoCompressorService {
                 }
             }
 
-            if Double(compressedBytes) >= maxAcceptableBytes {
+            if !CompressionPlanner.meetsMinimumSavings(
+                reclaimableOriginalBytes: reclaimableOriginalBytes,
+                outputBytes: compressedBytes,
+                minFraction: minimumSavingsFraction
+            ) {
                 let thresholdPct = Int((minimumSavingsFraction * 100.0).rounded())
                 let reasonText = CompressionSkipReason.outputWithinThreshold(thresholdPercent: thresholdPct).runnerLabel
                 let srcMbps = String(format: "%.2f", sourceBitrateBps / 1_000_000.0)
                 let tgtMbps = String(format: "%.2f", Double(effectiveTargetUsed) / 1_000_000.0)
                 let outBps = expectedOutputDuration > 0.2 ? (Double(compressedBytes) * 8.0 / expectedOutputDuration) : 0
                 let outMbps = String(format: "%.2f", outBps / 1_000_000.0)
-                let origStr = ByteSizeFormatter.format(comparisonBytes)
+                let origStr = ByteSizeFormatter.format(reclaimableOriginalBytes)
                 let outStr = ByteSizeFormatter.format(compressedBytes)
                 Task.detached(priority: .utility) {
                     await BatchDiagnosticsLogger.shared.log(
@@ -849,7 +898,7 @@ enum VideoCompressorService {
                 }
                 return .skipped(
                     reason: reasonText,
-                    originalBytes: comparisonBytes,
+                    originalBytes: reclaimableOriginalBytes,
                     attemptedBytes: compressedBytes
                 )
             }
@@ -881,7 +930,7 @@ enum VideoCompressorService {
         )
 
         return .saved(
-            originalBytes: max(comparisonBytes, compressedBytes),
+            originalBytes: max(reclaimableOriginalBytes, compressedBytes),
             compressedBytes: compressedBytes,
             preservedFPS: effectiveOutputFPS,
             originalDuration: originalDuration,
@@ -911,12 +960,20 @@ enum VideoCompressorService {
             throw VideoCompressionError.missingVideoTrack
         }
 
-        let naturalSize = try await videoTrack.load(.naturalSize)
+        let rawNatural = try await videoTrack.load(.naturalSize)
+        guard rawNatural.width.isFinite && rawNatural.height.isFinite
+            && abs(rawNatural.width) >= 2 && abs(rawNatural.height) >= 2
+        else {
+            throw VideoCompressionError.missingVideoTrack
+        }
+        let naturalSize = rawNatural
         let preferredTransform = try await videoTrack.load(.preferredTransform)
-        let nominalFPS = Double(try await videoTrack.load(.nominalFrameRate))
+        let nominalFPS = finitePositive(Double(try await videoTrack.load(.nominalFrameRate)))
         let effectiveFPS = nominalFPS > 0 ? nominalFPS : 30.0
         let durationTime = try await avAsset.load(.duration)
-        let durationSeconds = max(durationTime.seconds.isFinite ? durationTime.seconds : 2.5, 0.2)
+        let loadedDuration = finitePositive(durationTime.seconds)
+        let durationSeconds = max(loadedDuration > 0 ? loadedDuration : 2.5, 0.2)
+        let sourceColorSpec = await inspectColorSpec(for: videoTrack)
 
         // Cap paired Live Photo clip at 1080p short edge, never upscaling
         let outputDimensions = computeNoUpscaleDimensions(naturalSize: naturalSize, capShortEdge: 1080)
@@ -925,12 +982,14 @@ enum VideoCompressorService {
         // Read original still-image-time timestamp from source timed metadata track (fallback: midpoint)
         let stillImageTime = await readStillImageTime(from: avAsset, fallbackDuration: durationSeconds)
 
-        // Calibrate paired video bitrate to ~2.5–3.2 Mbps (or 55% of source if source is already moderate)
+        // Calibrate paired video bitrate to ~2.5–3.2 Mbps (or 55% of source; never inflate lean clips)
         let srcFileBytes = Int64((try? sourceVideoURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         let srcVideoBps: Double = (srcFileBytes > 0 && durationSeconds > 0.2)
             ? max(0, (Double(srcFileBytes) * 8.0 / durationSeconds) - Double(audioTrack != nil ? audioBitrateBps : 0))
             : Double(targetBitrateBps) * 2.0
-        let clampedTargetBps = max(1_400_000, min(targetBitrateBps, Int((srcVideoBps * 0.55).rounded())))
+        let rawPairedTarget = Int((srcVideoBps * 0.55).rounded())
+        let upperCap = srcVideoBps > 0 ? min(targetBitrateBps, max(750_000, Int((srcVideoBps * 0.90).rounded()))) : targetBitrateBps
+        let clampedTargetBps = max(750_000, min(upperCap, max(1_400_000, rawPairedTarget)))
 
         var audioSampleRate: Double = 44_100
         var audioChannels: Int = 1
@@ -939,7 +998,8 @@ enum VideoCompressorService {
                let firstDesc = descriptions.first,
                let asbd = firstDesc.audioStreamBasicDescription
             {
-                if asbd.mSampleRate > 0 { audioSampleRate = asbd.mSampleRate }
+                let sr = finitePositive(asbd.mSampleRate)
+                if sr > 0 { audioSampleRate = min(max(sr, 8_000), 48_000) }
                 if asbd.mChannelsPerFrame > 0 { audioChannels = min(max(Int(asbd.mChannelsPerFrame), 1), 2) }
             }
         }
@@ -955,8 +1015,16 @@ enum VideoCompressorService {
         contentIdItem.dataType = kCMMetadataBaseDataType_UTF8 as String
         writer.metadata = [contentIdItem]
 
+        let resolvedWriter = buildHEVCVideoWriterSettings(
+            writer: writer,
+            outputDimensions: outputDimensions,
+            sourceColorSpec: sourceColorSpec,
+            effectiveOutputFPS: effectiveFPS,
+            targetBitrate: clampedTargetBps,
+            dataRateLimitMultiplier: 1.15
+        )
         let videoReaderSettings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+            kCVPixelBufferPixelFormatTypeKey as String: Int(resolvedWriter.readerPixelFormat)
         ]
         let videoReaderOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: videoReaderSettings)
         videoReaderOutput.alwaysCopiesSampleData = false
@@ -965,14 +1033,7 @@ enum VideoCompressorService {
         }
         reader.add(videoReaderOutput)
 
-        let videoWriterSettings = buildHEVCVideoWriterSettings(
-            writer: writer,
-            outputDimensions: outputDimensions,
-            effectiveOutputFPS: effectiveFPS,
-            targetBitrate: clampedTargetBps,
-            dataRateLimitMultiplier: 1.15
-        )
-        let videoWriterInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoWriterSettings)
+        let videoWriterInput = AVAssetWriterInput(mediaType: .video, outputSettings: resolvedWriter.settings)
         videoWriterInput.expectsMediaDataInRealTime = false
         videoWriterInput.transform = normalizedTransform(preferredTransform)
         guard writer.canAdd(videoWriterInput) else {
@@ -991,10 +1052,12 @@ enum VideoCompressorService {
         var audioReaderOutput: AVAssetReaderTrackOutput?
         var audioWriterInput: AVAssetWriterInput?
         if let audioTrack {
+            let channelLayoutData = makeChannelLayoutData(channels: audioChannels)
             let pcmSettings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatLinearPCM,
                 AVSampleRateKey: audioSampleRate,
                 AVNumberOfChannelsKey: audioChannels,
+                AVChannelLayoutKey: channelLayoutData,
                 AVLinearPCMBitDepthKey: 16,
                 AVLinearPCMIsBigEndianKey: false,
                 AVLinearPCMIsFloatKey: false,
@@ -1007,7 +1070,8 @@ enum VideoCompressorService {
                 AVFormatIDKey: kAudioFormatMPEG4AAC,
                 AVEncoderBitRateKey: audioBitrateBps,
                 AVSampleRateKey: audioSampleRate,
-                AVNumberOfChannelsKey: audioChannels
+                AVNumberOfChannelsKey: audioChannels,
+                AVChannelLayoutKey: channelLayoutData
             ]
             let aInput = AVAssetWriterInput(mediaType: .audio, outputSettings: aacSettings)
             aInput.expectsMediaDataInRealTime = false
@@ -1056,7 +1120,7 @@ enum VideoCompressorService {
     }
 
     /// Verifies that a freshly encoded Live Photo `.mov` contains BOTH the matching
-    /// `com.apple.quicktime.content.identifier` AND a timed metadata track before saving to Photos.
+    /// `com.apple.quicktime.content.identifier` AND an actual `still-image-time` timed metadata sample!
     static func verifyLivePhotoVideoMetadata(
         videoURL: URL,
         expectedContentIdentifier: String
@@ -1068,20 +1132,48 @@ enum VideoCompressorService {
         guard let metaTracks = try? await asset.loadTracks(withMediaType: .metadata), !metaTracks.isEmpty else {
             return false
         }
+
+        // Verify top-level QuickTime Content Identifier matches the still HEIC MakerApple["17"]
         let items = (try? await asset.load(.metadata)) ?? []
+        var contentIDMatched = false
         let matched = AVMetadataItem.metadataItems(
             from: items,
             filteredByIdentifier: .quickTimeMetadataContentIdentifier
         )
         for item in matched {
             if let str = try? await item.load(.stringValue), str == expectedContentIdentifier {
-                return true
+                contentIDMatched = true
+                break
             }
         }
-        for item in items {
-            if (item.key as? String) == AVMetadataKey.quickTimeMetadataKeyContentIdentifier.rawValue {
-                if let str = try? await item.load(.stringValue), str == expectedContentIdentifier {
-                    return true
+        if !contentIDMatched {
+            for item in items {
+                if (item.key as? String) == AVMetadataKey.quickTimeMetadataKeyContentIdentifier.rawValue {
+                    if let str = try? await item.load(.stringValue), str == expectedContentIdentifier {
+                        contentIDMatched = true
+                        break
+                    }
+                }
+            }
+        }
+        guard contentIDMatched else { return false }
+
+        // Verify an actual `still-image-time` timed metadata sample was written (not just an empty track!)
+        for track in metaTracks {
+            guard let reader = try? AVAssetReader(asset: asset) else { continue }
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            guard reader.canAdd(output) else { continue }
+            reader.add(output)
+            let adaptor = AVAssetReaderOutputMetadataAdaptor(assetReaderTrackOutput: output)
+            guard reader.startReading() else { continue }
+            defer { reader.cancelReading() }
+            while let group = adaptor.nextTimedMetadataGroup() {
+                for item in group.items {
+                    if (item.key as? String) == "com.apple.quicktime.still-image-time"
+                        || item.identifier?.rawValue.contains("still-image-time") == true
+                    {
+                        return true
+                    }
                 }
             }
         }
@@ -1275,53 +1367,134 @@ enum VideoCompressorService {
         CGAffineTransform(a: transform.a, b: transform.b, c: transform.c, d: transform.d, tx: 0, ty: 0)
     }
 
+    private enum VideoColorSpec: Sendable {
+        case sdrRec709
+        case sdrDisplayP3
+        case hdr10BitHLG
+        case hdr10BitPQ
+    }
+
+    private static func finitePositive(_ value: Double) -> Double {
+        (value.isFinite && value > 0) ? value : 0
+    }
+
+    private static func inspectColorSpec(for videoTrack: AVAssetTrack) async -> VideoColorSpec {
+        guard let descriptions = try? await videoTrack.load(.formatDescriptions),
+              let firstDesc = descriptions.first,
+              let ext = CMFormatDescriptionGetExtensions(firstDesc) as? [String: Any]
+        else {
+            return .sdrRec709
+        }
+        let transfer = ext[kCVImageBufferTransferFunctionKey as String] as? String
+        let primaries = ext[kCVImageBufferColorPrimariesKey as String] as? String
+
+        if transfer == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String) {
+            return .hdr10BitHLG
+        }
+        if transfer == (kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String) {
+            return .hdr10BitPQ
+        }
+        if primaries == (kCVImageBufferColorPrimaries_P3_D65 as String) {
+            return .sdrDisplayP3
+        }
+        return .sdrRec709
+    }
+
+    private static func makeChannelLayoutData(channels: Int) -> Data {
+        var layout = AudioChannelLayout()
+        layout.mChannelLayoutTag = (channels <= 1) ? kAudioChannelLayoutTag_Mono : kAudioChannelLayoutTag_Stereo
+        return Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
+    }
+
     private static func buildHEVCVideoWriterSettings(
         writer: AVAssetWriter,
         outputDimensions: (width: Int, height: Int),
+        sourceColorSpec: VideoColorSpec,
         effectiveOutputFPS: Double,
         targetBitrate: Int,
         dataRateLimitMultiplier: Double
-    ) -> [String: Any] {
+    ) -> (settings: [String: Any], readerPixelFormat: OSType) {
         // Support 30, 60, 120, and 240fps accurately (never cap 120fps Slo-Mo at 60!)
         let safeHintFPS = min(max(1, Int(effectiveOutputFPS.rounded())), 240)
         // 2-second keyframe interval (60 for 30fps, 120 for 60fps) boosts HEVC efficiency 10-20%
         let keyFrameInterval = min(240, max(30, safeHintFPS * 2))
-        let maxBytesPerSec = max(100_000, Int((Double(targetBitrate) * dataRateLimitMultiplier / 8.0).rounded()))
+        let maxBytesPerSec = max(64_000, Int((Double(targetBitrate) * dataRateLimitMultiplier / 8.0).rounded()))
         let dataRateLimits: [NSNumber] = [NSNumber(value: maxBytesPerSec), NSNumber(value: 1.0)]
 
-        let strictCompressionProps: [String: Any] = [
-            AVVideoAverageBitRateKey: targetBitrate,
-            kVTCompressionPropertyKey_DataRateLimits as String: dataRateLimits,
-            AVVideoExpectedSourceFrameRateKey: safeHintFPS,
-            AVVideoMaxKeyFrameIntervalKey: keyFrameInterval,
-            AVVideoAllowFrameReorderingKey: true
-        ]
-        let strictSettings: [String: Any] = [
-            AVVideoCodecKey: AVVideoCodecType.hevc,
-            AVVideoWidthKey: outputDimensions.width,
-            AVVideoHeightKey: outputDimensions.height,
-            AVVideoScalingModeKey: AVVideoScalingModeResizeAspect,
-            AVVideoCompressionPropertiesKey: strictCompressionProps
-        ]
+        func assembleSettings(
+            includeDataRateLimits: Bool,
+            hdrProfile: Bool,
+            colorProperties: [String: Any]?
+        ) -> [String: Any] {
+            var compProps: [String: Any] = [
+                AVVideoAverageBitRateKey: targetBitrate,
+                AVVideoExpectedSourceFrameRateKey: safeHintFPS,
+                AVVideoMaxKeyFrameIntervalKey: keyFrameInterval,
+                AVVideoAllowFrameReorderingKey: true
+            ]
+            if includeDataRateLimits {
+                compProps[kVTCompressionPropertyKey_DataRateLimits as String] = dataRateLimits
+            }
+            if hdrProfile {
+                compProps[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel as String
+            }
 
-        // Validate via `canApply` before constructing AVAssetWriterInput so DataRateLimits never throws on edge hardware
-        if writer.canApply(outputSettings: strictSettings, forMediaType: .video) {
-            return strictSettings
+            var root: [String: Any] = [
+                AVVideoCodecKey: AVVideoCodecType.hevc,
+                AVVideoWidthKey: outputDimensions.width,
+                AVVideoHeightKey: outputDimensions.height,
+                AVVideoScalingModeKey: AVVideoScalingModeResizeAspectFill,
+                AVVideoCompressionPropertiesKey: compProps
+            ]
+            if let colorProperties {
+                root[AVVideoColorPropertiesKey] = colorProperties
+            }
+            return root
         }
 
-        let fallbackProps: [String: Any] = [
-            AVVideoAverageBitRateKey: targetBitrate,
-            AVVideoExpectedSourceFrameRateKey: safeHintFPS,
-            AVVideoMaxKeyFrameIntervalKey: keyFrameInterval,
-            AVVideoAllowFrameReorderingKey: true
-        ]
-        return [
-            AVVideoCodecKey: AVVideoCodecType.hevc,
-            AVVideoWidthKey: outputDimensions.width,
-            AVVideoHeightKey: outputDimensions.height,
-            AVVideoScalingModeKey: AVVideoScalingModeResizeAspect,
-            AVVideoCompressionPropertiesKey: fallbackProps
-        ]
+        // Preserve 10-bit HDR (HLG / PQ Dolby Vision / HDR10) cleanly without washing out colors!
+        switch sourceColorSpec {
+        case .hdr10BitHLG, .hdr10BitPQ:
+            let transferKey = (sourceColorSpec == .hdr10BitHLG)
+                ? AVVideoTransferFunction_ITU_R_2100_HLG
+                : AVVideoTransferFunction_SMPTE_ST_2084_PQ
+            let hdrColorProps: [String: Any] = [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
+                AVVideoTransferFunctionKey: transferKey,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020
+            ]
+            let strictHDR = assembleSettings(includeDataRateLimits: true, hdrProfile: true, colorProperties: hdrColorProps)
+            if writer.canApply(outputSettings: strictHDR, forMediaType: .video) {
+                return (strictHDR, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+            }
+            let fallbackHDR = assembleSettings(includeDataRateLimits: false, hdrProfile: true, colorProperties: hdrColorProps)
+            if writer.canApply(outputSettings: fallbackHDR, forMediaType: .video) {
+                return (fallbackHDR, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+            }
+
+        case .sdrDisplayP3:
+            let p3ColorProps: [String: Any] = [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_P3_D65,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+            ]
+            let strictP3 = assembleSettings(includeDataRateLimits: true, hdrProfile: false, colorProperties: p3ColorProps)
+            if writer.canApply(outputSettings: strictP3, forMediaType: .video) {
+                return (strictP3, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+            }
+
+        case .sdrRec709:
+            break
+        }
+
+        // Standard 8-bit HEVC with hard DataRateLimits (validated via canApply before writer init)
+        let strictSDR = assembleSettings(includeDataRateLimits: true, hdrProfile: false, colorProperties: nil)
+        if writer.canApply(outputSettings: strictSDR, forMediaType: .video) {
+            return (strictSDR, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        }
+
+        let fallbackSDR = assembleSettings(includeDataRateLimits: false, hdrProfile: false, colorProperties: nil)
+        return (fallbackSDR, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
     }
 
     private static func runReaderWriterTranscode(
@@ -1331,6 +1504,7 @@ enum VideoCompressorService {
         outputURL: URL,
         outputDimensions: (width: Int, height: Int),
         preferredTransform: CGAffineTransform,
+        sourceColorSpec: VideoColorSpec,
         effectiveOutputFPS: Double,
         targetMaxFPS: Double?,
         targetBitrate: Int,
@@ -1349,7 +1523,8 @@ enum VideoCompressorService {
                let firstDesc = descriptions.first,
                let asbd = firstDesc.audioStreamBasicDescription
             {
-                if asbd.mSampleRate > 0 { audioSampleRate = asbd.mSampleRate }
+                let sr = finitePositive(asbd.mSampleRate)
+                if sr > 0 { audioSampleRate = min(max(sr, 8_000), 48_000) }
                 if asbd.mChannelsPerFrame > 0 { audioChannels = min(max(Int(asbd.mChannelsPerFrame), 1), 2) }
             }
         }
@@ -1360,8 +1535,16 @@ enum VideoCompressorService {
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
         writer.shouldOptimizeForNetworkUse = true
 
+        let resolvedWriter = buildHEVCVideoWriterSettings(
+            writer: writer,
+            outputDimensions: outputDimensions,
+            sourceColorSpec: sourceColorSpec,
+            effectiveOutputFPS: effectiveOutputFPS,
+            targetBitrate: targetBitrate,
+            dataRateLimitMultiplier: dataRateLimitMultiplier
+        )
         let videoReaderSettings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+            kCVPixelBufferPixelFormatTypeKey as String: Int(resolvedWriter.readerPixelFormat)
         ]
         let videoReaderOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: videoReaderSettings)
         videoReaderOutput.alwaysCopiesSampleData = false
@@ -1370,14 +1553,7 @@ enum VideoCompressorService {
         }
         reader.add(videoReaderOutput)
 
-        let videoWriterSettings = buildHEVCVideoWriterSettings(
-            writer: writer,
-            outputDimensions: outputDimensions,
-            effectiveOutputFPS: effectiveOutputFPS,
-            targetBitrate: targetBitrate,
-            dataRateLimitMultiplier: dataRateLimitMultiplier
-        )
-        let videoWriterInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoWriterSettings)
+        let videoWriterInput = AVAssetWriterInput(mediaType: .video, outputSettings: resolvedWriter.settings)
         videoWriterInput.expectsMediaDataInRealTime = false
         videoWriterInput.transform = normalizedTransform(preferredTransform)
         guard writer.canAdd(videoWriterInput) else {
@@ -1389,10 +1565,12 @@ enum VideoCompressorService {
         var audioWriterInput: AVAssetWriterInput?
 
         if let audioTrack {
+            let channelLayoutData = makeChannelLayoutData(channels: audioChannels)
             let pcmSettings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatLinearPCM,
                 AVSampleRateKey: audioSampleRate,
                 AVNumberOfChannelsKey: audioChannels,
+                AVChannelLayoutKey: channelLayoutData,
                 AVLinearPCMBitDepthKey: 16,
                 AVLinearPCMIsBigEndianKey: false,
                 AVLinearPCMIsFloatKey: false,
@@ -1405,7 +1583,8 @@ enum VideoCompressorService {
                 AVFormatIDKey: kAudioFormatMPEG4AAC,
                 AVEncoderBitRateKey: audioBitrateBps,
                 AVSampleRateKey: audioSampleRate,
-                AVNumberOfChannelsKey: audioChannels
+                AVNumberOfChannelsKey: audioChannels,
+                AVChannelLayoutKey: channelLayoutData
             ]
             let aInput = AVAssetWriterInput(mediaType: .audio, outputSettings: aacSettings)
             aInput.expectsMediaDataInRealTime = false
@@ -1541,7 +1720,7 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
                     self.sessionStartTime = firstPTS
                     self.writer.startSession(atSourceTime: firstPTS)
 
-                    // If encoding a Live Photo paired `.mov`, append the `still-image-time` metadata sample right after session start!
+                    // If encoding a Live Photo paired `.mov`, wait until metadata input is ready and append `still-image-time`!
                     if let metaAdaptor = self.livePhotoMetadataAdaptor {
                         let rawStill = self.livePhotoStillTime ?? firstPTS
                         let maxStill = firstPTS + CMTime(seconds: max(0.05, self.expectedDurationSeconds - 0.05), preferredTimescale: 600)
@@ -1562,8 +1741,21 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
                             items: [stillItem],
                             timeRange: CMTimeRange(start: clampedStart, duration: CMTime(value: 1, timescale: 30))
                         )
-                        if metaAdaptor.assetWriterInput.isReadyForMoreMediaData {
-                            _ = metaAdaptor.append(group)
+                        var metaSpin = 0
+                        while !metaAdaptor.assetWriterInput.isReadyForMoreMediaData && metaSpin < 50 && !self.cancellation.isCancelled {
+                            Thread.sleep(forTimeInterval: 0.005)
+                            metaSpin += 1
+                        }
+                        if self.cancellation.isCancelled {
+                            self.cancelReaderWriterSafely()
+                            cont.resume(throwing: CancellationError())
+                            return
+                        }
+                        guard metaAdaptor.assetWriterInput.isReadyForMoreMediaData, metaAdaptor.append(group) else {
+                            let err = self.writer.error ?? VideoCompressionError.transcodingFailed("Failed to write Live Photo still-image-time metadata.")
+                            self.cancelReaderWriterSafely()
+                            cont.resume(throwing: err)
+                            return
                         }
                         metaAdaptor.assetWriterInput.markAsFinished()
                     }

@@ -157,6 +157,7 @@ struct AssetMetadataRecord: Codable, Hashable, Sendable {
         isAlreadyShrunk: Bool,
         settings: CompressionSettings = .default
     ) -> Int64 {
+        guard isEnriched && (isVideo || isPhoto), fileSizeBytes > 0 else { return 0 }
         let plan = CompressionPlanner.plan(
             record: self,
             isAlreadyShrunk: isAlreadyShrunk,
@@ -167,6 +168,7 @@ struct AssetMetadataRecord: Codable, Hashable, Sendable {
         case .willSkip:
             return 0
         case .willCompress(let estOutput, _, _):
+            guard estOutput > 0 else { return 0 }
             return max(0, fileSizeBytes - estOutput)
         }
     }
@@ -468,8 +470,16 @@ actor LibraryIndexEngine {
                     liveIDs.insert(id)
 
                     let existing = updatedRecords[id]
+                    let hasPrecisionResourceSplit: Bool = {
+                        guard let existing else { return false }
+                        if existing.isPhoto {
+                            if existing.stillPhotoBytes == nil { return false }
+                            if existing.isLivePhoto && existing.pairedVideoBytes == nil { return false }
+                        }
+                        return true
+                    }()
                     let rec: AssetMetadataRecord
-                    if let existing, existing.isEnriched, existing.fileSizeBytes > 0 {
+                    if let existing, existing.isEnriched, existing.fileSizeBytes > 0, hasPrecisionResourceSplit {
                         var copy = existing
                         if smartScreenRecIDs.contains(id) { copy.isScreenRecording = true }
                         if smartRAWIDs.contains(id) { copy.isRAW = true }
@@ -667,13 +677,25 @@ actor LibraryIndexEngine {
                 {
                     isRAW = true
                     primaryUTI = uti
-                } else if resource.type == .photo || resource.type == .fullSizePhoto || resources.count == 1 {
-                    primaryUTI = uti
-                    if utType?.conforms(to: .png) == true || ext == "png" {
-                        isPNG = true
-                    } else if utType?.conforms(to: .heic) == true || utType?.conforms(to: .heif) == true || ext == "heic" {
-                        isHEIC = true
-                    }
+                }
+            }
+        }
+
+        // Determine active still image format strictly from the primary rendered still resource
+        // (.fullSizePhoto ?? .photo ?? first) so edited PNG/HEIC photos never set BOTH isPNG & isHEIC!
+        if asset.mediaType == .image && !isRAW {
+            let primaryStill = resources.first(where: { $0.type == .fullSizePhoto })
+                ?? resources.first(where: { $0.type == .photo })
+                ?? resources.first
+            if let primaryStill {
+                let uti = primaryStill.uniformTypeIdentifier
+                let ext = (primaryStill.originalFilename as NSString).pathExtension.lowercased()
+                let utType = UTType(uti)
+                primaryUTI = uti
+                if utType?.conforms(to: .png) == true || ext == "png" {
+                    isPNG = true
+                } else if utType?.conforms(to: .heic) == true || utType?.conforms(to: .heif) == true || ext == "heic" {
+                    isHEIC = true
                 }
             }
         }

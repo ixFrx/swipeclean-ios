@@ -5,6 +5,7 @@ import MapKit
 import Photos
 import SwiftUI
 import UniformTypeIdentifiers
+import os
 
 private struct SendableXRayAssetBox: @unchecked Sendable {
     let asset: PHAsset
@@ -180,7 +181,9 @@ struct MediaXRayInspectorView: View {
                     get: { libraryStore.compressionSettings },
                     set: { libraryStore.updateCompressionSettings($0) }
                 ),
-                mediaScope: asset.mediaType == .video ? .videosOnly : .photosOnly
+                mediaScope: report?.isScreenRecording == true
+                    ? .screenRecordingsOnly
+                    : (asset.mediaType == .video ? .videosOnly : .photosOnly)
             )
         }
     }
@@ -508,19 +511,32 @@ struct MediaXRayInspectorView: View {
 
         if asset.mediaType == .video {
             let avBox: SendableXRayAVBox? = await withCheckedContinuation { cont in
+                let resumedLock = OSAllocatedUnfairLock(initialState: false)
+                let resumeOnce: @Sendable (SendableXRayAVBox?) -> Void = { value in
+                    let shouldResume = resumedLock.withLock { already -> Bool in
+                        if already { return false }
+                        already = true
+                        return true
+                    }
+                    guard shouldResume else { return }
+                    cont.resume(returning: value)
+                }
+
                 let opts = PHVideoRequestOptions()
                 opts.isNetworkAccessAllowed = false
-                opts.deliveryMode = .fastFormat
+                opts.deliveryMode = .highQualityFormat
                 opts.version = .current
                 PHImageManager.default().requestAVAsset(forVideo: assetBox.asset, options: opts) { av, _, _ in
-                    cont.resume(returning: av.map { SendableXRayAVBox(avAsset: $0) })
+                    resumeOnce(av.map { SendableXRayAVBox(avAsset: $0) })
                 }
             }
 
             if let av = avBox?.avAsset {
                 if let vTrack = try? await av.loadTracks(withMediaType: .video).first {
-                    videoFPS = Double((try? await vTrack.load(.nominalFrameRate)) ?? 0)
-                    videoBitrate = Double((try? await vTrack.load(.estimatedDataRate)) ?? 0)
+                    let rawFPS = Double((try? await vTrack.load(.nominalFrameRate)) ?? 0)
+                    videoFPS = (rawFPS.isFinite && rawFPS > 0) ? rawFPS : 0
+                    let rawRate = Double((try? await vTrack.load(.estimatedDataRate)) ?? 0)
+                    videoBitrate = (rawRate.isFinite && rawRate > 0) ? rawRate : 0
                     if let descs = try? await vTrack.load(.formatDescriptions), let first = descs.first {
                         let subType = CMFormatDescriptionGetMediaSubType(first)
                         switch subType {
@@ -550,13 +566,19 @@ struct MediaXRayInspectorView: View {
                 }
 
                 if let aTrack = try? await av.loadTracks(withMediaType: .audio).first {
-                    let aRate = Double((try? await aTrack.load(.estimatedDataRate)) ?? 0)
+                    let rawAudioRate = Double((try? await aTrack.load(.estimatedDataRate)) ?? 0)
+                    let aRate = (rawAudioRate.isFinite && rawAudioRate > 0) ? rawAudioRate : 0
                     var chLabel = "Stereo"
                     if let descs = try? await aTrack.load(.formatDescriptions),
                        let first = descs.first,
                        let asbd = first.audioStreamBasicDescription
                     {
-                        chLabel = (asbd.mChannelsPerFrame == 1) ? "Mono" : "Stereo"
+                        switch asbd.mChannelsPerFrame {
+                        case 1: chLabel = "Mono"
+                        case 2: chLabel = "Stereo"
+                        case let ch where ch > 2: chLabel = "\(ch)ch"
+                        default: chLabel = "Stereo"
+                        }
                     }
                     let kbps = aRate > 0 ? "\(Int((aRate / 1000).rounded())) kbps" : "AAC"
                     videoAudioLabel = "AAC • \(kbps) • \(chLabel)"

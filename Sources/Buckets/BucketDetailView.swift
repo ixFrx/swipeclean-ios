@@ -114,7 +114,9 @@ struct BucketDetailView: View {
                 .buttonStyle(.plain)
             }
         }
-        .sheet(isPresented: $showTrashSheet) {
+        .sheet(isPresented: $showTrashSheet, onDismiss: {
+            Task { await loadBucketSnapshot(forceRefresh: true) }
+        }) {
             TrashReviewSheet(libraryStore: libraryStore)
         }
         .sheet(isPresented: $showShrinkHubSheet) {

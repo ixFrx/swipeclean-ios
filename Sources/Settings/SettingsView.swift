@@ -79,6 +79,16 @@ struct SettingsView: View {
         )
     }
 
+    private var autoOLEDBlackoutBinding: Binding<Bool> {
+        Binding(
+            get: { backgroundManager.autoOLEDBlackoutEnabled },
+            set: { newVal in
+                HapticsManager.shared.buttonTap()
+                backgroundManager.autoOLEDBlackoutEnabled = newVal
+            }
+        )
+    }
+
     private var silentMilestonesBinding: Binding<Bool> {
         Binding(
             get: { notificationManager.silentMilestonesEnabled },
@@ -194,6 +204,20 @@ struct SettingsView: View {
                                 Toggle("Keep Running in Background", isOn: keepRunningBinding)
                                     .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                                     .tint(OLEDTheme.cyanAccent)
+
+                                Divider().background(Color.white.opacity(0.08))
+
+                                Toggle(isOn: autoOLEDBlackoutBinding) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Auto OLED Blackout (30s)")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                        Text("Fades to pure #000000 after 30s idle during active batches so iPhone stays awake overnight without Auto-Locking.")
+                                            .font(.caption2)
+                                            .foregroundStyle(.white.opacity(0.54))
+                                    }
+                                }
+                                .tint(OLEDTheme.emeraldAccent)
                             }
                             .padding(14)
                             .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))

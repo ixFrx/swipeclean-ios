@@ -179,6 +179,7 @@ struct VideoCompressSheet: View {
                     Button("Reset Trim") {
                         HapticsManager.shared.buttonTap()
                         trimStart = 0; trimEnd = totalDuration; seekPreview(to: 0)
+                        ensureValidPresetSelected(trimmed: false)
                     }
                     .font(.caption.weight(.bold)).foregroundStyle(OLEDTheme.cyanAccent).buttonStyle(.plain)
                 }
@@ -343,10 +344,22 @@ struct VideoCompressSheet: View {
     }
 
     private func skippedView(reason: String, orig: Int64, attempted: Int64?) -> some View {
-        VStack(spacing: 14) {
+        let detailMessage: String = {
+            if let attempted, orig > 0,
+               !CompressionPlanner.meetsMinimumSavings(
+                   reclaimableOriginalBytes: orig,
+                   outputBytes: attempted,
+                   minFraction: CompressionPlanner.videoMinimumSavingsFraction
+               )
+            {
+                return "Output (\(ByteSizeFormatter.format(attempted))) did not save at least 5% over \(ByteSizeFormatter.format(orig)), so nothing was saved."
+            }
+            return "Already lean HEVC without needing recompression."
+        }()
+        return VStack(spacing: 14) {
             Image(systemName: "checkmark.seal.fill").font(.system(size: 36)).foregroundStyle(OLEDTheme.cyanAccent)
             Text(reason).font(.headline).foregroundStyle(.white).multilineTextAlignment(.center)
-            Text(attempted.map { "Output (\(ByteSizeFormatter.format($0))) did not save at least 5% over \(ByteSizeFormatter.format(orig)), so nothing was saved." } ?? "Already lean HEVC without needing recompression.")
+            Text(detailMessage)
                 .font(.footnote).foregroundStyle(.white.opacity(0.68)).multilineTextAlignment(.center)
             Button { phase = .ready } label: {
                 Text("Try Lower Resolution or Trim").font(.subheadline.weight(.semibold)).foregroundStyle(.black)
@@ -387,20 +400,15 @@ struct VideoCompressSheet: View {
             totalDuration = dur; trimStart = 0; trimEnd = dur; playheadSeconds = 0
             let settings = libraryStore.compressionSettings
             let preferredFromSettings: VideoCompressionPreset = {
-                switch settings.videoPreset {
-                case .cap2K1440p: return .qhd1440p
-                case .cap1080p: return .fullHD1080p
-                case .cap720p: return .hd720p
-                }
+                let cap = settings.effectiveVideoCapShortEdge
+                if cap >= 1400 { return .qhd1440p }
+                if cap >= 1000 { return .fullHD1080p }
+                return .hd720p
             }()
             if preferredFromSettings.isEnabled(for: loaded, isTrimmed: false, settings: settings) {
                 selectedPreset = preferredFromSettings
-            } else if VideoCompressionPreset.fullHD1080p.isEnabled(for: loaded, isTrimmed: false, settings: settings) {
-                selectedPreset = .fullHD1080p
-            } else if VideoCompressionPreset.qhd1440p.isEnabled(for: loaded, isTrimmed: false, settings: settings) {
-                selectedPreset = .qhd1440p
             } else {
-                selectedPreset = .hd720p
+                ensureValidPresetSelected(trimmed: false)
             }
             libraryStore.cacheVideoTelemetry(
                 for: asset.localIdentifier,
@@ -415,6 +423,21 @@ struct VideoCompressSheet: View {
         guard !Task.isCancelled else { return }
         filmstrip = preview.thumbnails; isLoadingFilmstrip = false
         if let item = preview.playerItem { setupPreviewPlayer(with: item) }
+    }
+
+    private func ensureValidPresetSelected(trimmed: Bool) {
+        guard let specs else { return }
+        let settings = libraryStore.compressionSettings
+        if selectedPreset.isEnabled(for: specs, isTrimmed: trimmed, settings: settings) {
+            return
+        }
+        if VideoCompressionPreset.fullHD1080p.isEnabled(for: specs, isTrimmed: trimmed, settings: settings) {
+            selectedPreset = .fullHD1080p
+        } else if VideoCompressionPreset.qhd1440p.isEnabled(for: specs, isTrimmed: trimmed, settings: settings) {
+            selectedPreset = .qhd1440p
+        } else {
+            selectedPreset = .hd720p
+        }
     }
 
     private func setupPreviewPlayer(with item: AVPlayerItem) {
@@ -867,10 +890,22 @@ struct PhotoCompressSheet: View {
     }
 
     private func skippedBox(reason: String, orig: Int64, attempted: Int64?) -> some View {
-        VStack(spacing: 14) {
+        let detailMessage: String = {
+            if let attempted, orig > 0,
+               !CompressionPlanner.meetsMinimumSavings(
+                   reclaimableOriginalBytes: orig,
+                   outputBytes: attempted,
+                   minFraction: CompressionPlanner.photoMinimumSavingsFraction
+               )
+            {
+                return "Output (\(ByteSizeFormatter.format(attempted))) stayed within 8% of \(ByteSizeFormatter.format(orig)) even after adaptive OLED tuning."
+            }
+            return "Already stored cleanly without needing recompression."
+        }()
+        return VStack(spacing: 14) {
             Image(systemName: "checkmark.seal.fill").font(.system(size: 36)).foregroundStyle(OLEDTheme.cyanAccent)
             Text(reason).font(.headline).foregroundStyle(.white)
-            Text(attempted.map { "Output (\(ByteSizeFormatter.format($0))) stayed within 8% of \(ByteSizeFormatter.format(orig)) even after adaptive OLED tuning." } ?? "Already stored cleanly as compact HEIC.")
+            Text(detailMessage)
                 .font(.footnote).foregroundStyle(.white.opacity(0.68)).multilineTextAlignment(.center)
             Button { phase = .ready } label: {
                 Text("Try Another Preset").font(.subheadline.weight(.semibold)).foregroundStyle(.black)

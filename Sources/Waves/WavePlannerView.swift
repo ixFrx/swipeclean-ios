@@ -39,6 +39,7 @@ struct WavePlannerView: View {
     @State private var activePlan: WavePlan?
     @State private var isPlanPinned = false
     @State private var isBuildingPlan = true
+    @State private var hasCompletedInitialLoad = false
     @State private var unfinishedSavedQueue: PersistedBatchQueueState?
 
     @State private var showCustomCountAlert = false
@@ -161,8 +162,10 @@ struct WavePlannerView: View {
             selectedPace = libraryStore.compressionSettings.paceMode
             unfinishedSavedQueue = await queuePersistence.load()
             await initializePlanner()
+            hasCompletedInitialLoad = true
         }
         .onChange(of: libraryStore.compressionSettings.planningFingerprint) { _, _ in
+            guard hasCompletedInitialLoad else { return }
             rebuildPlanFromSettings()
         }
     }
@@ -202,6 +205,7 @@ struct WavePlannerView: View {
                     planID: saved.planID,
                     chunkID: saved.chunkID,
                     paceModeOverride: saved.paceMode,
+                    respectSkipAlreadyShrunk: saved.respectSkipAlreadyShrunk,
                     resumedQueueState: saved
                 )
             }
@@ -313,6 +317,7 @@ struct WavePlannerView: View {
             }
             .pickerStyle(.segmented)
             .onChange(of: splitCategory) { _, _ in
+                guard hasCompletedInitialLoad else { return }
                 HapticsManager.shared.buttonTap()
                 rebuildPlanFromSettings()
             }
@@ -447,6 +452,7 @@ struct WavePlannerView: View {
             }
             .tint(OLEDTheme.emeraldAccent)
             .onChange(of: excludeAlreadyShrunk) { _, _ in
+                guard hasCompletedInitialLoad else { return }
                 rebuildPlanFromSettings()
             }
 
@@ -751,7 +757,8 @@ struct WavePlannerView: View {
             excludeAlreadyShrunk: excludeAlreadyShrunk,
             settings: libraryStore.compressionSettings,
             metadataByID: libraryStore.allMetadataSnapshot(),
-            compressedOutputIDs: libraryStore.compressedOutputIDsSnapshot()
+            compressedOutputIDs: libraryStore.compressedOutputIDsSnapshot(),
+            excludedAssetIDs: libraryStore.trashQueueSet
         )
         activePlan = plan
         if isPlanPinned {

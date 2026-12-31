@@ -94,6 +94,7 @@ struct ShrinkHubSheet: View {
 
     // Shared UI state
     @State private var isQualityExpanded = false
+    @State private var hasCompletedInitialLoad = false
     @State private var showFullTuningSheet = false
     @State private var showCustomQuickCountAlert = false
     @State private var customQuickCountText = ""
@@ -328,14 +329,17 @@ struct ShrinkHubSheet: View {
             selectedPace = libraryStore.compressionSettings.paceMode
             await prepareQuickShrinkList()
             await initializeWavePlan()
+            hasCompletedInitialLoad = true
         }
         .onChange(of: skipAlreadyShrunk) { _, _ in
+            guard hasCompletedInitialLoad else { return }
             Task {
                 await prepareQuickShrinkList()
                 await buildWavePlan()
             }
         }
         .onChange(of: libraryStore.compressionSettings.planningFingerprint) { _, _ in
+            guard hasCompletedInitialLoad else { return }
             Task {
                 await prepareQuickShrinkList()
                 await buildWavePlan()
@@ -1085,6 +1089,7 @@ struct ShrinkHubSheet: View {
         isPreparingEligible = true
         let meta = libraryStore.allMetadataSnapshot()
         let shrunkIDs = libraryStore.compressedOutputIDsSnapshot()
+        let trashedIDs = libraryStore.trashQueueSet
         let settings = libraryStore.compressionSettings
         let skip = skipAlreadyShrunk
 
@@ -1097,6 +1102,8 @@ struct ShrinkHubSheet: View {
             var exclLean = 0
 
             for id in assetIDs {
+                // Never re-select originals already queued in Trash!
+                if trashedIDs.contains(id) { continue }
                 let isShrunk = shrunkIDs.contains(id)
                 let rec = meta[id]
                 if rec?.isLivePhoto == true {
@@ -1106,8 +1113,8 @@ struct ShrinkHubSheet: View {
                     exclShrunk += 1
                     continue
                 }
-                guard let rec else {
-                    // Unindexed asset: include so user never loses items while indexing finishes
+                guard let rec, rec.isEnriched && (rec.isVideo || rec.isPhoto) else {
+                    // Unindexed / un-enriched asset: include so user never loses items while indexing finishes
                     eligible.append(id)
                     continue
                 }
@@ -1202,7 +1209,8 @@ struct ShrinkHubSheet: View {
             excludeAlreadyShrunk: skipAlreadyShrunk,
             settings: libraryStore.compressionSettings,
             metadataByID: libraryStore.allMetadataSnapshot(),
-            compressedOutputIDs: libraryStore.compressedOutputIDsSnapshot()
+            compressedOutputIDs: libraryStore.compressedOutputIDsSnapshot(),
+            excludedAssetIDs: libraryStore.trashQueueSet
         )
         activePlan = plan
         isBuildingPlan = false

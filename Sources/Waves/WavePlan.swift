@@ -253,16 +253,18 @@ enum WavePlanBuilder {
         excludeAlreadyShrunk: Bool,
         settings: CompressionSettings = .default,
         metadataByID: [String: AssetMetadataRecord],
-        compressedOutputIDs: Set<String>
+        compressedOutputIDs: Set<String>,
+        excludedAssetIDs: Set<String> = []
     ) async -> WavePlan {
         await Task.detached(priority: .userInitiated) {
             // Pre-filter using CompressionPlanner so waves ONLY contain genuinely shrinkable items
-            // (never packing Live Photos when Skip Live is on, or already-lean files into waves!).
+            // (never packing trashed originals, Live Photos when Skip Live is on, or already-lean files!).
             let eligible = assetIDs.filter { id in
+                if excludedAssetIDs.contains(id) { return false }
                 let isShrunk = compressedOutputIDs.contains(id)
                 if excludeAlreadyShrunk && isShrunk { return false }
-                guard let rec = metadataByID[id] else {
-                    // Unindexed item: keep eligible so we never silently lose items before indexing completes
+                guard let rec = metadataByID[id], rec.isEnriched && (rec.isVideo || rec.isPhoto) else {
+                    // Unindexed / un-enriched item: keep eligible so we never silently lose items before indexing completes
                     return true
                 }
                 let plan = CompressionPlanner.plan(

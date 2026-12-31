@@ -271,24 +271,27 @@ enum PhotoCompressorService {
             return estimatedLongEdge > cap
         }()
 
-        // 0-second pre-download skip ONLY for genuinely lean non-Live, non-RAW, non-PNG HEIC
+        // Single ground-truth pre-download reclaimable bytes (total across all PHAssetResource entries).
+        let preReclaimableBytes = max(specs.fileSizeBytes, specs.stillResourceBytes + specs.pairedVideoBytes)
+
+        // 0-second pre-download skip ONLY when total reclaimable bytes are already lean (never skip
+        // edited multi-resource bundles whose total size exceeds leanThreshold!).
         if !isLivePhoto
             && !specs.isRAW
             && !specs.isPNG
             && specs.isAlreadyHEIC
             && !willDownscaleEstimated
-            && specs.stillResourceBytes > 0
-            && specs.stillResourceBytes <= leanThreshold
+            && preReclaimableBytes > 0
+            && preReclaimableBytes <= leanThreshold
         {
             let reason = CompressionSkipReason.alreadyLean(detail: "Compact HEIC").runnerLabel
-            let origBytes = specs.fileSizeBytes
             Task.detached(priority: .utility) {
                 await BatchDiagnosticsLogger.shared.log(
                     category: "PhotoSkip",
-                    "Pre-download skip: \(specs.pixelWidth)x\(specs.pixelHeight) HEIC still=\(ByteSizeFormatter.format(specs.stillResourceBytes)) reason=\(reason)"
+                    "Pre-download skip: \(specs.pixelWidth)x\(specs.pixelHeight) HEIC reclaimable=\(ByteSizeFormatter.format(preReclaimableBytes)) reason=\(reason)"
                 )
             }
-            return .skipped(reason: reason, originalBytes: origBytes, attemptedBytes: nil)
+            return .skipped(reason: reason, originalBytes: preReclaimableBytes, attemptedBytes: nil)
         }
 
         let fetched = try await requestFullImageData(
@@ -305,11 +308,10 @@ enum PhotoCompressorService {
         let dataUTI = fetched.dataUTI
         let actualStillBytes = Int64(imageData.count)
 
-        // Accurate original-bytes accounting:
-        // - Live Photo converted to still replaces the ENTIRE Live Photo bundle (still + paired video).
-        // - Normal/edited photo replaces the asset's stored resources, while adaptive step-down checks
-        //   actual still bytes so we always optimize bloated still images cleanly!
-        let assetOriginalBytes: Int64 = {
+        // SINGLE GROUND-TRUTH DENOMINATOR (`reclaimableOriginalBytes`):
+        // Exact bytes freed when the original PHAsset (all resources: .photo, .fullSizePhoto,
+        // .adjustmentData, .pairedVideo, etc.) is deleted from Apple Photos.
+        let reclaimableOriginalBytes: Int64 = {
             if isLivePhoto {
                 return max(specs.fileSizeBytes, actualStillBytes + specs.pairedVideoBytes)
             }
@@ -328,17 +330,17 @@ enum PhotoCompressorService {
             && !fetchedIsPNG
             && fetchedIsHEIC
             && !willDownscaleEstimated
-            && actualStillBytes > 0
-            && actualStillBytes <= leanThreshold
+            && reclaimableOriginalBytes > 0
+            && reclaimableOriginalBytes <= leanThreshold
         {
             let reason = CompressionSkipReason.alreadyLean(detail: "Compact HEIC").runnerLabel
             Task.detached(priority: .utility) {
                 await BatchDiagnosticsLogger.shared.log(
                     category: "PhotoSkip",
-                    "Post-fetch skip: HEIC still=\(ByteSizeFormatter.format(actualStillBytes)) <= leanThreshold reason=\(reason)"
+                    "Post-fetch skip: HEIC reclaimable=\(ByteSizeFormatter.format(reclaimableOriginalBytes)) <= leanThreshold reason=\(reason)"
                 )
             }
-            return .skipped(reason: reason, originalBytes: assetOriginalBytes, attemptedBytes: nil)
+            return .skipped(reason: reason, originalBytes: reclaimableOriginalBytes, attemptedBytes: nil)
         }
 
         onProgress(.encoding)
@@ -352,6 +354,7 @@ enum PhotoCompressorService {
                 imageData: imageData,
                 dataUTI: dataUTI,
                 isRAW: fetchedIsRAW,
+                reclaimableOriginalBytes: reclaimableOriginalBytes,
                 quality: quality,
                 maxLongEdge: maxLongEdge,
                 livePhotoContentIdentifier: nil,
@@ -366,29 +369,33 @@ enum PhotoCompressorService {
             throw PhotoCompressionError.encodingFailed("Output HEIC file was empty.")
         }
 
-        // Minimum 8% savings guard (against the exact resource bundle being replaced)
-        let comparisonOriginalBytes = isLivePhoto ? assetOriginalBytes : max(actualStillBytes, specs.stillResourceBytes)
-        if comparisonOriginalBytes > 0 {
-            let maxAcceptableBytes = Double(comparisonOriginalBytes) * (1.0 - CompressionPlanner.photoMinimumSavingsFraction)
-            if Double(compressedBytes) >= maxAcceptableBytes {
-                let reason = CompressionSkipReason.outputWithinThreshold(thresholdPercent: 8).runnerLabel
-                let usedQ = Int((encodeOutput.usedQuality * 100.0).rounded())
-                let passes = encodeOutput.passCount
-                let origStr = ByteSizeFormatter.format(comparisonOriginalBytes)
-                let outStr = ByteSizeFormatter.format(compressedBytes)
-                let bpm = encodeOutput.sourceBytesPerMP
-                Task.detached(priority: .utility) {
-                    await BatchDiagnosticsLogger.shared.log(
-                        category: "PhotoSkip",
-                        "Post-encode skip: \(specs.formatLabel) \(encodeOutput.width)x\(encodeOutput.height) (\(Int(bpm / 1000))KB/MP) passes=\(passes) finalQ=\(usedQ)% (\(origStr) -> \(outStr)) reason=\(reason)"
-                    )
-                }
-                return .skipped(
-                    reason: reason,
-                    originalBytes: assetOriginalBytes,
-                    attemptedBytes: compressedBytes
+        // HARD MATHEMATICAL INVARIANT:
+        // Compare output strictly against the EXACT same `reclaimableOriginalBytes` denominator
+        // used for adaptive step-down, netSavedBytes, diagnostics, and UI error strings.
+        if reclaimableOriginalBytes > 0
+            && !CompressionPlanner.meetsMinimumSavings(
+                reclaimableOriginalBytes: reclaimableOriginalBytes,
+                outputBytes: compressedBytes,
+                minFraction: CompressionPlanner.photoMinimumSavingsFraction
+            )
+        {
+            let reason = CompressionSkipReason.outputWithinThreshold(thresholdPercent: 8).runnerLabel
+            let usedQ = Int((encodeOutput.usedQuality * 100.0).rounded())
+            let passes = encodeOutput.passCount
+            let origStr = ByteSizeFormatter.format(reclaimableOriginalBytes)
+            let outStr = ByteSizeFormatter.format(compressedBytes)
+            let bpm = encodeOutput.sourceBytesPerMP
+            Task.detached(priority: .utility) {
+                await BatchDiagnosticsLogger.shared.log(
+                    category: "PhotoSkip",
+                    "Post-encode skip: \(specs.formatLabel) \(encodeOutput.width)x\(encodeOutput.height) (\(Int(bpm / 1000))KB/MP) passes=\(passes) finalQ=\(usedQ)% (\(origStr) -> \(outStr)) reason=\(reason)"
                 )
             }
+            return .skipped(
+                reason: reason,
+                originalBytes: reclaimableOriginalBytes,
+                attemptedBytes: compressedBytes
+            )
         }
 
         onProgress(.savingToLibrary)
@@ -417,7 +424,7 @@ enum PhotoCompressorService {
         )
 
         return .saved(
-            originalBytes: max(assetOriginalBytes, compressedBytes),
+            originalBytes: max(reclaimableOriginalBytes, compressedBytes),
             compressedBytes: compressedBytes,
             outputWidth: encodeOutput.width,
             outputHeight: encodeOutput.height,
@@ -491,7 +498,7 @@ enum PhotoCompressorService {
 
         let srcStillBytes = Int64(fetchedStill.data.count)
         let srcVideoBytes = Int64((try? srcPairedVideoURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-        let totalOriginalBytes = max(specs.fileSizeBytes, srcStillBytes + srcVideoBytes)
+        let reclaimableOriginalBytes = max(specs.fileSizeBytes, srcStillBytes + srcVideoBytes)
 
         onProgress(.encoding)
 
@@ -499,11 +506,13 @@ enum PhotoCompressorService {
         let fetchedIsRAW = specs.isRAW || (fetchedStill.dataUTI.flatMap { UTType($0)?.conforms(to: .rawImage) } == true)
 
         // 3. Compress still HEIC preserving MakerApple["17"] == contentIdentifier
+        // Compare still pass-1 against `srcStillBytes` (the still portion being replaced inside the Live bundle)
         let stillOutput = try await Task.detached(priority: encodePriority) { () throws -> AdaptivePhotoEncodeOutput in
             try encodeDataToHEICAdaptive(
                 imageData: fetchedStill.data,
                 dataUTI: fetchedStill.dataUTI,
                 isRAW: fetchedIsRAW,
+                reclaimableOriginalBytes: max(srcStillBytes, specs.stillResourceBytes),
                 quality: quality,
                 maxLongEdge: maxLongEdge,
                 livePhotoContentIdentifier: contentIdentifier,
@@ -534,7 +543,7 @@ enum PhotoCompressorService {
 
         if cancellation.isCancelled { throw CancellationError() }
 
-        // 5. MANDATORY SAFETY GATE: verify BOTH still `"17"` and paired `.mov` Content ID + metadata track match!
+        // 5. MANDATORY SAFETY GATE: verify BOTH still `"17"` and paired `.mov` Content ID + still-image-time match!
         let stillVerified = verifyLivePhotoStillMetadata(photoURL: outPhotoURL, expectedContentIdentifier: contentIdentifier)
         let videoVerified = await VideoCompressorService.verifyLivePhotoVideoMetadata(
             videoURL: outPairedVideoURL,
@@ -548,28 +557,31 @@ enum PhotoCompressorService {
                     "Live Photo metadata verification failed (stillOK=\(stillVerified), videoOK=\(videoVerified)); skipped safely without stripping motion."
                 )
             }
-            return .skipped(reason: reason, originalBytes: totalOriginalBytes, attemptedBytes: nil)
+            return .skipped(reason: reason, originalBytes: reclaimableOriginalBytes, attemptedBytes: nil)
         }
 
         let totalCompressedBytes = stillOutput.bytes + compressedVideoBytes
-        if totalOriginalBytes > 0 {
-            let maxAcceptable = Double(totalOriginalBytes) * (1.0 - CompressionPlanner.photoMinimumSavingsFraction)
-            if Double(totalCompressedBytes) >= maxAcceptable {
-                let reason = CompressionSkipReason.outputWithinThreshold(thresholdPercent: 8).runnerLabel
-                let origStr = ByteSizeFormatter.format(totalOriginalBytes)
-                let outStr = ByteSizeFormatter.format(totalCompressedBytes)
-                Task.detached(priority: .utility) {
-                    await BatchDiagnosticsLogger.shared.log(
-                        category: "PhotoSkip",
-                        "Live Photo post-encode skip: (\(origStr) -> \(outStr), still=\(ByteSizeFormatter.format(stillOutput.bytes)) vid=\(ByteSizeFormatter.format(compressedVideoBytes))) reason=\(reason)"
-                    )
-                }
-                return .skipped(
-                    reason: reason,
-                    originalBytes: totalOriginalBytes,
-                    attemptedBytes: totalCompressedBytes
+        if reclaimableOriginalBytes > 0
+            && !CompressionPlanner.meetsMinimumSavings(
+                reclaimableOriginalBytes: reclaimableOriginalBytes,
+                outputBytes: totalCompressedBytes,
+                minFraction: CompressionPlanner.photoMinimumSavingsFraction
+            )
+        {
+            let reason = CompressionSkipReason.outputWithinThreshold(thresholdPercent: 8).runnerLabel
+            let origStr = ByteSizeFormatter.format(reclaimableOriginalBytes)
+            let outStr = ByteSizeFormatter.format(totalCompressedBytes)
+            Task.detached(priority: .utility) {
+                await BatchDiagnosticsLogger.shared.log(
+                    category: "PhotoSkip",
+                    "Live Photo post-encode skip: (\(origStr) -> \(outStr), still=\(ByteSizeFormatter.format(stillOutput.bytes)) vid=\(ByteSizeFormatter.format(compressedVideoBytes))) reason=\(reason)"
                 )
             }
+            return .skipped(
+                reason: reason,
+                originalBytes: reclaimableOriginalBytes,
+                attemptedBytes: totalCompressedBytes
+            )
         }
 
         onProgress(.savingToLibrary)
@@ -590,7 +602,7 @@ enum PhotoCompressorService {
         )
 
         return .saved(
-            originalBytes: max(totalOriginalBytes, totalCompressedBytes),
+            originalBytes: max(reclaimableOriginalBytes, totalCompressedBytes),
             compressedBytes: totalCompressedBytes,
             outputWidth: stillOutput.width,
             outputHeight: stillOutput.height,
@@ -691,14 +703,20 @@ enum PhotoCompressorService {
                 for: resource,
                 options: options,
                 dataReceivedHandler: { chunk in
-                    stateLock.withLock { st in
+                    let immediateWriteError: Error? = stateLock.withLock { st in
                         st.lastActivityDate = Date()
-                        guard !st.resumed, st.writeError == nil, let box = st.fileBox else { return }
+                        guard !st.resumed, st.writeError == nil, let box = st.fileBox else { return nil }
                         do {
                             try box.handle.write(contentsOf: chunk)
+                            return nil
                         } catch {
                             st.writeError = error
+                            return error
                         }
+                    }
+                    if let immediateWriteError {
+                        watchdogTask.cancel()
+                        finishOnce(.failure(immediateWriteError), true)
                     }
                 },
                 completionHandler: { error in
@@ -737,18 +755,22 @@ enum PhotoCompressorService {
     }
 
     /// Encodes an image to Display-P3 HEIC with up to 2 fast in-memory adaptive quality step-downs
-    /// whenever a bloated native-resolution photo (`> 160 KB/MP`) saves `< 12%` on the initial pass.
+    /// whenever a bloated native-resolution photo (`> 160 KB/MP`) saves `< 12%` of `reclaimableOriginalBytes`
+    /// on Pass 1. If Pass 1 already saves `>= 12%` of `reclaimableOriginalBytes`, accepts Pass 1 immediately
+    /// without degrading quality further!
     /// Preserves Display P3 color profile, EXIF, GPS, orientation, HDR gain map, and optional Live Photo `"17"` ID.
     private static func encodeDataToHEICAdaptive(
         imageData: Data,
         dataUTI: String?,
         isRAW: Bool,
+        reclaimableOriginalBytes: Int64,
         quality: Double,
         maxLongEdge: Int?,
         livePhotoContentIdentifier: String?,
         outputURL: URL
     ) throws -> AdaptivePhotoEncodeOutput {
         let sourceStillBytes = Int64(imageData.count)
+        let denominatorBytes = max(reclaimableOriginalBytes, sourceStillBytes)
 
         var srcWidth = 0
         var srcHeight = 0
@@ -762,8 +784,8 @@ enum PhotoCompressorService {
         let megapixels = (srcWidth > 0 && srcHeight > 0)
             ? max(0.3, Double(srcWidth * srcHeight) / 1_000_000.0)
             : 0
-        let sourceBytesPerMP = (megapixels > 0 && sourceStillBytes > 0)
-            ? (Double(sourceStillBytes) / megapixels)
+        let sourceBytesPerMP = (megapixels > 0 && denominatorBytes > 0)
+            ? (Double(denominatorBytes) / megapixels)
             : 0
 
         // Pass 1: Requested preset/custom quality
@@ -778,12 +800,12 @@ enum PhotoCompressorService {
         var bestQuality = quality
         var passCount = 1
 
-        // Adaptive step-down for bloated photos (e.g., 12 MP HEIC > 1.9 MB shot at Apple's ~82% quality)
+        // Adaptive step-down ONLY when Pass 1 did NOT already save >= 12% of `reclaimableOriginalBytes`!
         if !isRAW
-            && sourceStillBytes > 0
+            && denominatorBytes > 0
             && sourceBytesPerMP > CompressionPlanner.photoAdaptiveBloatBytesPerMP
         {
-            var currentSavings = 1.0 - (Double(best.data.count) / Double(sourceStillBytes))
+            var currentSavings = 1.0 - (Double(best.data.count) / Double(denominatorBytes))
 
             if currentSavings < 0.12 {
                 let step1Quality = max(0.68, quality - 0.10)
@@ -800,7 +822,7 @@ enum PhotoCompressorService {
                         if candidate.data.count < best.data.count {
                             best = candidate
                             bestQuality = step1Quality
-                            currentSavings = 1.0 - (Double(best.data.count) / Double(sourceStillBytes))
+                            currentSavings = 1.0 - (Double(best.data.count) / Double(denominatorBytes))
                         }
                     }
                 }
@@ -847,6 +869,46 @@ enum PhotoCompressorService {
         maxLongEdge: Int?,
         livePhotoContentIdentifier: String?
     ) throws -> (data: Data, width: Int, height: Int) {
+        // For Apple ProRAW / DNG, render via CIRAWFilter in Display P3 first so tone-mapping and full
+        // sensor resolution are preserved (avoiding low-res embedded DNG preview extraction in ImageIO).
+        if isRAW {
+            if let rawResult = try? encodeWithCoreImage(
+                imageData: imageData,
+                dataUTI: dataUTI,
+                isRAW: true,
+                quality: quality,
+                maxLongEdge: maxLongEdge,
+                livePhotoContentIdentifier: livePhotoContentIdentifier
+            ) {
+                return rawResult
+            }
+        }
+
+        if let primaryResult = encodeWithImageIO(
+            imageData: imageData,
+            quality: quality,
+            maxLongEdge: maxLongEdge,
+            livePhotoContentIdentifier: livePhotoContentIdentifier
+        ) {
+            return primaryResult
+        }
+
+        return try encodeWithCoreImage(
+            imageData: imageData,
+            dataUTI: dataUTI,
+            isRAW: isRAW,
+            quality: quality,
+            maxLongEdge: maxLongEdge,
+            livePhotoContentIdentifier: livePhotoContentIdentifier
+        )
+    }
+
+    private static func encodeWithImageIO(
+        imageData: Data,
+        quality: Double,
+        maxLongEdge: Int?,
+        livePhotoContentIdentifier: String?
+    ) -> (data: Data, width: Int, height: Int)? {
         var primaryData: Data?
         var outputWidth = 0
         var outputHeight = 0
@@ -880,7 +942,8 @@ enum PhotoCompressorService {
 
             var options: [String: Any] = [
                 kCGImageDestinationLossyCompressionQuality as String: quality,
-                kCGImageDestinationOptimizeColorForSharing as String: false
+                kCGImageDestinationOptimizeColorForSharing as String: false,
+                kCGImageDestinationPreserveGainMap as String: true
             ]
             if shouldDownscale && targetLongEdge > 0 {
                 options[kCGImageDestinationImageMaxPixelSize as String] = targetLongEdge
@@ -911,10 +974,22 @@ enum PhotoCompressorService {
         if let primaryData, !primaryData.isEmpty {
             return (primaryData, outputWidth, outputHeight)
         }
+        return nil
+    }
 
-        // CoreImage fallback (handles Apple ProRAW / DNG cleanly in Display P3)
+    private static func encodeWithCoreImage(
+        imageData: Data,
+        dataUTI: String?,
+        isRAW: Bool,
+        quality: Double,
+        maxLongEdge: Int?,
+        livePhotoContentIdentifier: String?
+    ) throws -> (data: Data, width: Int, height: Int) {
         var fallbackData: Data?
         var fallbackError: Error?
+        var outputWidth = 0
+        var outputHeight = 0
+
         autoreleasepool {
             let p3 = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
 

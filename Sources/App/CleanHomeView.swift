@@ -270,6 +270,7 @@ struct CleanHomeView: View {
                     planID: saved.planID,
                     chunkID: saved.chunkID,
                     paceModeOverride: saved.paceMode,
+                    respectSkipAlreadyShrunk: saved.respectSkipAlreadyShrunk,
                     resumedQueueState: saved
                 )
             } label: {

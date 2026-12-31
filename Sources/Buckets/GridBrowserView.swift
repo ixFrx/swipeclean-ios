@@ -380,8 +380,12 @@ struct GridBrowserView: View {
     }
 
     private func shrinkSelected() {
-        let ids = orderedIDs.filter { selectedIDs.contains($0) }
-        guard !ids.isEmpty else { return }
+        let trashed = libraryStore.trashQueueSet
+        let ids = orderedIDs.filter { selectedIDs.contains($0) && !trashed.contains($0) }
+        guard !ids.isEmpty else {
+            libraryStore.showDeletionBanner("Selected items are already queued in Trash.")
+            return
+        }
         HapticsManager.shared.buttonTap()
         let isVideoHeavy = (bucket.effectiveMediaScope == .videosOnly || bucket.effectiveMediaScope == .screenRecordingsOnly)
         let recommendedPace = CompressionPaceMode.recommended(forItemCount: ids.count, isVideoHeavy: isVideoHeavy)
