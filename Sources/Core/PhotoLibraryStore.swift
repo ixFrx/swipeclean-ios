@@ -90,6 +90,9 @@ final class PhotoLibraryStore {
     private(set) var trashQueueOrder: [String] = []
     private(set) var trashQueueSet: Set<String> = []
     private(set) var trashQueueTotalBytes: Int64 = 0
+    private(set) var trashManualTotalBytes: Int64 = 0
+    private(set) var trashShrunkTotalBytes: Int64 = 0
+    private(set) var shrunkOriginalsRevision: Int = 0
     private(set) var sortOrderByKey: [String: SortOrder] = [:]
 
     private(set) var libraryChangeRevision: Int = 0
@@ -1387,7 +1390,12 @@ final class PhotoLibraryStore {
             trashQueueSet.insert(assetID)
             trashQueueOrder.append(assetID)
             if let known = metadataByID[assetID]?.fileSizeBytes, known > 0 {
-                trashQueueTotalBytes += known
+                if shrunkOriginalAssetIDs.contains(assetID) {
+                    trashShrunkTotalBytes += known
+                } else {
+                    trashManualTotalBytes += known
+                }
+                trashQueueTotalBytes = trashManualTotalBytes + trashShrunkTotalBytes
             } else if let asset {
                 Task { _ = await resolveFileSize(for: asset) }
             } else {
@@ -1415,9 +1423,43 @@ final class PhotoLibraryStore {
 
     // MARK: - Trash Queue & Native Batch Deletion (Zero Double-Counting!)
 
+    func isShrunkOriginal(_ assetID: String) -> Bool {
+        shrunkOriginalAssetIDs.contains(assetID)
+    }
+
+    func queuedTrashAssetIDs(for tab: TrashFilterTab) -> [String] {
+        switch tab {
+        case .all:
+            return trashQueueOrder
+        case .manual:
+            return trashQueueOrder.filter { !shrunkOriginalAssetIDs.contains($0) }
+        case .shrunk:
+            return trashQueueOrder.filter { shrunkOriginalAssetIDs.contains($0) }
+        }
+    }
+
+    func trashQueueBytes(for tab: TrashFilterTab) -> Int64 {
+        switch tab {
+        case .all: return trashQueueTotalBytes
+        case .manual: return trashManualTotalBytes
+        case .shrunk: return trashShrunkTotalBytes
+        }
+    }
+
+    func cachedTotalBytes(for assets: [PHAsset]) -> Int64 {
+        var total: Int64 = 0
+        for asset in assets {
+            if let size = metadataByID[asset.localIdentifier]?.fileSizeBytes, size > 0 {
+                total += size
+            }
+        }
+        return total
+    }
+
     func queueAssetsForTrash(_ assetIDs: [String], deferPersistenceIfBatchRunning: Bool = false) {
         var addedAny = false
-        var addedBytes: Int64 = 0
+        var addedManualBytes: Int64 = 0
+        var addedShrunkBytes: Int64 = 0
         var hasUnknownSize = false
 
         for id in assetIDs where !trashQueueSet.contains(id) {
@@ -1425,13 +1467,19 @@ final class PhotoLibraryStore {
             trashQueueOrder.append(id)
             addedAny = true
             if let size = metadataByID[id]?.fileSizeBytes, size > 0 {
-                addedBytes += size
+                if shrunkOriginalAssetIDs.contains(id) {
+                    addedShrunkBytes += size
+                } else {
+                    addedManualBytes += size
+                }
             } else {
                 hasUnknownSize = true
             }
         }
         guard addedAny else { return }
-        trashQueueTotalBytes += addedBytes
+        trashManualTotalBytes += addedManualBytes
+        trashShrunkTotalBytes += addedShrunkBytes
+        trashQueueTotalBytes = trashManualTotalBytes + trashShrunkTotalBytes
 
         if deferPersistenceIfBatchRunning && isBatchRunning {
             batchDirtyPersistenceCounter += 1
@@ -1454,10 +1502,23 @@ final class PhotoLibraryStore {
         if persist { schedulePersistence() }
     }
 
+    func removeFromTrashQueue(assetIDs: [String], persist: Bool = true) {
+        let removalSet = Set(assetIDs)
+        guard !removalSet.isEmpty else { return }
+        let beforeCount = trashQueueSet.count
+        trashQueueSet.subtract(removalSet)
+        guard trashQueueSet.count != beforeCount else { return }
+        trashQueueOrder.removeAll { removalSet.contains($0) }
+        recomputeTrashQueueBytes()
+        if persist { schedulePersistence() }
+    }
+
     func clearTrashQueue() {
         guard !trashQueueOrder.isEmpty else { return }
         trashQueueOrder.removeAll()
         trashQueueSet.removeAll()
+        trashManualTotalBytes = 0
+        trashShrunkTotalBytes = 0
         trashQueueTotalBytes = 0
         schedulePersistence()
     }
@@ -1474,10 +1535,24 @@ final class PhotoLibraryStore {
     }
 
     func deleteQueuedTrashAssets() async -> BatchDeletionOutcome {
-        await deleteAssetsByIdentifiers(
-            trashQueueOrder,
+        await deleteQueuedTrashAssets(for: .all)
+    }
+
+    func deleteQueuedTrashAssets(for tab: TrashFilterTab) async -> BatchDeletionOutcome {
+        let targetIDs = queuedTrashAssetIDs(for: tab)
+        let title: String
+        switch tab {
+        case .all:
+            title = "Trash Queue Flush"
+        case .manual:
+            title = "Manual Trash Delete"
+        case .shrunk:
+            title = "Flush Shrunk Originals"
+        }
+        return await deleteAssetsByIdentifiers(
+            targetIDs,
             removeAllRequestedFromQueue: true,
-            ledgerTitle: "Trash Queue Flush"
+            ledgerTitle: title
         )
     }
 
@@ -1512,6 +1587,9 @@ final class PhotoLibraryStore {
             }
             return .nothingToDelete
         }
+
+        isPerformingDeletion = true
+        defer { isPerformingDeletion = false }
 
         let metaSnapshot = metadataByID
         let shrunkSnapshot = shrunkOriginalAssetIDs
@@ -1562,9 +1640,6 @@ final class PhotoLibraryStore {
             return (totalDisk, nonShrunk, shrunkOriginals, byCategory)
         }.value
 
-        isPerformingDeletion = true
-        defer { isPerformingDeletion = false }
-
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetChangeRequest.deleteAssets(assetsToDelete)
@@ -1572,8 +1647,6 @@ final class PhotoLibraryStore {
 
             let deletedSet = Set(targetIDs)
             recentlyDeletedAssetIDs.formUnion(deletedSet)
-            shrunkOriginalAssetIDs.subtract(deletedSet)
-            compressedOutputAssetIDs.subtract(deletedSet)
             purgeIDsFromAllState(deletedSet)
             for id in deletedSet {
                 metadataByID.removeValue(forKey: id)
@@ -1662,7 +1735,13 @@ final class PhotoLibraryStore {
             verifiedShrunkNetBytes += netSaved
             verifiedItemsCleaned += 1
             verifiedSavingsByCategory[category, default: 0] += netSaved
-            shrunkOriginalAssetIDs.insert(originalAssetID)
+            let insertedShrunk = shrunkOriginalAssetIDs.insert(originalAssetID).inserted
+            if insertedShrunk {
+                shrunkOriginalsRevision += 1
+                if trashQueueSet.contains(originalAssetID) {
+                    recomputeTrashQueueBytes()
+                }
+            }
 
             if recordLedgerNow {
                 appendLedgerEntry(
@@ -1865,6 +1944,7 @@ final class PhotoLibraryStore {
         verifiedSavingsByCategory = parsedCats
 
         shrunkOriginalAssetIDs = Set(state.shrunkOriginalAssetIDs)
+        shrunkOriginalsRevision += 1
         compressedOutputAssetIDs = Set(state.compressedOutputAssetIDs)
         cleanupLedger = state.cleanupLedger
         footprintSnapshots = state.footprintSnapshots
@@ -1876,13 +1956,20 @@ final class PhotoLibraryStore {
     }
 
     private func recomputeTrashQueueBytes() {
-        var total: Int64 = 0
+        var manualTotal: Int64 = 0
+        var shrunkTotal: Int64 = 0
         for id in trashQueueOrder {
             if let size = metadataByID[id]?.fileSizeBytes, size > 0 {
-                total += size
+                if shrunkOriginalAssetIDs.contains(id) {
+                    shrunkTotal += size
+                } else {
+                    manualTotal += size
+                }
             }
         }
-        trashQueueTotalBytes = total
+        trashManualTotalBytes = manualTotal
+        trashShrunkTotalBytes = shrunkTotal
+        trashQueueTotalBytes = manualTotal + shrunkTotal
     }
 
     private func hydrateMissingTrashQueueSizes() async {
@@ -1909,7 +1996,11 @@ final class PhotoLibraryStore {
         guard !removedIDs.isEmpty else { return }
         trashQueueSet.subtract(removedIDs)
         trashQueueOrder.removeAll { removedIDs.contains($0) }
+        let beforeShrunkCount = shrunkOriginalAssetIDs.count
         shrunkOriginalAssetIDs.subtract(removedIDs)
+        if shrunkOriginalAssetIDs.count != beforeShrunkCount {
+            shrunkOriginalsRevision += 1
+        }
         compressedOutputAssetIDs.subtract(removedIDs)
         recomputeTrashQueueBytes()
 
