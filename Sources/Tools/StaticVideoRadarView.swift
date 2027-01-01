@@ -954,11 +954,13 @@ private struct FilmstripFrameCell: View {
     let jpegData: Data?
     let label: String
 
+    @State private var decodedImage: UIImage?
+
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             Color(red: 0.12, green: 0.12, blue: 0.15)
-            if let jpegData, let uiImage = UIImage(data: jpegData) {
-                Image(uiImage: uiImage)
+            if let decodedImage {
+                Image(uiImage: decodedImage)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
                     .frame(maxWidth: .infinity, minHeight: 74, maxHeight: 74)
@@ -984,5 +986,15 @@ private struct FilmstripFrameCell: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6)
         )
+        .onAppear { decodeIfNeeded() }
+        .onChange(of: jpegData) { _, _ in
+            decodedImage = nil
+            decodeIfNeeded()
+        }
+    }
+
+    private func decodeIfNeeded() {
+        guard decodedImage == nil, let jpegData else { return }
+        decodedImage = UIImage(data: jpegData)
     }
 }

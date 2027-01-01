@@ -566,8 +566,7 @@ final class BatchProgressThrottle: Sendable {
             let delta = abs(clamped - state.lastValue)
             let stageChanged = stageRaw != state.lastStage
             let isBoundary = (clamped <= 0 || clamped >= 1) && delta > 0
-            let isVisibleStep = delta >= 0.001
-                && ((now - state.lastEmitUptime) >= interval || delta >= 0.01)
+            let isVisibleStep = delta >= 0.004 && (now - state.lastEmitUptime) >= interval
             guard stageChanged || isBoundary || isVisibleStep else { return false }
             state.lastEmitUptime = now
             state.lastValue = clamped
@@ -1810,7 +1809,7 @@ final class ChunkedBatchEngine {
         isVideo: Bool,
         cachedMeta: AssetMetadataRecord?
     ) async -> (bytes: Int64, isScreenRecording: Bool) {
-        let cachedBytes: Int64? = cachedMeta.map { $0.fileSizeBytes }
+        let cachedBytes: Int64? = cachedMeta.flatMap { $0.fileSizeBytes > 0 ? $0.fileSizeBytes : nil }
         let cachedScreenRec: Bool? = {
             if let cachedMeta, cachedMeta.isEnriched { return cachedMeta.isScreenRecording }
             if !isVideo { return false }

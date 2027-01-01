@@ -773,17 +773,22 @@ enum SimilarShotsService {
                         )
                     )
 
+                    let snapScannedGroups = scannedGroups
+                    let snapIsolated = isolatedSkipped
+                    let snapFoundClusters = foundClusters.count
+                    let snapReclaimable = totalReclaimableBytes
+                    let snapSkippedCloud = skippedCloudCount
                     await RadarThermalPacer.breatheIfNeeded(heavyWork: false) { cooling in
                         if cooling {
                             onProgress(
                                 SimilarShotsScanProgress(
-                                    scannedGroups: scannedGroups,
+                                    scannedGroups: snapScannedGroups,
                                     totalGroups: totalGroups,
                                     totalPhotosInScope: totalPhotos,
-                                    isolatedPhotosSkipped: isolatedSkipped,
-                                    foundClusterCount: foundClusters.count,
-                                    reclaimableBytes: totalReclaimableBytes,
-                                    skippedCloudCount: skippedCloudCount,
+                                    isolatedPhotosSkipped: snapIsolated,
+                                    foundClusterCount: snapFoundClusters,
+                                    reclaimableBytes: snapReclaimable,
+                                    skippedCloudCount: snapSkippedCloud,
                                     phaseTitle: L10n.pick("Cooling down iPhone…", ar: "تبريد الآيفون مؤقتاً…"),
                                     isCoolingDown: true
                                 )

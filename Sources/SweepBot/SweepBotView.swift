@@ -41,6 +41,7 @@ struct SweepBotView: View {
 
     @State private var fromMood: SweepBotMood?
     @State private var moodChangeClock: TimeInterval = Date.timeIntervalSinceReferenceDate - sweepBotClockEpoch
+    @State private var ringAngleBase: Double = 0
 
     private var shouldPauseTimeline: Bool {
         reduceMotion || isAnimationPaused || scenePhase != .active
@@ -51,6 +52,7 @@ struct SweepBotView: View {
         let currentMood = mood
         let previousMood = fromMood
         let changeClock = moodChangeClock
+        let baseAngle = ringAngleBase
 
         TimelineView(.animation(minimumInterval: nil, paused: paused)) { timeline in
             let clock = timeline.date.timeIntervalSinceReferenceDate - sweepBotClockEpoch
@@ -59,6 +61,7 @@ struct SweepBotView: View {
                 fromMood: previousMood,
                 clock: clock,
                 moodAge: max(0, clock - changeClock),
+                ringAngleBase: baseAngle,
                 animated: !paused
             )
             Canvas { context, canvasSize in
@@ -69,11 +72,23 @@ struct SweepBotView: View {
         .drawingGroup()
         .onAppear {
             fromMood = nil
-            moodChangeClock = Date.timeIntervalSinceReferenceDate - sweepBotClockEpoch
+            let now = Date.timeIntervalSinceReferenceDate - sweepBotClockEpoch
+            moodChangeClock = now
+            ringAngleBase = (now * SweepBotRenderer.ringAngularSpeed(for: mood))
+                .truncatingRemainder(dividingBy: Double.pi * 2.0)
         }
         .onChange(of: mood) { oldMood, _ in
+            let now = Date.timeIntervalSinceReferenceDate - sweepBotClockEpoch
+            let ageAtSwitch = max(0, now - moodChangeClock)
+            let continuousAngle = SweepBotRenderer.continuousRingAngle(
+                baseAngle: ringAngleBase,
+                fromMood: fromMood,
+                toMood: oldMood,
+                moodAge: ageAtSwitch
+            )
+            ringAngleBase = continuousAngle.truncatingRemainder(dividingBy: Double.pi * 2.0)
             fromMood = oldMood
-            moodChangeClock = Date.timeIntervalSinceReferenceDate - sweepBotClockEpoch
+            moodChangeClock = now
         }
         .accessibilityHidden(true)
     }
@@ -91,7 +106,47 @@ private enum SweepBotRenderer {
         let clock: TimeInterval
         /// Seconds since the latest mood change (drives the celebration hop + morph progress).
         let moodAge: TimeInterval
+        /// Continuous phase-locked ring angle at `moodChangeClock` so speed changes never snap or spin backwards.
+        let ringAngleBase: Double
         let animated: Bool
+    }
+
+    /// Angular speed (rad/s) of the segmented orbital ring for each mood.
+    static func ringAngularSpeed(for mood: SweepBotMood) -> Double {
+        switch mood {
+        case .idle: return 0.65
+        case .sweeping: return 2.40
+        case .coolingDown: return 0.65
+        case .miniActive: return 1.10
+        case .celebrating: return 1.10
+        case .paused: return 0.30
+        }
+    }
+
+    /// Closed-form C1-smooth integral of smoothstep-blended angular velocity `v(t)` over `moodAge`,
+    /// guaranteeing zero jump and zero reverse-spin during mood transitions at any session uptime.
+    static func continuousRingAngle(
+        baseAngle: Double,
+        fromMood: SweepBotMood?,
+        toMood: SweepBotMood,
+        moodAge: TimeInterval
+    ) -> Double {
+        let v1 = ringAngularSpeed(for: toMood)
+        let tau = max(0, moodAge)
+        guard let from = fromMood, from != toMood else {
+            return baseAngle + v1 * tau
+        }
+        let v0 = ringAngularSpeed(for: from)
+        let d = moodMorphDuration
+        if tau <= d {
+            let u = tau / d
+            let u2 = u * u
+            let integralSmoothstep = (u2 * u) - 0.5 * (u2 * u2)
+            return baseAngle + (v0 * tau) + (v1 - v0) * d * integralSmoothstep
+        } else {
+            let morphDelta = 0.5 * (v0 + v1) * d
+            return baseAngle + morphDelta + v1 * (tau - d)
+        }
     }
 
     struct RGB: Sendable {
@@ -218,11 +273,12 @@ private enum SweepBotRenderer {
         let glance: CGFloat = animated ? CGFloat(sin(t * 1.4)) * 0.035 : 0
         let flame: CGFloat = animated ? (0.86 + 0.18 * CGFloat(sin(t * 14.0))) : 1.0
         let blinkGlint = Double(min(1, max(0, (blink - 0.45) / 0.2)))
+        // Fan always tracks one continuous phase; only `fanWeight` fades 0 <-> 1 so cooling transitions never spin wildly.
+        p.fanAngle = animated ? t * 4.5 : 0
 
         switch mood {
         case .idle:
             p.bob = animated ? CGFloat(sin(t * 2.2)) * 0.024 : 0
-            p.ringAngle = animated ? t * 0.65 : 0
             p.flame = flame
             p.glance = glance
             p.eyeHeight = 0.44 * blink
@@ -232,7 +288,6 @@ private enum SweepBotRenderer {
         case .sweeping:
             p.bob = animated ? CGFloat(sin(t * 3.8)) * 0.032 : 0
             p.hop = animated ? 1.0 + CGFloat(sin(t * 7.6)) * 0.015 : 1
-            p.ringAngle = animated ? t * 2.4 : 0
             p.flame = flame
             p.glance = glance
             p.eyeHeight = 0.44 * blink
@@ -245,7 +300,6 @@ private enum SweepBotRenderer {
             p.haloOpacity = 0.32
             p.ringWeight = 0
             p.fanWeight = 1
-            p.fanAngle = animated ? t * 4.5 : 0
             p.primary = RGB(r: 0.42, g: 0.88, b: 1.0)
             p.secondary = RGB(r: 0.16, g: 0.54, b: 1.0)
             p.flame = flame
@@ -261,7 +315,6 @@ private enum SweepBotRenderer {
             p.haloRadius = 0.48
             p.haloOpacity = 0.28
             p.ringRadius = 0.41
-            p.ringAngle = animated ? t * 1.1 : 0
             p.flame = flame
             p.glance = glance
             p.eyeHeight = 0.44 * blink
@@ -277,7 +330,6 @@ private enum SweepBotRenderer {
                 p.bob = -CGFloat(jump) * 0.11 + CGFloat(gentleIdle)
                 p.hop = 1.0 + CGFloat(jump) * 0.07
             }
-            p.ringAngle = animated ? t * 1.1 : 0
             p.primary = RGB(r: 0.20, g: 0.92, b: 0.58)
             p.secondary = RGB(r: 0.26, g: 0.86, b: 1.0)
             p.flame = flame
@@ -290,7 +342,6 @@ private enum SweepBotRenderer {
         case .paused:
             p.bob = animated ? CGFloat(sin(t * 1.2)) * 0.012 : 0
             p.haloOpacity = 0.12
-            p.ringAngle = animated ? t * 0.3 : 0
             p.ringWeight = 0.5
             p.flame = 0.62
             p.eyeWidth = 0.22
@@ -303,12 +354,22 @@ private enum SweepBotRenderer {
     }
 
     static func resolvedPose(for frame: FrameInput) -> Pose {
-        let target = pose(for: frame.mood, clock: frame.clock, moodAge: frame.moodAge, animated: frame.animated)
+        var target = pose(for: frame.mood, clock: frame.clock, moodAge: frame.moodAge, animated: frame.animated)
+        let angle = frame.animated
+            ? continuousRingAngle(
+                baseAngle: frame.ringAngleBase,
+                fromMood: frame.fromMood,
+                toMood: frame.mood,
+                moodAge: frame.moodAge
+            )
+            : 0
+        target.ringAngle = angle
         guard frame.animated, let from = frame.fromMood, from != frame.mood else { return target }
         let raw = min(1, max(0, frame.moodAge / moodMorphDuration))
         guard raw < 1 else { return target }
         let eased = raw * raw * (3 - 2 * raw) // smoothstep
-        let source = pose(for: from, clock: frame.clock, moodAge: frame.moodAge + 5, animated: true)
+        var source = pose(for: from, clock: frame.clock, moodAge: frame.moodAge + 5, animated: true)
+        source.ringAngle = angle
         return Pose.lerp(source, target, eased)
     }
 

@@ -440,7 +440,7 @@ struct VideoCompressSheet: View {
                     : L10n.pick("Source Video", ar: "الفيديو الأصلي"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(isRec ? OLEDTheme.coralAccent : .white.opacity(0.55))
-                Text(specs?.summaryLine ?? "\(asset.pixelWidth)×\(asset.pixelHeight) • \(ByteSizeFormatter.formatDuration(asset.duration))")
+                Text(specs?.summaryLine ?? L10n.ltr("\(asset.pixelWidth)×\(asset.pixelHeight) • \(ByteSizeFormatter.formatDuration(asset.duration))"))
                     .font(.subheadline.weight(.bold).monospacedDigit())
                     .foregroundStyle(.white)
                 Text(L10n.pick(
@@ -1159,7 +1159,7 @@ struct PhotoCompressSheet: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(isRAW ? L10n.pick("ProRAW / RAW Source", ar: "صورة ProRAW / RAW أصلية") : L10n.pick("Source Photo", ar: "الصورة الأصلية")).font(.caption.weight(.semibold)).foregroundStyle(isRAW ? OLEDTheme.amberAccent : .white.opacity(0.55))
-                Text(specs?.summaryLine ?? "\(asset.pixelWidth)×\(asset.pixelHeight)").font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(.white)
+                Text(specs?.summaryLine ?? L10n.ltr("\(asset.pixelWidth)×\(asset.pixelHeight)")).font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(.white)
                 Text(L10n.pick("Display-P3 HEIC • Never upscales • Keeps date, GPS & albums", ar: "HEIC ألوان P3 • بدون تكبير • يحافظ على التاريخ والموقع والألبومات")).font(.caption2).foregroundStyle(.white.opacity(0.56))
             }
             Spacer()

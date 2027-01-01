@@ -378,7 +378,7 @@ struct DuplicateFinderView: View {
                     .font(.headline)
                     .foregroundStyle(.white)
 
-                Text("\(L10n.num(scanProgress.completed)) / \(L10n.num(scanProgress.total))")
+                Text(L10n.ltr("\(L10n.num(scanProgress.completed)) / \(L10n.num(scanProgress.total))"))
                     .font(.subheadline.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.white.opacity(0.68))
             }

@@ -704,7 +704,7 @@ struct StudyClutterView: View {
                 }
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 9) {
+                    LazyHStack(spacing: 9) {
                         ForEach(Array(cluster.items.enumerated()), id: \.element.id) { idx, item in
                             StudyItemTile(
                                 item: item,

@@ -33,7 +33,7 @@ struct EditedOriginalItem: Identifiable, Hashable, Sendable {
 
     var resolutionLabel: String {
         guard pixelWidth > 0 && pixelHeight > 0 else { return kind.label }
-        return "\(pixelWidth)×\(pixelHeight)"
+        return L10n.ltr("\(pixelWidth)×\(pixelHeight)")
     }
 }
 
@@ -269,7 +269,10 @@ enum EditedOriginalsService {
 
         // Re-verify the asset still carries an edited original bundle in case it was reverted in Photos.
         guard let liveCandidate = inspectAssetForEditedOriginal(asset, smartScreenRecordingIDs: []) else {
-            return .skipped(reason: "This item no longer has a removable unedited original bundle.")
+            return .skipped(reason: L10n.pick(
+                "This item no longer has a removable unedited original bundle.",
+                ar: "لم يعد هذا العنصر يحتوي على نسخة أصلية غير معدّلة قابلة للإزالة."
+            ))
         }
         let liveTotalBytes = liveCandidate.totalOriginalAssetBytes > 0
             ? liveCandidate.totalOriginalAssetBytes
@@ -337,16 +340,25 @@ enum EditedOriginalsService {
         try Task.checkCancellation()
 
         guard let finalURL = exportedURL else {
-            throw FlattenEditedError.exportFailed("Neither passthrough nor highest-quality export succeeded.")
+            throw FlattenEditedError.exportFailed(L10n.pick(
+                "Neither passthrough nor highest-quality export succeeded.",
+                ar: "تعذر التصدير المباشر أو بأعلى جودة."
+            ))
         }
 
         let outputBytes = fileSizeOnDisk(at: finalURL)
         guard outputBytes > 0 else {
-            throw FlattenEditedError.exportFailed("Exported video file was empty.")
+            throw FlattenEditedError.exportFailed(L10n.pick(
+                "Exported video file was empty.",
+                ar: "ملف الفيديو المُصدَّر فارغ."
+            ))
         }
 
         guard outputBytes < totalOriginalAssetBytes else {
-            return .skipped(reason: "Flattened video was not smaller than the original bundle.")
+            return .skipped(reason: L10n.pick(
+                "Flattened video was not smaller than the original bundle.",
+                ar: "لم يكن الفيديو الناتج أصغر من النسخة الأصلية."
+            ))
         }
 
         let albumIDs = PhotoAlbumPreserver.modifiableAlbumIdentifiers(
@@ -549,7 +561,10 @@ enum EditedOriginalsService {
         }
 
         guard outputBytes < totalOriginalAssetBytes else {
-            return .skipped(reason: "Rendered photo was not smaller than the original bundle.")
+            return .skipped(reason: L10n.pick(
+                "Rendered photo was not smaller than the original bundle.",
+                ar: "لم تكن الصورة الناتجة أصغر من النسخة الأصلية."
+            ))
         }
 
         let ext: String = {

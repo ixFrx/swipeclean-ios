@@ -351,7 +351,7 @@ struct SwipeDeckView: View {
     // MARK: - Prominent Video & Photo Shrink Buttons
 
     private func prominentVideoShrinkButton(for videoAsset: PHAsset) -> some View {
-        let isRec = libraryStore.isScreenRecording(videoAsset)
+        let isRec = libraryStore.isScreenRecordingCached(videoAsset)
         return Button {
             HapticsManager.shared.buttonTap()
             videoAssetToCompress = videoAsset
@@ -1141,7 +1141,7 @@ struct AssetMetadataOverlay: View {
 
                 HStack(spacing: 7) {
                     if asset.pixelWidth > 0 && asset.pixelHeight > 0 {
-                        Text("\(asset.pixelWidth) × \(asset.pixelHeight)")
+                        Text(L10n.ltr("\(asset.pixelWidth) × \(asset.pixelHeight)"))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.white.opacity(0.72))
                     }
@@ -1626,7 +1626,6 @@ struct InlineVideoPlayerView: View {
     let onToggleMute: () -> Void
     let onCloudStateChange: (Bool, Double) -> Void
 
-    @GestureState private var isScrubGestureActive = false
     @State private var controller = InlineVideoPlayerController()
     @State private var isGrabbingFrame = false
     @State private var frameToastMessage: String?
@@ -1680,7 +1679,7 @@ struct InlineVideoPlayerView: View {
                     ZStack {
                         if controller.isDoubleSpeed {
                             HStack(spacing: 4) {
-                                Text("2×")
+                                Text(L10n.ltr("2×"))
                                     .font(.caption.weight(.heavy).monospacedDigit())
                                 Image(systemName: "forward.fill")
                                     .font(.system(size: 9, weight: .bold))
@@ -1740,10 +1739,15 @@ struct InlineVideoPlayerView: View {
 
                     Spacer()
 
-                    // Interactive Scrubber + Timestamps + 1-Tap Save Still button
-                    videoScrubberControls
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 84)
+                    // Isolated 20Hz Scrubber + Timestamps + 1-Tap Save Still leaf view
+                    VideoScrubberBarView(
+                        controller: controller,
+                        isGrabbingFrame: isGrabbingFrame,
+                        isInteracting: $isInteracting,
+                        onGrabFrame: { grabCurrentFrame() }
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 84)
                 }
                 .animation(.spring(response: 0.26, dampingFraction: 0.84), value: frameToastMessage)
             }
@@ -1755,12 +1759,6 @@ struct InlineVideoPlayerView: View {
             if isActive {
                 controller.setPaused(p)
                 if p { isInteracting = false }
-            }
-        }
-        .onChange(of: isScrubGestureActive) { _, active in
-            if !active && controller.isScrubbing {
-                controller.cancelScrubbing()
-                isInteracting = controller.isDoubleSpeed
             }
         }
         .onChange(of: isMuted) { _, m in if isActive { controller.applyMuteState(m) } }
@@ -1780,7 +1778,73 @@ struct InlineVideoPlayerView: View {
         }
     }
 
-    private var videoScrubberControls: some View {
+    private func grabCurrentFrame() {
+        guard !isGrabbingFrame else { return }
+        HapticsManager.shared.buttonTap()
+        isGrabbingFrame = true
+        let targetAsset = asset
+        let loadedAVAsset = controller.player?.currentItem?.asset
+        let captureTime = controller.currentTime
+
+        Task { @MainActor in
+            defer { isGrabbingFrame = false }
+            do {
+                _ = try await VideoFrameGrabber.grabAndSaveFrame(
+                    from: targetAsset,
+                    avAsset: loadedAVAsset,
+                    at: captureTime
+                )
+                HapticsManager.shared.deletionSucceeded()
+                showFrameToast(
+                    L10n.pick(
+                        "Frame saved to Photos (\(ByteSizeFormatter.formatDuration(captureTime)))",
+                        ar: "تم حفظ اللقطة في الصور (\(L10n.ltr(ByteSizeFormatter.formatDuration(captureTime))))"
+                    ),
+                    isError: false
+                )
+            } catch {
+                HapticsManager.shared.deletionFailed()
+                showFrameToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    private func showFrameToast(_ message: String, isError: Bool) {
+        frameToastIsError = isError
+        frameToastMessage = message
+        frameToastTask?.cancel()
+        frameToastTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_300_000_000)
+            guard !Task.isCancelled else { return }
+            frameToastMessage = nil
+        }
+    }
+
+    private func syncLifecycle() {
+        if isActive {
+            controller.activate(for: asset, paused: isPaused, isMuted: isMuted)
+        } else {
+            isInteracting = false
+            controller.teardown()
+            onCloudStateChange(false, 0)
+        }
+    }
+}
+
+/// Isolated 20Hz scrubber bar leaf so periodic AVPlayer time ticks never re-diff the parent
+/// `AspectFitPlayerLayerView` or `VideoPlaybackGestureOverlay`.
+@MainActor
+private struct VideoScrubberBarView: View {
+    let controller: InlineVideoPlayerController
+    let isGrabbingFrame: Bool
+    @Binding var isInteracting: Bool
+    let onGrabFrame: () -> Void
+
+    @EnvironmentObject private var languageManager: AppLanguageManager
+    @GestureState private var isScrubGestureActive = false
+
+    var body: some View {
+        let _ = languageManager.language
         VStack(spacing: 4) {
             HStack(spacing: 8) {
                 Text(L10n.ltr("\(ByteSizeFormatter.formatDuration(controller.currentTime)) / \(ByteSizeFormatter.formatDuration(controller.duration))"))
@@ -1792,9 +1856,7 @@ struct InlineVideoPlayerView: View {
 
                 Spacer()
 
-                Button {
-                    grabCurrentFrame()
-                } label: {
+                Button(action: onGrabFrame) {
                     HStack(spacing: 4) {
                         if isGrabbingFrame {
                             ProgressView().controlSize(.mini).tint(.white)
@@ -1865,58 +1927,12 @@ struct InlineVideoPlayerView: View {
             .environment(\.layoutDirection, .leftToRight)
             .frame(height: 30)
             .animation(.easeOut(duration: 0.14), value: controller.isScrubbing)
-        }
-    }
-
-    private func grabCurrentFrame() {
-        guard !isGrabbingFrame else { return }
-        HapticsManager.shared.buttonTap()
-        isGrabbingFrame = true
-        let targetAsset = asset
-        let loadedAVAsset = controller.player?.currentItem?.asset
-        let captureTime = controller.currentTime
-
-        Task { @MainActor in
-            defer { isGrabbingFrame = false }
-            do {
-                _ = try await VideoFrameGrabber.grabAndSaveFrame(
-                    from: targetAsset,
-                    avAsset: loadedAVAsset,
-                    at: captureTime
-                )
-                HapticsManager.shared.deletionSucceeded()
-                showFrameToast(
-                    L10n.pick(
-                        "Frame saved to Photos (\(ByteSizeFormatter.formatDuration(captureTime)))",
-                        ar: "تم حفظ اللقطة في الصور (\(L10n.ltr(ByteSizeFormatter.formatDuration(captureTime))))"
-                    ),
-                    isError: false
-                )
-            } catch {
-                HapticsManager.shared.deletionFailed()
-                showFrameToast(error.localizedDescription, isError: true)
+            .onChange(of: isScrubGestureActive) { _, active in
+                if !active && controller.isScrubbing {
+                    controller.cancelScrubbing()
+                    isInteracting = controller.isDoubleSpeed
+                }
             }
-        }
-    }
-
-    private func showFrameToast(_ message: String, isError: Bool) {
-        frameToastIsError = isError
-        frameToastMessage = message
-        frameToastTask?.cancel()
-        frameToastTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 2_300_000_000)
-            guard !Task.isCancelled else { return }
-            frameToastMessage = nil
-        }
-    }
-
-    private func syncLifecycle() {
-        if isActive {
-            controller.activate(for: asset, paused: isPaused, isMuted: isMuted)
-        } else {
-            isInteracting = false
-            controller.teardown()
-            onCloudStateChange(false, 0)
         }
     }
 }

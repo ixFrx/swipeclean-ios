@@ -231,7 +231,7 @@ struct MediaXRayInspectorView: View {
                         .background(report.bloatLevel.color.opacity(0.16), in: Capsule())
                         .overlay(Capsule().strokeBorder(report.bloatLevel.color.opacity(0.38), lineWidth: 0.8))
                 } else {
-                    Text("\(asset.pixelWidth) × \(asset.pixelHeight)")
+                    Text(L10n.ltr("\(asset.pixelWidth) × \(asset.pixelHeight)"))
                         .font(.headline.monospacedDigit())
                         .foregroundStyle(.white)
                 }

@@ -955,7 +955,11 @@ private struct JunkGridTile: View {
                     .padding(4)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(isSelected ? "Unselect photo" : "Select photo")
+            .accessibilityLabel(
+                isSelected
+                    ? L10n.pick("Unselect photo", ar: "إلغاء تحديد الصورة")
+                    : L10n.pick("Select photo", ar: "تحديد الصورة")
+            )
         }
         .overlay(alignment: .bottomLeading) {
             if item.fileSizeBytes > 0 {

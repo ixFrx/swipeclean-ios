@@ -921,7 +921,7 @@ private struct SimilarShotClusterCard: View {
 
                 // Thumbnail preview strip
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
+                    LazyHStack(spacing: 8) {
                         ForEach(cluster.items) { candidate in
                             ClusterStripThumb(candidate: candidate)
                         }
@@ -1380,7 +1380,7 @@ private struct SimilarShotsCompareStageView: View {
             .padding(.horizontal, 14)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                LazyHStack(spacing: 8) {
                     ForEach(cluster.items) { item in
                         let isOnStage = stageAssetIDs.contains(item.id)
                         let isKept = keptIDs.contains(item.id) || item.isLockedSafe
@@ -1644,6 +1644,8 @@ private struct SynchronizedComparePane: View {
 
     let onToggleKeep: () -> Void
 
+    @GestureState private var isMagnifying = false
+    @GestureState private var isPanning = false
     @State private var placeholderThumb: UIImage?
     @State private var thumbRequestID: PHImageRequestID = PHInvalidImageRequestID
 
@@ -1779,12 +1781,38 @@ private struct SynchronizedComparePane: View {
         }
         .onAppear { loadQuickPlaceholderIfNeeded() }
         .onDisappear { cancelQuickPlaceholder() }
+        .onChange(of: isMagnifying) { _, active in
+            if !active {
+                let finalScale = zoomScale.isFinite ? min(max(zoomScale, 1.0), 5.0) : 1.0
+                if finalScale <= 1.05 {
+                    zoomScale = 1.0
+                    committedZoomScale = 1.0
+                    panOffset = .zero
+                    committedPanOffset = .zero
+                } else {
+                    committedZoomScale = finalScale
+                    let clamped = Self.clampedPan(panOffset, scale: finalScale, paneSize: paneSize)
+                    panOffset = clamped
+                    committedPanOffset = clamped
+                }
+            }
+        }
+        .onChange(of: isPanning) { _, active in
+            if !active {
+                let clamped = Self.clampedPan(panOffset, scale: zoomScale, paneSize: paneSize)
+                panOffset = clamped
+                committedPanOffset = clamped
+            }
+        }
     }
 
     // MARK: - Synchronized Gestures (Mutate Shared Transform State Directly at 120Hz)
 
     private var magnifyGesture: some Gesture {
         MagnifyGesture()
+            .updating($isMagnifying) { _, state, _ in
+                state = true
+            }
             .onChanged { value in
                 let rawMag = value.magnification.isFinite ? value.magnification : 1.0
                 let nextScale = min(max(committedZoomScale * rawMag, 1.0), 5.0)
@@ -1821,6 +1849,9 @@ private struct SynchronizedComparePane: View {
 
     private var panGesture: some Gesture {
         DragGesture(minimumDistance: 2)
+            .updating($isPanning) { _, state, _ in
+                state = true
+            }
             .onChanged { value in
                 let next = CGSize(
                     width: committedPanOffset.width + value.translation.width,

@@ -185,7 +185,7 @@ struct EditedOriginalsView: View {
             if scanTotal > 0 {
                 Text(L10n.pick(
                     "\(L10n.num(scanCompleted)) / \(L10n.num(scanTotal)) items inspected",
-                    ar: "تم فحص \(L10n.num(scanCompleted)) / \(L10n.num(scanTotal))"
+                    ar: "تم فحص \(L10n.ltr("\(L10n.num(scanCompleted)) / \(L10n.num(scanTotal))"))"
                 ))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.6))

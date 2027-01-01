@@ -324,7 +324,7 @@ struct CacheCleanerView: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label)
                 .font(.system(size: 9, weight: .bold))
-                .tracking(0.6)
+                .tracking(L10n.isArabic ? 0 : 0.6)
                 .foregroundStyle(.white.opacity(0.45))
             Text(value)
                 .font(.headline.weight(.bold).monospacedDigit())

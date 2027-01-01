@@ -429,14 +429,15 @@ enum CompressionPlanner {
             if activeStillBytes > 0 && Double(totalFileSizeBytes) > Double(activeStillBytes) * 1.12 {
                 return L10n.pick(
                     "Flatten Edited Bundle → HEIC \(Int((quality * 100).rounded()))%",
-                    ar: "تنظيف الأصل المخفي → HEIC \(Int((quality * 100).rounded()))%"
+                    ar: "تنظيف الأصل المخفي إلى HEIC \(Int((quality * 100).rounded()))%"
                 )
             }
             let bpm = Double(activeStillBytes) / sourceMP
             if bpm > photoAdaptiveBloatBytesPerMP {
                 return L10n.pick("Adaptive OLED HEIC Compression", ar: "ضغط HEIC ذكي لشاشات OLED")
             }
-            return "Display-P3 HEIC \(Int((quality * 100).rounded()))%"
+            let pctQ = Int((quality * 100).rounded())
+            return L10n.pick("Display-P3 HEIC \(pctQ)%", ar: "HEIC بألوان P3 (\(pctQ)%)")
         }()
 
         return .willCompress(

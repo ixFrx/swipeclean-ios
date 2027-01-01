@@ -156,6 +156,7 @@ final class PhotoLibraryStore {
     @ObservationIgnored private var needsPostBatchRefresh = false
     @ObservationIgnored private var hasUnindexedLibraryChanges = false
     @ObservationIgnored private var batchDirtyPersistenceCounter = 0
+    @ObservationIgnored private var persistenceGeneration: UInt64 = 0
 
     // MARK: - Computed Properties
 
@@ -1216,6 +1217,16 @@ final class PhotoLibraryStore {
         return LibraryIndexEngine.isScreenRecordingAsset(asset, knownSmartAlbumIDs: screenRecordingIDs)
     }
 
+    /// O(1) strictly cache/RAM-only Screen Recording lookup safe to call inside SwiftUI `body`
+    /// and `@MainActor` swipe paths without ever touching `PHAssetResource.assetResources`.
+    func isScreenRecordingCached(_ asset: PHAsset) -> Bool {
+        let id = asset.localIdentifier
+        if let rec = metadataByID[id], rec.isEnriched {
+            return rec.isScreenRecording
+        }
+        return screenRecordingIDs.contains(id)
+    }
+
     func resolveFileSize(for asset: PHAsset) async -> Int64 {
         let assetID = asset.localIdentifier
         if let cached = metadataByID[assetID]?.fileSizeBytes, cached > 0 {
@@ -1518,7 +1529,7 @@ final class PhotoLibraryStore {
         } else if let asset {
             if asset.mediaType == .video {
                 keys.append(MediaBucket.videosBucket.progressKey)
-                if isScreenRecording(asset) {
+                if isScreenRecordingCached(asset) {
                     keys.append(MediaBucket.screenRecordingsBucket.progressKey)
                 }
             } else if asset.mediaType == .image {
@@ -1603,7 +1614,7 @@ final class PhotoLibraryStore {
                 schedulePersistence()
             }
         } else {
-            schedulePersistence()
+            flushPersistenceSoon()
             if hasUnknownSize {
                 Task { await hydrateMissingTrashQueueSizes() }
             }
@@ -1614,7 +1625,7 @@ final class PhotoLibraryStore {
         guard trashQueueSet.remove(assetID) != nil else { return }
         trashQueueOrder.removeAll { $0 == assetID }
         recomputeTrashQueueBytes()
-        if persist { schedulePersistence() }
+        if persist { flushPersistenceSoon() }
     }
 
     func removeFromTrashQueue(assetIDs: [String], persist: Bool = true) {
@@ -1625,7 +1636,7 @@ final class PhotoLibraryStore {
         guard trashQueueSet.count != beforeCount else { return }
         trashQueueOrder.removeAll { removalSet.contains($0) }
         recomputeTrashQueueBytes()
-        if persist { schedulePersistence() }
+        if persist { flushPersistenceSoon() }
     }
 
     func clearTrashQueue() {
@@ -1635,7 +1646,7 @@ final class PhotoLibraryStore {
         trashManualTotalBytes = 0
         trashShrunkTotalBytes = 0
         trashQueueTotalBytes = 0
-        schedulePersistence()
+        flushPersistenceSoon()
     }
 
     func fetchQueuedTrashAssets() -> [PHAsset] {
@@ -1988,7 +1999,7 @@ final class PhotoLibraryStore {
             addedAny = true
         }
         guard addedAny else { return }
-        schedulePersistence()
+        flushPersistenceSoon()
     }
 
     /// Removes assets from the global Keep Safe whitelist so Radars can inspect them again.
@@ -1998,7 +2009,7 @@ final class PhotoLibraryStore {
             protectedAssetIDs.remove(id)
         }
         guard protectedAssetIDs.count != beforeCount else { return }
-        schedulePersistence()
+        flushPersistenceSoon()
     }
 
     /// Returns `true` if the asset is locked via Apple Photos Favorite OR the global Keep Safe whitelist.
@@ -2056,13 +2067,56 @@ final class PhotoLibraryStore {
     // MARK: - Persistence & Pruning
 
     func flushPersistenceImmediately() async {
-        await persistenceStore.saveImmediately(snapshotState())
+        persistenceGeneration &+= 1
+        let gen = persistenceGeneration
+        let state = snapshotState()
+        await persistenceStore.saveImmediately(state, generation: gen)
         await indexEngine.saveImmediately()
     }
 
-    private func schedulePersistence() {
+    /// Guaranteed background-task-protected flush invoked on `scenePhase == .inactive` / `.background`
+    /// so iOS cannot suspend the app mid-write and drop user progress, Trash edits, or Keep Safe items.
+    func flushPersistenceForBackgroundTransition() {
+        persistenceGeneration &+= 1
+        let gen = persistenceGeneration
         let state = snapshotState()
-        Task { await persistenceStore.scheduleSave(state) }
+        let taskLock = OSAllocatedUnfairLock<UIBackgroundTaskIdentifier>(initialState: .invalid)
+        let endOnce: @Sendable () -> Void = {
+            let idToEnd = taskLock.withLock { current -> UIBackgroundTaskIdentifier in
+                let id = current
+                current = .invalid
+                return id
+            }
+            guard idToEnd != .invalid else { return }
+            Task { @MainActor in
+                UIApplication.shared.endBackgroundTask(idToEnd)
+            }
+        }
+        let startedID = UIApplication.shared.beginBackgroundTask(withName: "SwipeCleanPersistenceFlush") {
+            endOnce()
+        }
+        taskLock.withLock { $0 = startedID }
+        Task {
+            defer { endOnce() }
+            await persistenceStore.saveImmediately(state, generation: gen)
+            await indexEngine.saveImmediately()
+        }
+    }
+
+    /// Immediate off-main-actor atomic write for critical user edits (Trash Queue edits, Protect toggles)
+    /// without waiting for the 300ms swipe debounce timer.
+    private func flushPersistenceSoon() {
+        persistenceGeneration &+= 1
+        let gen = persistenceGeneration
+        let state = snapshotState()
+        Task { await persistenceStore.saveImmediately(state, generation: gen) }
+    }
+
+    private func schedulePersistence() {
+        persistenceGeneration &+= 1
+        let gen = persistenceGeneration
+        let state = snapshotState()
+        Task { await persistenceStore.scheduleSave(state, generation: gen) }
     }
 
     private func snapshotState() -> PersistedState {

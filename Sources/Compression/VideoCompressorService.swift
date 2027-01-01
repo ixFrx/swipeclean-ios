@@ -1709,8 +1709,8 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
                           let firstBuffer = self.videoOutput.copyNextSampleBuffer()
                     else {
                         let err: Error = (self.reader.status == .failed)
-                            ? (self.reader.error ?? VideoCompressionError.transcodingFailed("Video reader failed on first frame."))
-                            : VideoCompressionError.transcodingFailed("No video frames found in selected range.")
+                            ? (self.reader.error ?? VideoCompressionError.transcodingFailed(L10n.pick("Video reader failed on first frame.", ar: "فشل قراءة الإطار الأول من الفيديو.")))
+                            : VideoCompressionError.transcodingFailed(L10n.pick("No video frames found in selected range.", ar: "لم يُعثر على إطارات فيديو في المقطع المحدد."))
                         self.cancelReaderWriterSafely()
                         cont.resume(throwing: err)
                         return
@@ -1752,7 +1752,7 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
                             return
                         }
                         guard metaAdaptor.assetWriterInput.isReadyForMoreMediaData, metaAdaptor.append(group) else {
-                            let err = self.writer.error ?? VideoCompressionError.transcodingFailed("Failed to write Live Photo still-image-time metadata.")
+                            let err = self.writer.error ?? VideoCompressionError.transcodingFailed(L10n.pick("Failed to write Live Photo still-image-time metadata.", ar: "تعذر كتابة بيانات توقيت الصورة الحية."))
                             self.cancelReaderWriterSafely()
                             cont.resume(throwing: err)
                             return
@@ -1773,7 +1773,7 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
                     }
 
                     guard self.videoInput.isReadyForMoreMediaData, self.videoInput.append(firstBuffer) else {
-                        let err = self.writer.error ?? VideoCompressionError.transcodingFailed("Video encoder rejected initial frame.")
+                        let err = self.writer.error ?? VideoCompressionError.transcodingFailed(L10n.pick("Video encoder rejected initial frame.", ar: "رفض مرمّز الفيديو الإطار الأول."))
                         self.cancelReaderWriterSafely()
                         cont.resume(throwing: err)
                         return
@@ -1788,7 +1788,7 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
         }
 
         guard let sessionStart = primedFirstPTS else {
-            throw VideoCompressionError.transcodingFailed("Unable to prime video stream.")
+            throw VideoCompressionError.transcodingFailed(L10n.pick("Unable to prime video stream.", ar: "تعذر تهيئة مسار الفيديو."))
         }
 
         let group = DispatchGroup()
@@ -1858,7 +1858,7 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
                         }
 
                         if self.writer.status != .writing || !self.videoInput.append(sampleBuffer) {
-                            let err = self.writer.error ?? VideoCompressionError.transcodingFailed("Video encoder rejected frame.")
+                            let err = self.writer.error ?? VideoCompressionError.transcodingFailed(L10n.pick("Video encoder rejected frame.", ar: "رفض مرمّز الفيديو أحد الإطارات."))
                             self.finishVideoTrack(group: group, error: err)
                             return false
                         }
@@ -1869,7 +1869,7 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
                         return true
                     } else {
                         let err: Error? = (self.reader.status == .failed)
-                            ? (self.reader.error ?? VideoCompressionError.transcodingFailed("Video reader failed."))
+                            ? (self.reader.error ?? VideoCompressionError.transcodingFailed(L10n.pick("Video reader failed.", ar: "فشل قراءة مسار الفيديو.")))
                             : nil
                         self.finishVideoTrack(group: group, error: err)
                         return false
@@ -1879,9 +1879,9 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
             }
         }
 
-        if let aInput = audioInput, let aOutput = audioOutput {
-            aInput.requestMediaDataWhenReady(on: audioQueue) { [weak self] in
-                guard let self else { return }
+        if let initialAudioInput = audioInput, audioOutput != nil {
+            initialAudioInput.requestMediaDataWhenReady(on: audioQueue) { [weak self] in
+                guard let self, let aInput = self.audioInput, let aOutput = self.audioOutput else { return }
                 while aInput.isReadyForMoreMediaData {
                     if self.isAudioMarkedFinished() { return }
                     if self.cancellation.isCancelled {
@@ -1894,14 +1894,14 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
                             let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
                             if pts < sessionStart { return true }
                             if self.writer.status != .writing || !aInput.append(sampleBuffer) {
-                                let err = self.writer.error ?? VideoCompressionError.transcodingFailed("Audio encoder rejected buffer.")
+                                let err = self.writer.error ?? VideoCompressionError.transcodingFailed(L10n.pick("Audio encoder rejected buffer.", ar: "رفض مرمّز الصوت أحد المقاطع."))
                                 self.finishAudioTrack(group: group, error: err)
                                 return false
                             }
                             return true
                         } else {
                             let err: Error? = (self.reader.status == .failed)
-                                ? (self.reader.error ?? VideoCompressionError.transcodingFailed("Audio reader failed."))
+                                ? (self.reader.error ?? VideoCompressionError.transcodingFailed(L10n.pick("Audio reader failed.", ar: "فشل قراءة مسار الصوت.")))
                                 : nil
                             self.finishAudioTrack(group: group, error: err)
                             return false
@@ -1932,12 +1932,12 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
                     }
                     if self.reader.status == .failed {
                         self.cancelReaderWriterSafely()
-                        continuation.resume(throwing: self.reader.error ?? VideoCompressionError.transcodingFailed("Reader failed."))
+                        continuation.resume(throwing: self.reader.error ?? VideoCompressionError.transcodingFailed(L10n.pick("Reader failed.", ar: "فشل قراءة ملف الفيديو.")))
                         return
                     }
                     if self.writer.status != .writing {
                         self.cancelReaderWriterSafely()
-                        let msg = self.writer.error?.localizedDescription ?? "Writer entered unexpected state."
+                        let msg = self.writer.error?.localizedDescription ?? L10n.pick("Writer entered unexpected state.", ar: "حدث خطأ غير متوقع أثناء حفظ الفيديو.")
                         continuation.resume(throwing: VideoCompressionError.transcodingFailed(msg))
                         return
                     }
@@ -1953,7 +1953,7 @@ private final class TranscodeExecutionSession: @unchecked Sendable {
                                 self.onProgress(1.0)
                                 continuation.resume(returning: ())
                             } else {
-                                let msg = self.writer.error?.localizedDescription ?? "Writer did not finish cleanly."
+                                let msg = self.writer.error?.localizedDescription ?? L10n.pick("Writer did not finish cleanly.", ar: "لم يكتمل حفظ الفيديو بشكل سليم.")
                                 continuation.resume(throwing: VideoCompressionError.transcodingFailed(msg))
                             }
                         }

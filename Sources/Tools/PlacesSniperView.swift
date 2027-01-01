@@ -70,7 +70,7 @@ struct PlacesSniperView: View {
                                 ProgressView().controlSize(.mini).tint(OLEDTheme.emeraldAccent)
                                 Text(L10n.pick(
                                     "Looking up city names (\(L10n.num(geocodedCount))/\(L10n.num(totalClustersToResolve)))…",
-                                    ar: "جارٍ التعرّف على أسماء المدن (\(L10n.num(geocodedCount))/\(L10n.num(totalClustersToResolve)))…"
+                                    ar: "جارٍ التعرّف على أسماء المدن (\(L10n.ltr("\(L10n.num(geocodedCount))/\(L10n.num(totalClustersToResolve))")))…"
                                 ))
                                     .font(.caption.weight(.semibold).monospacedDigit())
                                     .foregroundStyle(.white.opacity(0.75))

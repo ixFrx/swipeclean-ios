@@ -39,9 +39,11 @@ struct ActiveWaveRunnerView: View {
 
                 if isBlackoutActive && engine.isRunning {
                     // Unmount animated runner content while in OLED Blackout so GPU draws zero 120Hz frames!
-                    oledBlackoutOverlay
-                        .transition(.opacity)
-                        .zIndex(200)
+                    RunnerOLEDBlackoutOverlay(engine: engine) {
+                        isBlackoutActive = false
+                    }
+                    .transition(.opacity)
+                    .zIndex(200)
                 } else {
                     if engine.isCompleted {
                         waveVictoryView
@@ -65,7 +67,6 @@ struct ActiveWaveRunnerView: View {
                 }
             }
             .animation(.easeInOut(duration: 0.35), value: isBlackoutActive)
-            .animation(.easeInOut(duration: 0.2), value: engine.thermalGuard.isCoolingDown)
             .simultaneousGesture(
                 TapGesture().onEnded {
                     if !isBlackoutActive {
@@ -169,210 +170,33 @@ struct ActiveWaveRunnerView: View {
         }
     }
 
-    // MARK: - Active Runner View (Live Pace Telemetry + ETA + Last 50 Activity Feed)
+    // MARK: - Active Runner View (Isolated 120Hz Leaf Subviews + Rolling Counters + Last 50 Feed)
 
     private var activeRunnerBody: some View {
-        let displayIndex = min(engine.completedCount + 1, max(engine.totalCount, 1))
-        let pillAccent: Color = {
-            if engine.thermalGuard.isCoolingDown || engine.thermalGuard.isHot { return OLEDTheme.amberAccent }
-            if engine.thermalGuard.isWarm { return OLEDTheme.amberAccent }
-            return engine.paceMode == .steady ? OLEDTheme.emeraldAccent : OLEDTheme.cyanAccent
-        }()
+        let settingsSummary = libraryStore.compressionSettings.summaryTag(for: engine.mediaScope)
 
         return VStack(spacing: 14) {
             Spacer(minLength: 2)
 
-            // Live Pace + Thermal Telemetry Pill + ETA
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: engine.thermalGuard.isCoolingDown ? "thermometer.snowflake" : engine.paceMode.systemImage)
-                        .font(.caption2.weight(.bold))
-                    Text(engine.liveStatusPillText)
-                        .font(.caption.weight(.bold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                }
-                .foregroundStyle(pillAccent)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .background(pillAccent.opacity(0.14), in: Capsule())
-                .overlay(Capsule().strokeBorder(pillAccent.opacity(0.32), lineWidth: 0.8))
+            // Isolated live Pace + Thermal Telemetry + Rolling ETA header
+            RunnerTelemetryHeaderView(engine: engine)
 
-                Spacer(minLength: 4)
+            // Isolated Thermal Cooling Banner (only observes thermalGuard.isCoolingDown)
+            RunnerCoolingBannerView(engine: engine, isBlackoutActive: isBlackoutActive)
 
-                if let eta = engine.formattedETA {
-                    Label(eta, systemImage: "clock")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.78)
-                        .foregroundStyle(.white.opacity(0.75))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(OLEDTheme.elevatedSurface, in: Capsule())
-                }
+            // Isolated Progress Card: SweepBot leaf + Overall Counter leaf + 20Hz Item Progress leaf
+            RunnerProgressCardView(
+                engine: engine,
+                settingsSummary: settingsSummary,
+                isBlackoutActive: isBlackoutActive
+            )
 
-                // Quick live pace toggle (Steady <-> Fast) without stopping the queue
-                Button {
-                    HapticsManager.shared.buttonTap()
-                    engine.setPaceMode(engine.paceMode == .steady ? .fast : .steady)
-                } label: {
-                    Text(
-                        engine.paceMode == .steady
-                            ? L10n.pick("Go Fast", ar: "تسريع")
-                            : L10n.pick("Go Steady", ar: "تهدئة")
-                    )
-                        .font(.caption2.weight(.bold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.78)
-                        .foregroundStyle(OLEDTheme.cyanAccent)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(OLEDTheme.cyanAccent.opacity(0.14), in: Capsule())
-                }
-                .buttonStyle(.plain)
-            }
+            // Isolated Aggregate Stats & Rolling Space Saved Odometer
+            RunnerAggregateStatsCardView(engine: engine)
 
-            if engine.thermalGuard.isCoolingDown {
-                VStack(spacing: 10) {
-                    SweepBotView(mood: .coolingDown, size: 112, isAnimationPaused: isBlackoutActive)
-
-                    HStack(spacing: 8) {
-                        Image(systemName: "thermometer.snowflake")
-                            .foregroundStyle(OLEDTheme.amberAccent)
-                        Text(L10n.pick("Cooling iPhone to stay smooth…", ar: "جارٍ تبريد الآيفون للحفاظ على السلاسة…"))
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(OLEDTheme.amberAccent)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(OLEDTheme.amberAccent.opacity(0.15), in: Capsule())
-
-                    Text(L10n.pick(
-                        "Checking temperature every 5s. Will automatically resume once cool.",
-                        ar: "يتم فحص الحرارة كل 5 ثوانٍ، وسيتم الاستئناف تلقائياً فور انخفاضها."
-                    ))
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.60))
-                        .multilineTextAlignment(.center)
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity)
-                .background(Color(red: 0.06, green: 0.09, blue: 0.13), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(OLEDTheme.cyanAccent.opacity(0.35), lineWidth: 1))
-            }
-
-            VStack(spacing: 13) {
-                HStack(spacing: 12) {
-                    if !engine.thermalGuard.isCoolingDown {
-                        SweepBotView(mood: .miniActive, size: 52, isAnimationPaused: isBlackoutActive)
-                    }
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(L10n.pick(
-                            "Processing \(L10n.num(displayIndex)) of \(L10n.num(max(engine.totalCount, 1)))",
-                            ar: "معالجة \(L10n.num(displayIndex)) من \(L10n.num(max(engine.totalCount, 1)))"
-                        ))
-                            .font(.headline.monospacedDigit())
-                            .foregroundStyle(.white)
-                        Text(libraryStore.compressionSettings.summaryTag(for: engine.mediaScope))
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(OLEDTheme.cyanAccent)
-                            .lineLimit(1)
-                    }
-
-                    Spacer()
-
-                    Text("\(Int((engine.overallFraction * 100.0).rounded()))%")
-                        .font(.subheadline.weight(.heavy).monospacedDigit())
-                        .foregroundStyle(OLEDTheme.emeraldAccent)
-                }
-
-                ProgressView(value: engine.overallFraction)
-                    .tint(OLEDTheme.emeraldAccent)
-
-                Divider().background(Color.white.opacity(0.08))
-
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text(engine.currentPhaseLabel)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .lineLimit(1)
-                        Spacer()
-                        Text("\(Int(min(max(engine.currentItemProgress, 0), 1) * 100))%")
-                            .font(.subheadline.weight(.bold).monospacedDigit())
-                            .foregroundStyle(OLEDTheme.cyanAccent)
-                    }
-
-                    ProgressView(value: min(max(engine.currentItemProgress, 0), 1))
-                        .tint(OLEDTheme.cyanAccent)
-
-                    if !engine.currentItemMetaTag.isEmpty {
-                        Text(engine.currentItemMetaTag)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.55))
-                    }
-                }
-            }
-            .padding(15)
-            .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
-
-            // Compact Aggregate Stats + Rolling Space Saved Counter
-            VStack(spacing: 8) {
-                HStack {
-                    Label(L10n.t("Net Space Saved"), systemImage: "internaldrive.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.84))
-                    Spacer()
-                    Text(ByteSizeFormatter.format(engine.totalSavedBytes))
-                        .font(.headline.weight(.bold).monospacedDigit())
-                        .foregroundStyle(OLEDTheme.emeraldAccent)
-                        .contentTransition(.numericText())
-                }
-
-                HStack(spacing: 14) {
-                    Label(L10n.pick("\(L10n.num(engine.shrunkCount)) shrunk", ar: "مضغوط: \(L10n.num(engine.shrunkCount))"), systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(OLEDTheme.emeraldAccent)
-                    if engine.skippedCount > 0 {
-                        Label(L10n.pick("\(L10n.num(engine.skippedCount)) skipped", ar: "متخطّى: \(L10n.num(engine.skippedCount))"), systemImage: "minus.circle")
-                            .foregroundStyle(.white.opacity(0.58))
-                    }
-                    if engine.failedCount > 0 {
-                        Label(L10n.pick("\(L10n.num(engine.failedCount)) failed", ar: "فشل: \(L10n.num(engine.failedCount))"), systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(OLEDTheme.amberAccent)
-                    }
-                    Spacer()
-                }
-                .font(.caption2.weight(.semibold).monospacedDigit())
-            }
-            .padding(14)
-            .background(Color(red: 0.075, green: 0.105, blue: 0.10), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(OLEDTheme.emeraldAccent.opacity(0.32), lineWidth: 1))
-
-            // Capped Last-50 Recent Activity Feed (Zero Unbounded RAM Growth!)
-            if !engine.recentRecords.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    if engine.completedCount > 50 {
-                        Text(L10n.pick(
-                            "RECENT ACTIVITY (LAST 50 OF \(L10n.num(engine.completedCount)))",
-                            ar: "النشاط الأخير (آخر 50 من \(L10n.num(engine.completedCount)))"
-                        ))
-                            .font(.system(size: 10, weight: .bold))
-                            .tracking(L10n.isArabic ? 0 : 0.6)
-                            .foregroundStyle(.white.opacity(0.45))
-                            .padding(.horizontal, 2)
-                    }
-
-                    ScrollView(showsIndicators: false) {
-                        LazyVStack(spacing: 8) {
-                            ForEach(engine.recentRecords.reversed()) { record in
-                                recordRow(record)
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 195)
-                }
+            // Isolated Capped Last-50 Recent Activity Feed (never re-diffed by 20Hz item progress ticks!)
+            RunnerRecentActivityView(engine: engine) { asset in
+                assetForXRay = asset
             }
 
             Spacer(minLength: 4)
@@ -444,7 +268,7 @@ struct ActiveWaveRunnerView: View {
             VStack(spacing: 18) {
                 Spacer(minLength: 10)
 
-                SweepBotView(mood: .idle, size: 126)
+                SweepBotView(mood: .paused, size: 126, isAnimationPaused: true)
 
                 VStack(spacing: 8) {
                     Text(pausedHeadline(for: reason))
@@ -465,7 +289,7 @@ struct ActiveWaveRunnerView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.6))
                         Spacer()
-                        Text("\(L10n.num(engine.completedCount)) / \(L10n.num(engine.totalCount))")
+                        Text(L10n.ltr("\(L10n.num(engine.completedCount)) / \(L10n.num(engine.totalCount))"))
                             .font(.subheadline.weight(.bold).monospacedDigit())
                             .foregroundStyle(.white)
                     }
@@ -663,42 +487,6 @@ struct ActiveWaveRunnerView: View {
         }
     }
 
-    // MARK: - OLED Blackout Overlay (Pure `#000000`, Zero Heavy Animations!)
-
-    private var oledBlackoutOverlay: some View {
-        let displayIndex = min(engine.completedCount + 1, max(engine.totalCount, 1))
-        return ZStack {
-            Color.black.ignoresSafeArea()
-
-            VStack(spacing: 10) {
-                if engine.thermalGuard.isCoolingDown {
-                    Text(L10n.pick("Cooling iPhone…", ar: "جارٍ تبريد الآيفون…"))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(OLEDTheme.amberAccent.opacity(0.55))
-                }
-                Text(L10n.pick(
-                    "Shrinking \(L10n.num(displayIndex)) of \(L10n.num(max(engine.totalCount, 1))) • \(ByteSizeFormatter.format(engine.totalSavedBytes)) saved",
-                    ar: "ضغط \(L10n.num(displayIndex)) من \(L10n.num(max(engine.totalCount, 1))) • تم توفير \(ByteSizeFormatter.format(engine.totalSavedBytes))"
-                ))
-                    .font(.subheadline.weight(.medium).monospacedDigit())
-                    .foregroundStyle(Color.white.opacity(0.35))
-                    .multilineTextAlignment(.center)
-
-                let etaBit = engine.formattedETA.map { " • \($0)" } ?? ""
-                Text(L10n.pick(
-                    "\(engine.liveStatusPillText)\(etaBit) • Tap anywhere to wake",
-                    ar: "\(engine.liveStatusPillText)\(etaBit) • المس الشاشة للإيقاظ"
-                ))
-                    .font(.caption)
-                    .foregroundStyle(Color.white.opacity(0.24))
-                    .multilineTextAlignment(.center)
-            }
-            .padding(.horizontal, 28)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { isBlackoutActive = false }
-    }
-
     // MARK: - Wave Victory View with Per-Wave Micro-Flush Button
 
     private var waveVictoryView: some View {
@@ -723,7 +511,8 @@ struct ActiveWaveRunnerView: View {
                                 endPoint: .trailing
                             )
                         )
-                        .contentTransition(.numericText())
+                        .contentTransition(.numericText(value: Double(engine.totalSavedBytes)))
+                        .animation(.easeOut(duration: 0.25), value: engine.totalSavedBytes)
 
                     if engine.totalBeforeBytes > 0 && engine.totalAfterBytes > 0 {
                         Text(L10n.sizeArrow(before: engine.totalBeforeBytes, after: engine.totalAfterBytes))
@@ -812,8 +601,12 @@ struct ActiveWaveRunnerView: View {
                             .tracking(L10n.isArabic ? 0 : 0.7)
                             .foregroundStyle(.white.opacity(0.45))
 
-                        ForEach(engine.recentRecords.reversed()) { record in
-                            recordRow(record)
+                        LazyVStack(spacing: 8) {
+                            ForEach(engine.recentRecords.reversed()) { record in
+                                RunnerRecordRowView(record: record) { asset in
+                                    assetForXRay = asset
+                                }
+                            }
                         }
                     }
                 }
@@ -821,8 +614,405 @@ struct ActiveWaveRunnerView: View {
             .padding(18)
         }
     }
+}
 
-    private func recordRow(_ record: PersistedBatchRecord) -> some View {
+// MARK: - Isolated 120Hz Runner Leaf Subviews (Zero Whole-Screen Re-Diffs!)
+
+/// Top Pace / Thermal pill, rolling ETA, and live Steady <-> Fast toggle.
+@MainActor
+private struct RunnerTelemetryHeaderView: View {
+    let engine: ChunkedBatchEngine
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
+    var body: some View {
+        let _ = languageManager.language
+        let pillAccent: Color = {
+            if engine.thermalGuard.isCoolingDown || engine.thermalGuard.isHot { return OLEDTheme.amberAccent }
+            if engine.thermalGuard.isWarm { return OLEDTheme.amberAccent }
+            return engine.paceMode == .steady ? OLEDTheme.emeraldAccent : OLEDTheme.cyanAccent
+        }()
+
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: engine.thermalGuard.isCoolingDown ? "thermometer.snowflake" : engine.paceMode.systemImage)
+                    .font(.caption2.weight(.bold))
+                Text(engine.liveStatusPillText)
+                    .font(.caption.weight(.bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .foregroundStyle(pillAccent)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(pillAccent.opacity(0.14), in: Capsule())
+            .overlay(Capsule().strokeBorder(pillAccent.opacity(0.32), lineWidth: 0.8))
+
+            Spacer(minLength: 4)
+
+            if let eta = engine.formattedETA {
+                Label(eta, systemImage: "clock")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .contentTransition(.numericText())
+                    .animation(.easeOut(duration: 0.2), value: eta)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
+                    .foregroundStyle(.white.opacity(0.75))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(OLEDTheme.elevatedSurface, in: Capsule())
+            }
+
+            Button {
+                HapticsManager.shared.buttonTap()
+                engine.setPaceMode(engine.paceMode == .steady ? .fast : .steady)
+            } label: {
+                Text(
+                    engine.paceMode == .steady
+                        ? L10n.pick("Go Fast", ar: "تسريع")
+                        : L10n.pick("Go Steady", ar: "تهدئة")
+                )
+                    .font(.caption2.weight(.bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
+                    .foregroundStyle(OLEDTheme.cyanAccent)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(OLEDTheme.cyanAccent.opacity(0.14), in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+/// Thermal cooldown banner observing ONLY `thermalGuard.isCoolingDown`.
+@MainActor
+private struct RunnerCoolingBannerView: View {
+    let engine: ChunkedBatchEngine
+    let isBlackoutActive: Bool
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
+    var body: some View {
+        let _ = languageManager.language
+        Group {
+            if engine.thermalGuard.isCoolingDown {
+                VStack(spacing: 10) {
+                    SweepBotView(mood: .coolingDown, size: 112, isAnimationPaused: isBlackoutActive)
+
+                    HStack(spacing: 8) {
+                        Image(systemName: "thermometer.snowflake")
+                            .foregroundStyle(OLEDTheme.amberAccent)
+                        Text(L10n.pick("Cooling iPhone to stay smooth…", ar: "جارٍ تبريد الآيفون للحفاظ على السلاسة…"))
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(OLEDTheme.amberAccent)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(OLEDTheme.amberAccent.opacity(0.15), in: Capsule())
+
+                    Text(L10n.pick(
+                        "Checking temperature every 5s. Will automatically resume once cool.",
+                        ar: "يتم فحص الحرارة كل 5 ثوانٍ، وسيتم الاستئناف تلقائياً فور انخفاضها."
+                    ))
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.60))
+                        .multilineTextAlignment(.center)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity)
+                .background(Color(red: 0.06, green: 0.09, blue: 0.13), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(OLEDTheme.cyanAccent.opacity(0.35), lineWidth: 1))
+                .transition(.opacity.combined(with: .scale(scale: 0.97)))
+            }
+        }
+        .animation(.easeInOut(duration: 0.22), value: engine.thermalGuard.isCoolingDown)
+    }
+}
+
+/// Main progress card splitting the static SweepBot avatar slot, overall batch progress,
+/// and 20Hz per-item progress into independent SwiftUI observation scopes.
+@MainActor
+private struct RunnerProgressCardView: View {
+    let engine: ChunkedBatchEngine
+    let settingsSummary: String
+    let isBlackoutActive: Bool
+
+    var body: some View {
+        VStack(spacing: 13) {
+            HStack(spacing: 12) {
+                RunnerBotAvatarSlot(engine: engine, isBlackoutActive: isBlackoutActive)
+                RunnerOverallHeaderMetricsView(engine: engine, settingsSummary: settingsSummary)
+            }
+
+            RunnerOverallProgressBarView(engine: engine)
+
+            Divider().background(Color.white.opacity(0.08))
+
+            RunnerCurrentItemProgressView(engine: engine)
+        }
+        .padding(15)
+        .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
+    }
+}
+
+/// Strict leaf container around `SweepBotView` — observes ONLY `isCoolingDown`,
+/// so advancing items (`#39 -> #40`) or 20Hz progress ticks NEVER invalidate or restart SweepBot!
+@MainActor
+private struct RunnerBotAvatarSlot: View {
+    let engine: ChunkedBatchEngine
+    let isBlackoutActive: Bool
+
+    var body: some View {
+        if !engine.thermalGuard.isCoolingDown {
+            SweepBotView(mood: .miniActive, size: 52, isAnimationPaused: isBlackoutActive)
+        }
+    }
+}
+
+/// Rolling `Processing X of Y` header leaf (observes ONLY `completedCount` & `totalCount`, never 20Hz `currentItemProgress`).
+@MainActor
+private struct RunnerOverallHeaderMetricsView: View {
+    let engine: ChunkedBatchEngine
+    let settingsSummary: String
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
+    var body: some View {
+        let _ = languageManager.language
+        let total = max(engine.totalCount, 1)
+        let displayIndex = min(engine.completedCount + 1, total)
+
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(L10n.pick(
+                    "Processing \(L10n.num(displayIndex)) of \(L10n.num(total))",
+                    ar: "معالجة \(L10n.num(displayIndex)) من \(L10n.num(total))"
+                ))
+                    .font(.headline.monospacedDigit())
+                    .foregroundStyle(.white)
+                    .contentTransition(.numericText(value: Double(displayIndex)))
+                    .animation(.snappy(duration: 0.22), value: displayIndex)
+
+                Text(settingsSummary)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(OLEDTheme.cyanAccent)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            RunnerOverallPercentBadge(engine: engine)
+        }
+    }
+}
+
+/// Isolated rolling overall percentage leaf.
+@MainActor
+private struct RunnerOverallPercentBadge: View {
+    let engine: ChunkedBatchEngine
+
+    var body: some View {
+        let overallPercent = Int((min(max(engine.overallFraction, 0), 1) * 100.0).rounded())
+        Text("\(overallPercent)%")
+            .font(.subheadline.weight(.heavy).monospacedDigit())
+            .foregroundStyle(OLEDTheme.emeraldAccent)
+            .contentTransition(.numericText(value: Double(overallPercent)))
+            .animation(.linear(duration: 0.08), value: overallPercent)
+    }
+}
+
+/// Smooth overall `ProgressView` bar leaf.
+@MainActor
+private struct RunnerOverallProgressBarView: View {
+    let engine: ChunkedBatchEngine
+
+    var body: some View {
+        let fraction = min(max(engine.overallFraction, 0), 1)
+        ProgressView(value: fraction)
+            .tint(OLEDTheme.emeraldAccent)
+            .animation(.linear(duration: 0.08), value: fraction)
+    }
+}
+
+/// Sole observer of 20Hz `engine.currentItemProgress`, phase label, and item metadata tag.
+@MainActor
+private struct RunnerCurrentItemProgressView: View {
+    let engine: ChunkedBatchEngine
+
+    var body: some View {
+        let clamped = min(max(engine.currentItemProgress, 0), 1)
+        let pct = Int((clamped * 100.0).rounded())
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(engine.currentPhaseLabel)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(1)
+                Spacer()
+                Text("\(pct)%")
+                    .font(.subheadline.weight(.bold).monospacedDigit())
+                    .foregroundStyle(OLEDTheme.cyanAccent)
+                    .contentTransition(.numericText(value: Double(pct)))
+                    .animation(.linear(duration: 0.08), value: pct)
+            }
+
+            ProgressView(value: clamped)
+                .tint(OLEDTheme.cyanAccent)
+                .animation(.linear(duration: 0.08), value: clamped)
+
+            if !engine.currentItemMetaTag.isEmpty {
+                Text(engine.currentItemMetaTag)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+        }
+    }
+}
+
+/// Rolling aggregate stats card observing ONLY `totalSavedBytes`, `shrunkCount`, `skippedCount`, `failedCount`.
+@MainActor
+private struct RunnerAggregateStatsCardView: View {
+    let engine: ChunkedBatchEngine
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
+    var body: some View {
+        let _ = languageManager.language
+        VStack(spacing: 8) {
+            HStack {
+                Label(L10n.t("Net Space Saved"), systemImage: "internaldrive.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.84))
+                Spacer()
+                Text(ByteSizeFormatter.format(engine.totalSavedBytes))
+                    .font(.headline.weight(.bold).monospacedDigit())
+                    .foregroundStyle(OLEDTheme.emeraldAccent)
+                    .contentTransition(.numericText(value: Double(engine.totalSavedBytes)))
+                    .animation(.easeOut(duration: 0.24), value: engine.totalSavedBytes)
+            }
+
+            HStack(spacing: 14) {
+                Label(
+                    L10n.pick("\(L10n.num(engine.shrunkCount)) shrunk", ar: "مضغوط: \(L10n.num(engine.shrunkCount))"),
+                    systemImage: "checkmark.circle.fill"
+                )
+                    .foregroundStyle(OLEDTheme.emeraldAccent)
+                    .contentTransition(.numericText(value: Double(engine.shrunkCount)))
+                    .animation(.snappy(duration: 0.20), value: engine.shrunkCount)
+
+                if engine.skippedCount > 0 {
+                    Label(
+                        L10n.pick("\(L10n.num(engine.skippedCount)) skipped", ar: "متخطّى: \(L10n.num(engine.skippedCount))"),
+                        systemImage: "minus.circle"
+                    )
+                        .foregroundStyle(.white.opacity(0.58))
+                        .contentTransition(.numericText(value: Double(engine.skippedCount)))
+                        .animation(.snappy(duration: 0.20), value: engine.skippedCount)
+                }
+
+                if engine.failedCount > 0 {
+                    Label(
+                        L10n.pick("\(L10n.num(engine.failedCount)) failed", ar: "فشل: \(L10n.num(engine.failedCount))"),
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                        .foregroundStyle(OLEDTheme.amberAccent)
+                        .contentTransition(.numericText(value: Double(engine.failedCount)))
+                        .animation(.snappy(duration: 0.20), value: engine.failedCount)
+                }
+                Spacer()
+            }
+            .font(.caption2.weight(.semibold).monospacedDigit())
+        }
+        .padding(14)
+        .background(Color(red: 0.075, green: 0.105, blue: 0.10), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(OLEDTheme.emeraldAccent.opacity(0.32), lineWidth: 1))
+    }
+}
+
+/// Virtualized, capped-at-50 Recent Activity feed completely insulated from 20Hz item progress ticks.
+@MainActor
+private struct RunnerRecentActivityView: View {
+    let engine: ChunkedBatchEngine
+    let onSelectXRay: (PHAsset) -> Void
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
+    var body: some View {
+        let _ = languageManager.language
+        if !engine.recentRecords.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                if engine.completedCount > 50 {
+                    Text(L10n.pick(
+                        "RECENT ACTIVITY (LAST 50 OF \(L10n.num(engine.completedCount)))",
+                        ar: "النشاط الأخير (آخر 50 من \(L10n.num(engine.completedCount)))"
+                    ))
+                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .tracking(L10n.isArabic ? 0 : 0.6)
+                        .foregroundStyle(.white.opacity(0.45))
+                        .padding(.horizontal, 2)
+                }
+
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(spacing: 8) {
+                        ForEach(engine.recentRecords.reversed()) { record in
+                            RunnerRecordRowView(record: record, onSelectXRay: onSelectXRay)
+                        }
+                    }
+                }
+                .frame(maxHeight: 195)
+            }
+        }
+    }
+}
+
+/// Pure `#000000` OLED Blackout overlay observing minimal live counters without animating GPU frames.
+@MainActor
+private struct RunnerOLEDBlackoutOverlay: View {
+    let engine: ChunkedBatchEngine
+    let onWake: () -> Void
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
+    var body: some View {
+        let _ = languageManager.language
+        let displayIndex = min(engine.completedCount + 1, max(engine.totalCount, 1))
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            VStack(spacing: 10) {
+                if engine.thermalGuard.isCoolingDown {
+                    Text(L10n.pick("Cooling iPhone…", ar: "جارٍ تبريد الآيفون…"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(OLEDTheme.amberAccent.opacity(0.55))
+                }
+                Text(L10n.pick(
+                    "Shrinking \(L10n.num(displayIndex)) of \(L10n.num(max(engine.totalCount, 1))) • \(ByteSizeFormatter.format(engine.totalSavedBytes)) saved",
+                    ar: "ضغط \(L10n.num(displayIndex)) من \(L10n.num(max(engine.totalCount, 1))) • تم توفير \(ByteSizeFormatter.format(engine.totalSavedBytes))"
+                ))
+                    .font(.subheadline.weight(.medium).monospacedDigit())
+                    .foregroundStyle(Color.white.opacity(0.35))
+                    .multilineTextAlignment(.center)
+
+                let etaBit = engine.formattedETA.map { " • \($0)" } ?? ""
+                Text(L10n.pick(
+                    "\(engine.liveStatusPillText)\(etaBit) • Tap anywhere to wake",
+                    ar: "\(engine.liveStatusPillText)\(etaBit) • المس الشاشة للإيقاظ"
+                ))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Color.white.opacity(0.24))
+                    .multilineTextAlignment(.center)
+            }
+            .padding(.horizontal, 28)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onWake)
+    }
+}
+
+/// Stable-ID row for a single recent batch record.
+@MainActor
+private struct RunnerRecordRowView: View {
+    let record: PersistedBatchRecord
+    let onSelectXRay: (PHAsset) -> Void
+
+    var body: some View {
         HStack(spacing: 10) {
             switch record.outcome {
             case .saved(let orig, let comp, let fps):
@@ -836,7 +1026,7 @@ struct ActiveWaveRunnerView: View {
                             ? L10n.ltr("\(record.resolutionTag) • \(ByteSizeFormatter.formatDuration(record.duration)) • \(Int(fps.rounded())) fps")
                             : L10n.ltr("\(record.resolutionTag) • HEIC")
                     )
-                    .font(.caption.weight(.semibold))
+                    .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.white)
                     Text(L10n.sizeArrow(before: orig, after: comp, savingsPercent: pct))
                         .font(.caption2.monospacedDigit())
@@ -877,7 +1067,7 @@ struct ActiveWaveRunnerView: View {
 
             Button {
                 if let asset = PHAsset.fetchAssets(withLocalIdentifiers: [record.id], options: nil).firstObject {
-                    assetForXRay = asset
+                    onSelectXRay(asset)
                 }
             } label: {
                 Image(systemName: "info.circle")

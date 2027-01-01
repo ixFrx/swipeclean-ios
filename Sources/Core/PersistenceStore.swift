@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 
 /// On-disk JSON representation (`Documents/swipeclean_state.json`) upgraded to Schema v5.
@@ -186,7 +187,9 @@ actor PersistenceStore {
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     private var pendingSaveTask: Task<Void, Never>?
+    private var pendingTaskToken: UUID?
     private var latestPendingState: PersistedState?
+    private var latestAcceptedGeneration: UInt64 = 0
 
     private let ioQueue = DispatchSerialQueue(label: "com.fahad.swipeclean.persistence", qos: .utility)
 
@@ -217,39 +220,57 @@ actor PersistenceStore {
         }
     }
 
-    func scheduleSave(_ state: PersistedState, delayNanoseconds: UInt64 = 300_000_000) {
+    func scheduleSave(
+        _ state: PersistedState,
+        generation: UInt64 = .max,
+        delayNanoseconds: UInt64 = 300_000_000
+    ) {
+        // Monotonic generation guard: a delayed unstructured task can NEVER overwrite a newer flushed snapshot!
+        if generation != .max {
+            guard generation >= latestAcceptedGeneration else { return }
+            latestAcceptedGeneration = generation
+        }
         latestPendingState = state
         // Trailing-edge coalescing: a write is already armed and will pick up this newest snapshot.
         guard pendingSaveTask == nil else { return }
+        let token = UUID()
+        pendingTaskToken = token
         pendingSaveTask = Task {
             do {
                 try await Task.sleep(nanoseconds: delayNanoseconds)
             } catch {
                 return
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.pendingTaskToken == token else { return }
             self.pendingSaveTask = nil
+            self.pendingTaskToken = nil
             self.writePendingIfNeeded()
         }
     }
 
-    func saveImmediately(_ state: PersistedState? = nil) {
+    func saveImmediately(_ state: PersistedState? = nil, generation: UInt64 = .max) {
         if let state {
-            latestPendingState = state
+            if generation == .max || generation >= latestAcceptedGeneration {
+                if generation != .max {
+                    latestAcceptedGeneration = generation
+                }
+                latestPendingState = state
+            }
         }
         pendingSaveTask?.cancel()
         pendingSaveTask = nil
+        pendingTaskToken = nil
         writePendingIfNeeded()
     }
 
     private func writePendingIfNeeded() {
         guard let state = latestPendingState else { return }
-        latestPendingState = nil
         do {
             let data = try encoder.encode(state)
             try data.write(to: fileURL, options: [.atomic])
+            latestPendingState = nil
         } catch {
-            // Non-fatal: state stays in memory and retries on next mutation.
+            // Keep `latestPendingState` intact so the next flush or mutation retries automatically.
         }
     }
 }

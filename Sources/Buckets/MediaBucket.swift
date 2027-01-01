@@ -264,19 +264,20 @@ struct MediaBucket: Identifiable, Hashable, Sendable {
     /// Localized media noun used inside Shrink confirmation buttons (e.g., "Shrink 50 Photos").
     func itemNoun(count: Int, scope: CompressionMediaScope) -> String {
         if L10n.isArabic {
+            let few = (3...10).contains(count % 100)
             switch bucketKind {
             case .screenshots:
-                return count == 1 ? "لقطة شاشة" : "لقطة شاشة"
+                return few ? "لقطات شاشة" : "لقطة شاشة"
             case .screenRecordings:
-                return count == 1 ? "تسجيل شاشة" : "تسجيل شاشة"
+                return few ? "تسجيلات شاشة" : "تسجيل شاشة"
             case .rawPhotos:
-                return "صورة RAW"
+                return few ? "صور RAW" : "صورة RAW"
             default:
                 switch scope {
-                case .screenRecordingsOnly: return "تسجيل شاشة"
-                case .videosOnly: return (3...10).contains(count) ? "فيديوهات" : "فيديو"
-                case .photosOnly: return (3...10).contains(count) ? "صور" : "صورة"
-                case .mixed: return (3...10).contains(count) ? "عناصر" : "عنصر"
+                case .screenRecordingsOnly: return few ? "تسجيلات شاشة" : "تسجيل شاشة"
+                case .videosOnly: return few ? "فيديوهات" : "فيديو"
+                case .photosOnly: return few ? "صور" : "صورة"
+                case .mixed: return few ? "عناصر" : "عنصر"
                 }
             }
         }

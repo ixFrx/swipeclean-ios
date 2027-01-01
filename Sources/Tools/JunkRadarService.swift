@@ -323,16 +323,21 @@ enum JunkRadarService {
                         )
                     )
 
+                    let snapScanned = scannedCount
+                    let snapBlurry = blurryDarkCount
+                    let snapReceipts = receiptsDocsCount
+                    let snapBytes = foundBytes
+                    let snapSkipped = skippedCloudCount
                     await RadarThermalPacer.breatheIfNeeded(heavyWork: false) { cooling in
                         if cooling {
                             onProgress(
                                 JunkScanProgress(
-                                    scanned: scannedCount,
+                                    scanned: snapScanned,
                                     total: total,
-                                    foundBlurryDark: blurryDarkCount,
-                                    foundReceiptsDocs: receiptsDocsCount,
-                                    foundBytes: foundBytes,
-                                    skippedCloudCount: skippedCloudCount,
+                                    foundBlurryDark: snapBlurry,
+                                    foundReceiptsDocs: snapReceipts,
+                                    foundBytes: snapBytes,
+                                    skippedCloudCount: snapSkipped,
                                     phaseTitle: L10n.pick("Cooling down iPhone…", ar: "جارٍ تبريد الآيفون…"),
                                     isCoolingDown: true
                                 )

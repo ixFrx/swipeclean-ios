@@ -63,7 +63,7 @@ struct RootView: View {
                     Task { await libraryStore.refreshUnfinishedBatchQueue() }
                 }
             case .inactive, .background:
-                Task { await libraryStore.flushPersistenceImmediately() }
+                libraryStore.flushPersistenceForBackgroundTransition()
             @unknown default:
                 break
             }

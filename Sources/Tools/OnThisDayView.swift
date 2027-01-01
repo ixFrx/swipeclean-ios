@@ -1019,7 +1019,7 @@ struct OnThisDayView: View {
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 7) {
+                LazyHStack(spacing: 7) {
                     ForEach(Array(group.items.enumerated()), id: \.element.id) { idx, item in
                         Button {
                             HapticsManager.shared.buttonTap()

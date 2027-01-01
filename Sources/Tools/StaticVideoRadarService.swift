@@ -336,15 +336,19 @@ enum StaticVideoRadarService {
                         )
                     )
 
+                    let snapScanned = scannedCount
+                    let snapFoundCount = foundItems.count
+                    let snapFoundBytes = foundBytes
+                    let snapSkippedCloud = skippedCloudCount
                     await RadarThermalPacer.breatheIfNeeded(heavyWork: true) { cooling in
                         if cooling {
                             onProgress(
                                 StaticVideoScanProgress(
-                                    scanned: scannedCount,
+                                    scanned: snapScanned,
                                     total: total,
-                                    foundCount: foundItems.count,
-                                    foundBytes: foundBytes,
-                                    skippedCloudCount: skippedCloudCount,
+                                    foundCount: snapFoundCount,
+                                    foundBytes: snapFoundBytes,
+                                    skippedCloudCount: snapSkippedCloud,
                                     phaseTitle: L10n.pick("Cooling down iPhone…", ar: "جارٍ تبريد الآيفون…"),
                                     isCoolingDown: true
                                 )

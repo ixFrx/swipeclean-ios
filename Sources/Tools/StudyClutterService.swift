@@ -440,15 +440,19 @@ enum StudyClutterService {
                         )
                     )
 
+                    let snapScanned = scannedCount
+                    let snapFoundCount = detected.count
+                    let snapFoundBytes = foundBytes
+                    let snapSkippedCloud = skippedCloudCount
                     await RadarThermalPacer.breatheIfNeeded(heavyWork: false) { cooling in
                         if cooling {
                             onProgress(
                                 StudyScanProgress(
-                                    scanned: scannedCount,
+                                    scanned: snapScanned,
                                     total: grandTotal,
-                                    foundCount: detected.count,
-                                    foundBytes: foundBytes,
-                                    skippedCloudCount: skippedCloudCount,
+                                    foundCount: snapFoundCount,
+                                    foundBytes: snapFoundBytes,
+                                    skippedCloudCount: snapSkippedCloud,
                                     phaseTitle: L10n.pick("Cooling down iPhone…", ar: "جارٍ تبريد الآيفون…"),
                                     isCoolingDown: true
                                 )
@@ -800,7 +804,7 @@ enum StudyClutterService {
             || normalized.contains(normalizeTextForMatching("اختر الإجابة"))
         {
             mcqScore += 2
-            mcqBadges.append("MCQ / True-False")
+            mcqBadges.append(L10n.pick("MCQ / True-False", ar: "اختيار / صح وخطأ"))
         }
 
         var optionLineHits = 0
@@ -839,15 +843,18 @@ enum StudyClutterService {
 
         if optionLineHits >= 2 {
             mcqScore += 2
-            if !mcqBadges.contains("MCQ Options") { mcqBadges.append("MCQ Options") }
+            let badge = L10n.t("MCQ Options")
+            if !mcqBadges.contains(badge) { mcqBadges.append(badge) }
         }
         if qNumberHits >= 1 {
             mcqScore += 1
-            if !mcqBadges.contains("Q&A") { mcqBadges.append("Q&A") }
+            let badge = L10n.t("Q&A")
+            if !mcqBadges.contains(badge) { mcqBadges.append(badge) }
         }
         if numberedLineHits >= 3 {
             mcqScore += 2
-            if !mcqBadges.contains("Question List") { mcqBadges.append("Question List") }
+            let badge = L10n.t("Question List")
+            if !mcqBadges.contains(badge) { mcqBadges.append(badge) }
         }
 
         let strongPortalCount = madrasatiHits.count + lmsHits.count
@@ -894,7 +901,12 @@ enum StudyClutterService {
             if combinedKeywords.count >= 4 { break }
         }
         if combinedKeywords.isEmpty {
-            combinedKeywords.append(isScreenshot ? "Text Screenshot (\(ocrLines.count) lines)" : "Notes (\(ocrLines.count) lines)")
+            let lineCountStr = L10n.num(ocrLines.count)
+            combinedKeywords.append(
+                isScreenshot
+                    ? L10n.pick("Text Screenshot (\(lineCountStr) lines)", ar: "لقطة نصية (\(lineCountStr) سطر)")
+                    : L10n.pick("Notes (\(lineCountStr) lines)", ar: "ملاحظات (\(lineCountStr) سطر)")
+            )
         }
 
         let snippet = ocrLines

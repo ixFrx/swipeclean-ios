@@ -18,7 +18,7 @@ enum BatchNotificationRoute: Identifiable, Equatable, Sendable {
     }
 }
 
-private final class NotificationCenterDelegateBridge: NSObject, UNUserNotificationCenterDelegate {
+private final class NotificationCenterDelegateBridge: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     private let onAction: @Sendable (String, String) async -> Void
 
     init(onAction: @escaping @Sendable (String, String) async -> Void) {
@@ -116,10 +116,11 @@ final class BatchNotificationManager {
     func configureAtLaunch() {
         guard !isConfigured else { return }
         isConfigured = true
-        let bridge = NotificationCenterDelegateBridge { [weak self] actionID, categoryID in
-            await MainActor.run {
-                self?.handleNotificationAction(actionID: actionID, categoryID: categoryID)
-            }
+        let bridge = NotificationCenterDelegateBridge { actionID, categoryID in
+            await BatchNotificationManager.shared.handleNotificationAction(
+                actionID: actionID,
+                categoryID: categoryID
+            )
         }
         self.delegateBridge = bridge
         let center = UNUserNotificationCenter.current()
@@ -251,9 +252,10 @@ final class BatchNotificationManager {
         }
 
         let content = UNMutableNotificationContent()
+        let countPair = L10n.ltr("\(L10n.num(completedCount)) / \(L10n.num(totalCount))")
         content.title = L10n.pick(
-            "Shrinking Paused (\(L10n.num(completedCount)) / \(L10n.num(totalCount)))",
-            ar: "تم إيقاف الضغط مؤقتاً (\(L10n.num(completedCount)) / \(L10n.num(totalCount)))"
+            "Shrinking Paused (\(countPair))",
+            ar: "تم إيقاف الضغط مؤقتاً (\(countPair))"
         )
         let savedPrefix = savedBytes > 0
             ? L10n.pick(
@@ -300,9 +302,10 @@ final class BatchNotificationManager {
             "Ready to Clear Originals\(sizeStr)",
             ar: "جاهز لحذف الأصول المضغوطة\(sizeStr)"
         )
+        let countPair = L10n.ltr("\(L10n.num(completedCount)) / \(L10n.num(totalCount))")
         content.body = L10n.pick(
-            "Paused at \(L10n.num(completedCount)) / \(L10n.num(totalCount)). Clear originals in Trash Queue, then continue.",
-            ar: "توقف عند \(L10n.num(completedCount)) / \(L10n.num(totalCount)). احذف الأصول من سلة المحذوفات ثم تابع."
+            "Paused at \(countPair). Clear originals in Trash Queue, then continue.",
+            ar: "توقف عند \(countPair). احذف الأصول من سلة المحذوفات ثم تابع."
         )
         content.sound = .default
         content.interruptionLevel = .active
