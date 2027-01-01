@@ -2017,11 +2017,6 @@ final class PhotoLibraryStore {
         protectedAssetIDs.union(trashQueueSet).union(recentlyDeletedAssetIDs)
     }
 
-    /// Snapshot of known screen-recording asset IDs from the smart album & background index.
-    func screenRecordingIDsSnapshot() -> Set<String> {
-        screenRecordingIDs
-    }
-
     /// Fetches `PHAsset` objects for all currently protected IDs (sorted newest first).
     func fetchProtectedAssets() -> [PHAsset] {
         guard !protectedAssetIDs.isEmpty else { return [] }
