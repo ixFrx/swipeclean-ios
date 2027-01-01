@@ -175,13 +175,24 @@ struct PersistedState: Codable, Sendable {
 }
 
 /// Actor responsible for lightweight, atomic JSON persistence in the app's Documents directory.
-/// Uses coalesced debounced writes so rapid 120Hz swipes never stall the main thread.
+///
+/// - Runs on its own **dedicated background serial `DispatchSerialQueue` executor**, so JSON encoding and
+///   the blocking atomic file write never touch `@MainActor` (nor occupy a Swift cooperative-pool thread).
+/// - **Coalesced trailing-edge writes:** rapid batch ticks / 120Hz swipes only replace the pending snapshot;
+///   at most one write fires per `delayNanoseconds` window, and continuous ticks can never starve it.
+/// - `saveImmediately()` flushes synchronously on pause / stop / complete / app backgrounding.
 actor PersistenceStore {
     private let fileURL: URL
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     private var pendingSaveTask: Task<Void, Never>?
     private var latestPendingState: PersistedState?
+
+    private let ioQueue = DispatchSerialQueue(label: "com.fahad.swipeclean.persistence", qos: .utility)
+
+    nonisolated var unownedExecutor: UnownedSerialExecutor {
+        ioQueue.asUnownedSerialExecutor()
+    }
 
     init(filename: String = "swipeclean_state.json") {
         let documentsURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -208,7 +219,8 @@ actor PersistenceStore {
 
     func scheduleSave(_ state: PersistedState, delayNanoseconds: UInt64 = 300_000_000) {
         latestPendingState = state
-        pendingSaveTask?.cancel()
+        // Trailing-edge coalescing: a write is already armed and will pick up this newest snapshot.
+        guard pendingSaveTask == nil else { return }
         pendingSaveTask = Task {
             do {
                 try await Task.sleep(nanoseconds: delayNanoseconds)
@@ -216,6 +228,7 @@ actor PersistenceStore {
                 return
             }
             guard !Task.isCancelled else { return }
+            self.pendingSaveTask = nil
             self.writePendingIfNeeded()
         }
     }

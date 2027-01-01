@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Observation
+import os
 import Photos
 import UIKit
 
@@ -523,6 +524,65 @@ actor BatchQueuePersistenceStore {
     }
 }
 
+// MARK: - Throttled Item Progress (≈20 Hz Main-Actor Coalescing)
+
+/// Fine-grained sub-stage of the item currently being processed. Carried from background compressor
+/// callbacks to `@MainActor` as a tiny `Sendable` value; the localized label is resolved on the main actor.
+enum BatchItemProgressStage: UInt8, Sendable {
+    case videoDownloading
+    case videoTranscoding
+    case screenRecordingTranscoding
+    case videoSaving
+    case photoDownloading
+    case photoEncoding
+    case photoSaving
+}
+
+/// Lock-protected, `Sendable` coalescing gate evaluated directly on the compressor's background callback
+/// thread, so dropped ticks never even hop onto `@MainActor`.
+///
+/// Emits when at least `minInterval` (50 ms → max ~20 Hz) has elapsed OR progress jumped by ≥ 1%,
+/// and ALWAYS emits stage transitions plus the `0.0` / `1.0` boundaries. Sub-0.1% wiggles are dropped.
+final class BatchProgressThrottle: Sendable {
+    private struct GateState: Sendable {
+        var lastEmitUptime: TimeInterval = -.infinity
+        var lastValue: Double = -1
+        var lastStage: UInt8 = .max
+    }
+
+    private let gate = OSAllocatedUnfairLock(initialState: GateState())
+    private let minInterval: TimeInterval
+
+    init(minInterval: TimeInterval = 0.05) {
+        self.minInterval = minInterval
+    }
+
+    func shouldEmit(_ value: Double, stage: BatchItemProgressStage) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        let clamped = min(max(value, 0), 1)
+        let stageRaw = stage.rawValue
+        let interval = minInterval
+        return gate.withLock { state in
+            let delta = abs(clamped - state.lastValue)
+            let stageChanged = stageRaw != state.lastStage
+            let isBoundary = (clamped <= 0 || clamped >= 1) && delta > 0
+            let isVisibleStep = delta >= 0.001
+                && ((now - state.lastEmitUptime) >= interval || delta >= 0.01)
+            guard stageChanged || isBoundary || isVisibleStep else { return false }
+            state.lastEmitUptime = now
+            state.lastValue = clamped
+            state.lastStage = stageRaw
+            return true
+        }
+    }
+}
+
+/// Hands a `PHAsset` (immutable, thread-safe model object) to a detached utility task for
+/// `PHAssetResource` queries so they never block `@MainActor` between batch items.
+private struct BatchAssetBox: @unchecked Sendable {
+    let asset: PHAsset
+}
+
 // MARK: - Shared Crash-Proof Batch Execution Engine
 
 /// Single-source-of-truth `@MainActor @Observable` batch & wave execution engine.
@@ -775,7 +835,7 @@ final class ChunkedBatchEngine {
     func resumeCurrentBatchIfPaused() {
         guard isPaused, let batchID = activeBatchID, currentIndex < orderedAssetIDs.count else {
             // Try loading persisted interrupted queue from disk if engine is idle
-            if phase == .idle, let store = libraryStore {
+            if phase == .idle, libraryStore != nil {
                 Task { @MainActor in
                     if let saved = await queuePersistence.load() {
                         beginExecution(from: saved, isFreshStart: false)
@@ -1081,8 +1141,11 @@ final class ChunkedBatchEngine {
 
             let isVideo = (asset.mediaType == .video)
             let cachedMeta = libraryStore?.cachedMetadata(for: nextID)
-            let knownBytes = cachedMeta?.fileSizeBytes ?? LibraryIndexEngine.computeAssetByteSize(asset)
-            let isScreenRec = libraryStore?.isScreenRecording(asset) ?? false
+            // Cache-first; any `PHAssetResource` size / filename probe runs off `@MainActor`.
+            let itemFacts = await resolveItemFacts(for: asset, isVideo: isVideo, cachedMeta: cachedMeta)
+            let knownBytes = itemFacts.bytes
+            let isScreenRec = itemFacts.isScreenRecording
+            if Task.isCancelled || stopMode != .none || activeRunToken != runToken { break }
             let resTag = cachedMeta?.resolutionTag ?? (isVideo ? L10n.pick("Video", ar: "فيديو") : L10n.pick("Photo", ar: "صورة"))
             let itemCategory: StorageCategory = {
                 if isScreenRec { return .screenRecordings }
@@ -1184,6 +1247,8 @@ final class ChunkedBatchEngine {
 
             var itemWasActuallyEncoded = false
             var itemOriginalIDAppended: String? = nil
+            let progressGate = BatchProgressThrottle()
+            let itemIndex = currentIndex
 
             do {
                 let record: PersistedBatchRecord
@@ -1198,22 +1263,23 @@ final class ChunkedBatchEngine {
                         transcodeQoS: videoQoS,
                         cancellation: handle
                     ) { [weak self] progress in
+                        let value: Double
+                        let stage: BatchItemProgressStage
+                        switch progress {
+                        case .downloadingFromCloud(let p):
+                            value = p * 0.40
+                            stage = .videoDownloading
+                        case .transcoding(let p):
+                            value = 0.40 + p * 0.56
+                            stage = isScreenRec ? .screenRecordingTranscoding : .videoTranscoding
+                        case .savingToLibrary:
+                            value = 0.98
+                            stage = .videoSaving
+                        }
+                        // Coalesce on the callback thread: dropped ticks never hop onto @MainActor.
+                        guard progressGate.shouldEmit(value, stage: stage) else { return }
                         Task { @MainActor [weak self] in
-                            guard let self, self.isRunning else { return }
-                            switch progress {
-                            case .downloadingFromCloud(let p):
-                                self.currentPhaseLabel = L10n.pick("Downloading video from iCloud…", ar: "جارٍ تنزيل الفيديو من iCloud…")
-                                self.currentItemProgress = p * 0.40
-                            case .transcoding(let p):
-                                self.currentPhaseLabel = isScreenRec
-                                    ? L10n.pick("Shrinking Screen Recording…", ar: "جارٍ ضغط تسجيل الشاشة…")
-                                    : L10n.pick("Shrinking Video (HEVC)…", ar: "جارٍ ضغط الفيديو (HEVC)…")
-                                self.currentItemProgress = 0.40 + p * 0.56
-                            case .savingToLibrary:
-                                self.currentPhaseLabel = L10n.pick("Saving copy & preserving albums…", ar: "جارٍ حفظ النسخة والألبومات…")
-                                self.currentItemProgress = 0.98
-                            }
-                            self.updateBackgroundLiveActivity(forceTitleUpdate: false)
+                            self?.applyThrottledItemProgress(value, stage: stage, itemIndex: itemIndex, runToken: runToken)
                         }
                     }
 
@@ -1271,20 +1337,22 @@ final class ChunkedBatchEngine {
                         encodePriority: photoPriority,
                         cancellation: handle
                     ) { [weak self] progress in
+                        let value: Double
+                        let stage: BatchItemProgressStage
+                        switch progress {
+                        case .downloadingFromCloud(let p):
+                            value = p * 0.50
+                            stage = .photoDownloading
+                        case .encoding:
+                            value = 0.74
+                            stage = .photoEncoding
+                        case .savingToLibrary:
+                            value = 0.96
+                            stage = .photoSaving
+                        }
+                        guard progressGate.shouldEmit(value, stage: stage) else { return }
                         Task { @MainActor [weak self] in
-                            guard let self, self.isRunning else { return }
-                            switch progress {
-                            case .downloadingFromCloud(let p):
-                                self.currentPhaseLabel = L10n.pick("Downloading photo from iCloud…", ar: "جارٍ تنزيل الصورة من iCloud…")
-                                self.currentItemProgress = p * 0.50
-                            case .encoding:
-                                self.currentPhaseLabel = L10n.pick("Encoding Display-P3 HEIC…", ar: "جارٍ ضغط الصورة بصيغة HEIC…")
-                                self.currentItemProgress = 0.74
-                            case .savingToLibrary:
-                                self.currentPhaseLabel = L10n.pick("Saving HEIC & organizing albums…", ar: "جارٍ حفظ الصورة والألبومات…")
-                                self.currentItemProgress = 0.96
-                            }
-                            self.updateBackgroundLiveActivity(forceTitleUpdate: false)
+                            self?.applyThrottledItemProgress(value, stage: stage, itemIndex: itemIndex, runToken: runToken)
                         }
                     }
 
@@ -1693,6 +1761,78 @@ final class ChunkedBatchEngine {
     }
 
     // MARK: - Helpers
+
+    /// Applies a pre-throttled (≤ ~20 Hz) compressor progress tick on `@MainActor`.
+    /// Stale hops from a previous item / superseded run are dropped, progress only moves forward within
+    /// an item, and the phase label is written only when it actually changes (avoids redundant
+    /// `@Observable` invalidations of the runner labels).
+    private func applyThrottledItemProgress(
+        _ value: Double,
+        stage: BatchItemProgressStage,
+        itemIndex: Int,
+        runToken: UUID
+    ) {
+        guard isRunning, activeRunToken == runToken, currentIndex == itemIndex else { return }
+        let label = phaseLabel(for: stage)
+        if currentPhaseLabel != label {
+            currentPhaseLabel = label
+        }
+        let clamped = min(max(value, 0), 1)
+        if clamped > currentItemProgress {
+            currentItemProgress = clamped
+        }
+        updateBackgroundLiveActivity(forceTitleUpdate: false)
+    }
+
+    private func phaseLabel(for stage: BatchItemProgressStage) -> String {
+        switch stage {
+        case .videoDownloading:
+            return L10n.pick("Downloading video from iCloud…", ar: "جارٍ تنزيل الفيديو من iCloud…")
+        case .videoTranscoding:
+            return L10n.pick("Shrinking Video (HEVC)…", ar: "جارٍ ضغط الفيديو (HEVC)…")
+        case .screenRecordingTranscoding:
+            return L10n.pick("Shrinking Screen Recording…", ar: "جارٍ ضغط تسجيل الشاشة…")
+        case .videoSaving:
+            return L10n.pick("Saving copy & preserving albums…", ar: "جارٍ حفظ النسخة والألبومات…")
+        case .photoDownloading:
+            return L10n.pick("Downloading photo from iCloud…", ar: "جارٍ تنزيل الصورة من iCloud…")
+        case .photoEncoding:
+            return L10n.pick("Encoding Display-P3 HEIC…", ar: "جارٍ ضغط الصورة بصيغة HEIC…")
+        case .photoSaving:
+            return L10n.pick("Saving HEIC & organizing albums…", ar: "جارٍ حفظ الصورة والألبومات…")
+        }
+    }
+
+    /// Resolves the item's byte size and Screen Recording flag cache-first. Only on a cache miss does it
+    /// query `PHAssetResource` — and then strictly on a detached utility task, never on `@MainActor`.
+    private func resolveItemFacts(
+        for asset: PHAsset,
+        isVideo: Bool,
+        cachedMeta: AssetMetadataRecord?
+    ) async -> (bytes: Int64, isScreenRecording: Bool) {
+        let cachedBytes: Int64? = cachedMeta.map { $0.fileSizeBytes }
+        let cachedScreenRec: Bool? = {
+            if let cachedMeta, cachedMeta.isEnriched { return cachedMeta.isScreenRecording }
+            if !isVideo { return false }
+            if libraryStore?.screenRecordingIDsSnapshot().contains(asset.localIdentifier) == true { return true }
+            return nil
+        }()
+
+        if let cachedBytes, let cachedScreenRec {
+            return (cachedBytes, cachedScreenRec)
+        }
+
+        let box = BatchAssetBox(asset: asset)
+        let needsBytes = (cachedBytes == nil)
+        let needsScreenRecProbe = (cachedScreenRec == nil)
+        let probed = await Task.detached(priority: .utility) { () -> (bytes: Int64, isScreenRecording: Bool) in
+            let bytes = needsBytes ? LibraryIndexEngine.computeAssetByteSize(box.asset) : 0
+            let screenRec = needsScreenRecProbe ? LibraryIndexEngine.isScreenRecordingAsset(box.asset) : false
+            return (bytes, screenRec)
+        }.value
+
+        return (cachedBytes ?? probed.bytes, cachedScreenRec ?? probed.isScreenRecording)
+    }
 
     private func appendRecentRecord(_ record: PersistedBatchRecord) {
         recentRecords.append(record)

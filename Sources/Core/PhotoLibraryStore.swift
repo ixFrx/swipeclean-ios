@@ -1203,6 +1203,12 @@ final class PhotoLibraryStore {
         compressedOutputAssetIDs
     }
 
+    /// O(1) copy-on-write snapshot of known Screen Recording smart-album IDs (lets the batch engine
+    /// decide on `@MainActor` whether a `PHAssetResource` filename probe is needed at all).
+    func screenRecordingIDsSnapshot() -> Set<String> {
+        screenRecordingIDs
+    }
+
     func isScreenRecording(_ asset: PHAsset) -> Bool {
         if let rec = metadataByID[asset.localIdentifier], rec.isEnriched {
             return rec.isScreenRecording
