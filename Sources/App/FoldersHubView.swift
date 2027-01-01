@@ -9,6 +9,7 @@ import SwiftUI
 struct FoldersHubView: View {
     let libraryStore: PhotoLibraryStore
 
+    @EnvironmentObject private var languageManager: AppLanguageManager
     @State private var searchText: String = ""
     @State private var albums: [FolderAlbumRow] = []
     @State private var cachedCities: [String] = []
@@ -34,7 +35,12 @@ struct FoldersHubView: View {
             let count = libraryStore.count(for: bucket.bucketKind)
             guard count > 0 else { return false }
             if !query.isEmpty {
-                return bucket.title.lowercased().contains(query) || bucket.subtitle.lowercased().contains(query)
+                let localizedTitle = L10n.localizeBucketTitle(bucket.title).lowercased()
+                let localizedSub = L10n.t(bucket.subtitle).lowercased()
+                return bucket.title.lowercased().contains(query)
+                    || bucket.subtitle.lowercased().contains(query)
+                    || localizedTitle.contains(query)
+                    || localizedSub.contains(query)
             }
             return true
         }
@@ -46,6 +52,7 @@ struct FoldersHubView: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         NavigationStack {
             ZStack {
                 OLEDTheme.canvas.ignoresSafeArea()
@@ -66,7 +73,7 @@ struct FoldersHubView: View {
                             specialMediaTypesSection
                         }
 
-                        if query.isEmpty || "heavy days places saved downloaded junk".contains(query) {
+                        if query.isEmpty || "heavy days places saved downloaded junk الأيام الأثقل المواقع الأماكن المحفوظة".contains(query) {
                             smartFindsSection
                         }
                     }
@@ -78,10 +85,10 @@ struct FoldersHubView: View {
                     await loadFoldersData()
                 }
             }
-            .navigationTitle("Folders")
+            .navigationTitle(L10n.t("Folders"))
             .navigationBarTitleDisplayMode(.large)
             .toolbarBackground(Color.black, for: .navigationBar)
-            .searchable(text: $searchText, prompt: "Search albums, years, or cities...")
+            .searchable(text: $searchText, prompt: L10n.pick("Search albums, years, or cities...", ar: "ابحث في الألبومات أو السنوات أو المدن…"))
             .withAppRouteDestinations(libraryStore: libraryStore)
             // Load once on first appearance (never overwrite active list mid-navigation on libraryChangeRevision!)
             .task {
@@ -100,13 +107,13 @@ struct FoldersHubView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Apps & Albums")
+                Text(L10n.t("Apps & Albums"))
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.white)
                 Spacer()
                 if filteredAlbums.count > 6 && query.isEmpty {
                     NavigationLink(value: AppRoute.appsAlbums) {
-                        Text("See All (\(filteredAlbums.count))")
+                        Text(L10n.pick("See All (\(L10n.num(filteredAlbums.count)))", ar: "عرض الكل (\(L10n.num(filteredAlbums.count)))"))
                             .font(.caption.weight(.bold))
                             .foregroundStyle(OLEDTheme.cyanAccent)
                     }
@@ -118,7 +125,7 @@ struct FoldersHubView: View {
             if isLoadingAlbums && albums.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small).tint(.white.opacity(0.6))
-                    Text("Loading albums…")
+                    Text(L10n.pick("Loading albums…", ar: "جارٍ تحميل الألبومات…"))
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.56))
                 }
@@ -126,7 +133,9 @@ struct FoldersHubView: View {
                 .padding(.vertical, 20)
                 .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             } else if visibleAlbums.isEmpty {
-                Text(query.isEmpty ? "No app or custom albums found." : "No albums match \"\(searchText)\".")
+                Text(query.isEmpty
+                    ? L10n.pick("No app or custom albums found.", ar: "لم يتم العثور على ألبومات تطبيقات أو ألبومات خاصة.")
+                    : L10n.pick("No albums match \"\(searchText)\".", ar: "لا توجد ألبومات مطابقة لـ «\(searchText)»."))
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.52))
                     .padding(16)
@@ -152,7 +161,7 @@ struct FoldersHubView: View {
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.white)
                                         .lineLimit(1)
-                                    Text("\(album.count.formatted()) \(album.count == 1 ? "item" : "items")")
+                                    Text(L10n.countItems(album.count))
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(.white.opacity(0.55))
                                 }
@@ -163,7 +172,7 @@ struct FoldersHubView: View {
                                     SniperMiniThumbnail(assetID: coverID, side: 36, cornerRadius: 8)
                                 }
 
-                                Image(systemName: "chevron.right")
+                                Image(systemName: "chevron.forward")
                                     .font(.caption.weight(.bold))
                                     .foregroundStyle(.white.opacity(0.28))
                             }
@@ -182,11 +191,11 @@ struct FoldersHubView: View {
                         Divider().background(Color.white.opacity(0.08))
                         NavigationLink(value: AppRoute.appsAlbums) {
                             HStack {
-                                Text("View All \(filteredAlbums.count) Albums")
+                                Text(L10n.pick("View All \(L10n.num(filteredAlbums.count)) Albums", ar: "عرض كل الألبومات (\(L10n.num(filteredAlbums.count)))"))
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(OLEDTheme.cyanAccent)
                                 Spacer()
-                                Image(systemName: "chevron.right")
+                                Image(systemName: "chevron.forward")
                                     .font(.caption.weight(.bold))
                                     .foregroundStyle(OLEDTheme.cyanAccent.opacity(0.75))
                             }
@@ -207,7 +216,7 @@ struct FoldersHubView: View {
 
     private var byYearSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("By Year")
+            Text(L10n.t("By Year"))
                 .font(.headline.weight(.bold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 2)
@@ -222,10 +231,10 @@ struct FoldersHubView: View {
                         )
                         NavigationLink(value: AppRoute.bucket(bucket)) {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(String(summary.year))
+                                Text(L10n.year(summary.year))
                                     .font(.headline.weight(.heavy).monospacedDigit())
                                     .foregroundStyle(.white)
-                                Text("\(summary.itemCount.formatted()) items")
+                                Text(L10n.countItems(summary.itemCount))
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.white.opacity(0.58))
                                 if summary.totalBytes > 0 {
@@ -251,7 +260,7 @@ struct FoldersHubView: View {
 
     private var specialMediaTypesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Special Media Types")
+            Text(L10n.t("Special Media Types"))
                 .font(.headline.weight(.bold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 2)
@@ -270,18 +279,18 @@ struct FoldersHubView: View {
                                     .foregroundStyle(bucket.accentColor)
                             }
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(bucket.title)
+                                Text(L10n.localizeBucketTitle(bucket.title))
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white)
-                                Text(bucket.subtitle)
+                                Text(L10n.t(bucket.subtitle))
                                     .font(.caption)
                                     .foregroundStyle(.white.opacity(0.52))
                             }
                             Spacer()
-                            Text(count.formatted())
+                            Text(L10n.num(count))
                                 .font(.caption.weight(.bold).monospacedDigit())
                                 .foregroundStyle(.white.opacity(0.72))
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.forward")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(.white.opacity(0.28))
                         }
@@ -305,7 +314,7 @@ struct FoldersHubView: View {
 
     private var smartFindsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Smart Finds")
+            Text(L10n.t("Smart Finds"))
                 .font(.headline.weight(.bold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 2)
@@ -313,8 +322,8 @@ struct FoldersHubView: View {
             VStack(spacing: 0) {
                 NavigationLink(value: AppRoute.heavyDays) {
                     smartFindRow(
-                        title: "Heavy Days",
-                        subtitle: "Days with the most photos and videos",
+                        title: L10n.t("Heavy Days"),
+                        subtitle: L10n.pick("Days with the most photos and videos", ar: "الأيام التي تحتوي على أكبر عدد من الصور والفيديوهات"),
                         icon: "flame.fill",
                         accent: OLEDTheme.coralAccent
                     )
@@ -324,8 +333,8 @@ struct FoldersHubView: View {
 
                 NavigationLink(value: AppRoute.places) {
                     smartFindRow(
-                        title: "Places",
-                        subtitle: "Photos and videos grouped by city",
+                        title: L10n.t("Places Sniper"),
+                        subtitle: L10n.pick("Photos and videos grouped by city", ar: "الصور والفيديوهات مجمّعة حسب المدينة"),
                         icon: "mappin.and.ellipse",
                         accent: OLEDTheme.emeraldAccent
                     )
@@ -335,8 +344,8 @@ struct FoldersHubView: View {
 
                 NavigationLink(value: AppRoute.savedJunk) {
                     smartFindRow(
-                        title: "Saved & Downloaded",
-                        subtitle: "Memes and saved files without camera location",
+                        title: L10n.pick("Saved & Downloaded", ar: "المحفوظة والمنزّلة"),
+                        subtitle: L10n.pick("Memes and saved files without camera location", ar: "صور محفوظة وميمز بدون بيانات كاميرا"),
                         icon: "arrow.down.circle.fill",
                         accent: OLEDTheme.amberAccent
                     )
@@ -349,7 +358,7 @@ struct FoldersHubView: View {
 
     private var matchingCitiesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Matching Places")
+            Text(L10n.pick("Matching Places", ar: "الأماكن المطابقة"))
                 .font(.headline.weight(.bold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 2)
@@ -363,7 +372,7 @@ struct FoldersHubView: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
                     Spacer()
-                    Text("Open Places")
+                    Text(L10n.pick("Open Places", ar: "عرض الأماكن"))
                         .font(.caption.weight(.bold))
                         .foregroundStyle(OLEDTheme.cyanAccent)
                 }
@@ -395,7 +404,7 @@ struct FoldersHubView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 6)
-            Image(systemName: "chevron.right")
+            Image(systemName: "chevron.forward")
                 .font(.caption.weight(.bold))
                 .foregroundStyle(.white.opacity(0.28))
         }

@@ -12,21 +12,21 @@ enum SortOrder: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var title: String {
         switch self {
-        case .newestFirst: return "Newest First"
-        case .oldestFirst: return "Oldest First"
-        case .largestFirst: return "Largest First"
-        case .smallestFirst: return "Smallest First"
-        case .randomized: return "Randomize (Shuffle)"
+        case .newestFirst: return L10n.t("Newest First")
+        case .oldestFirst: return L10n.t("Oldest First")
+        case .largestFirst: return L10n.t("Largest First")
+        case .smallestFirst: return L10n.t("Smallest First")
+        case .randomized: return L10n.pick("Randomize (Shuffle)", ar: "عشوائي (خلط)")
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .newestFirst: return "Newest"
-        case .oldestFirst: return "Oldest"
-        case .largestFirst: return "Largest"
-        case .smallestFirst: return "Smallest"
-        case .randomized: return "Shuffle"
+        case .newestFirst: return L10n.t("Newest")
+        case .oldestFirst: return L10n.t("Oldest")
+        case .largestFirst: return L10n.t("Largest")
+        case .smallestFirst: return L10n.t("Smallest")
+        case .randomized: return L10n.t("Shuffle")
         }
     }
 
@@ -92,23 +92,23 @@ enum TimeFilter: Equatable, Hashable, Sendable {
 
     var chipTitle: String {
         switch self {
-        case .allTime: return "All Time"
-        case .thisMonth: return "This Month"
-        case .onThisDay: return "On This Day"
-        case .throwback: return "3+ Yrs Ago"
-        case .year(let year): return String(year)
-        case .yearMonth(let year, let month): return "\(Self.shortMonthName(month)) \(String(year))"
+        case .allTime: return L10n.t("All Time")
+        case .thisMonth: return L10n.t("This Month")
+        case .onThisDay: return L10n.t("On This Day")
+        case .throwback: return L10n.pick("3+ Yrs Ago", ar: "قبل 3+ سنوات")
+        case .year(let year): return L10n.year(year)
+        case .yearMonth(let year, let month): return "\(Self.shortMonthName(month)) \(L10n.year(year))"
         }
     }
 
     var accessibilityTitle: String {
         switch self {
-        case .allTime: return "All Time"
-        case .thisMonth: return "This Month"
-        case .onThisDay: return "On This Day across previous years"
-        case .throwback: return "Throwback, 3 or more years ago"
-        case .year(let year): return "Year \(String(year))"
-        case .yearMonth(let year, let month): return "\(Self.fullMonthName(month)) \(String(year))"
+        case .allTime: return L10n.t("All Time")
+        case .thisMonth: return L10n.t("This Month")
+        case .onThisDay: return L10n.pick("On This Day across previous years", ar: "في مثل هذا اليوم عبر السنوات السابقة")
+        case .throwback: return L10n.pick("Throwback, 3 or more years ago", ar: "ذكريات قبل 3 سنوات أو أكثر")
+        case .year(let year): return L10n.pick("Year \(L10n.year(year))", ar: "سنة \(L10n.year(year))")
+        case .yearMonth(let year, let month): return "\(Self.fullMonthName(month)) \(L10n.year(year))"
         }
     }
 
@@ -197,15 +197,11 @@ enum TimeFilter: Equatable, Hashable, Sendable {
     }
 
     static func shortMonthName(_ month: Int) -> String {
-        let symbols = Calendar.current.shortMonthSymbols
-        guard month >= 1 && month <= symbols.count else { return "M\(month)" }
-        return symbols[month - 1]
+        L10n.shortMonthName(month)
     }
 
     static func fullMonthName(_ month: Int) -> String {
-        let symbols = Calendar.current.monthSymbols
-        guard month >= 1 && month <= symbols.count else { return "Month \(month)" }
-        return symbols[month - 1]
+        L10n.fullMonthName(month)
     }
 }
 
@@ -238,35 +234,53 @@ struct TimeMachineIndex: Sendable {
 }
 
 /// Shared human-readable byte and duration formatting utilities.
+/// Strictly emits clean Western Latin numerals (`0–9`) and standard technical units (`B`, `KB`, `MB`, `GB`)
+/// via `en_US_POSIX` so numbers NEVER render as Arabic-Indic numerals or break RTL layouts.
 enum ByteSizeFormatter {
+    private static let posix = Locale(identifier: "en_US_POSIX")
+
     static func format(_ bytes: Int64) -> String {
         guard bytes > 0 else { return "0 MB" }
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        formatter.allowedUnits = bytes >= 1_000_000_000 ? [.useGB] : [.useMB, .useKB, .useBytes]
-        formatter.includesUnit = true
-        formatter.isAdaptive = true
-        return formatter.string(fromByteCount: bytes)
+        if bytes >= 1_000_000_000_000 {
+            let tb = Double(bytes) / 1_000_000_000_000.0
+            return String(format: "%.2f TB", locale: posix, tb)
+        }
+        if bytes >= 1_000_000_000 {
+            let gb = Double(bytes) / 1_000_000_000.0
+            if gb >= 100 {
+                return String(format: "%.1f GB", locale: posix, gb)
+            } else if gb >= 10 {
+                return String(format: "%.1f GB", locale: posix, gb)
+            } else {
+                return String(format: "%.2f GB", locale: posix, gb)
+            }
+        }
+        if bytes >= 1_000_000 {
+            let mb = Double(bytes) / 1_000_000.0
+            if mb >= 100 {
+                return String(format: "%.0f MB", locale: posix, mb)
+            }
+            return String(format: "%.1f MB", locale: posix, mb)
+        }
+        if bytes >= 1_000 {
+            let kb = Double(bytes) / 1_000.0
+            return String(format: "%.0f KB", locale: posix, kb)
+        }
+        return "\(bytes) B"
     }
 
     static func formatHero(_ bytes: Int64) -> String {
-        guard bytes > 0 else { return "0 MB" }
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        formatter.allowedUnits = [.useGB, .useMB, .useKB]
-        formatter.includesUnit = true
-        formatter.isAdaptive = true
-        return formatter.string(fromByteCount: bytes)
+        format(bytes)
     }
 
     static func formatGigabytes(_ bytes: Int64) -> String {
         let gb = Double(max(0, bytes)) / 1_000_000_000.0
         if gb >= 100 {
-            return String(format: "%.0f GB", gb)
+            return String(format: "%.0f GB", locale: posix, gb)
         } else if gb >= 10 {
-            return String(format: "%.1f GB", gb)
+            return String(format: "%.1f GB", locale: posix, gb)
         } else if gb >= 0.1 {
-            return String(format: "%.2f GB", gb)
+            return String(format: "%.2f GB", locale: posix, gb)
         }
         return format(bytes)
     }
@@ -278,8 +292,8 @@ enum ByteSizeFormatter {
         let minutes = (totalSeconds % 3600) / 60
         let seconds = totalSeconds % 60
         if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+            return String(format: "%d:%02d:%02d", locale: posix, hours, minutes, seconds)
         }
-        return String(format: "%d:%02d", minutes, seconds)
+        return String(format: "%d:%02d", locale: posix, minutes, seconds)
     }
 }

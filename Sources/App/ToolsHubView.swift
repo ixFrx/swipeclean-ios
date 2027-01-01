@@ -7,6 +7,7 @@ import SwiftUI
 struct ToolsHubView: View {
     let libraryStore: PhotoLibraryStore
 
+    @EnvironmentObject private var languageManager: AppLanguageManager
     @State private var showTrashSheet = false
     @State private var showSettingsSheet = false
     @State private var showProtectedSheet = false
@@ -19,6 +20,7 @@ struct ToolsHubView: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         NavigationStack {
             ZStack {
                 OLEDTheme.canvas.ignoresSafeArea()
@@ -27,9 +29,9 @@ struct ToolsHubView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         // Smart Clutter Radars (Review-First, Zero Auto-Delete)
                         HStack(alignment: .center) {
-                            Text("SMART CLUTTER RADARS")
+                            Text(L10n.pick("SMART CLUTTER RADARS", ar: "الرادارات الذكية"))
                                 .font(.caption2.weight(.bold))
-                                .tracking(0.8)
+                                .tracking(L10n.isArabic ? 0 : 0.8)
                                 .foregroundStyle(.white.opacity(0.55))
                             Spacer()
                             Button {
@@ -39,8 +41,13 @@ struct ToolsHubView: View {
                                 HStack(spacing: 5) {
                                     Image(systemName: "lock.shield.fill")
                                         .font(.caption2.weight(.bold))
-                                    Text("Protected Items (\(libraryStore.protectedAssetIDs.count))")
+                                    Text(L10n.pick(
+                                        "Protected Items (\(L10n.num(libraryStore.protectedAssetIDs.count)))",
+                                        ar: "محمي (\(L10n.num(libraryStore.protectedAssetIDs.count)))"
+                                    ))
                                         .font(.caption2.weight(.bold).monospacedDigit())
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
                                 }
                                 .foregroundStyle(OLEDTheme.emeraldAccent)
                                 .padding(.horizontal, 10)
@@ -53,9 +60,12 @@ struct ToolsHubView: View {
 
                         NavigationLink(value: AppRoute.studyClutterRadar) {
                             toolFeatureCard(
-                                title: "Study & LMS Clutter Radar",
-                                subtitle: "Find Madrasati, Moodle, Blackboard, Arabic & English notes, slides, and study recordings grouped by similarity.",
-                                badge: "Arabic & English OCR",
+                                title: L10n.t("Study & LMS Clutter Radar"),
+                                subtitle: L10n.pick(
+                                    "Find Madrasati, Moodle, Blackboard, Arabic & English notes, slides, and study recordings grouped by similarity.",
+                                    ar: "رصد لقطات مدرستي ومودل وبلاكبورد والملخصات والشرائح وتسجيلات الدروس مجمّعة تلقائياً."
+                                ),
+                                badge: L10n.pick("Arabic & English OCR", ar: "قراءة نص عربي وإنجليزي"),
                                 icon: "graduationcap.fill",
                                 accent: OLEDTheme.emeraldAccent
                             )
@@ -64,9 +74,12 @@ struct ToolsHubView: View {
 
                         NavigationLink(value: AppRoute.staticVideoRadar) {
                             toolFeatureCard(
-                                title: "Static-Background Video Radar",
-                                subtitle: "Spot long music/lyric cover videos and static lecture recordings with instant 3-frame Start • Mid • End filmstrips.",
-                                badge: "3-Frame Filmstrip",
+                                title: L10n.t("Static-Background Video Radar"),
+                                subtitle: L10n.pick(
+                                    "Spot long music/lyric cover videos and static lecture recordings with instant 3-frame Start • Mid • End filmstrips.",
+                                    ar: "اكتشف فيديوهات الخلفية الثابتة والمحاضرات الطويلة مع معاينة فورية لـ 3 لقطات (بداية • منتصف • نهاية)."
+                                ),
+                                badge: L10n.pick("3-Frame Filmstrip", ar: "معاينة 3 لقطات"),
                                 icon: "film.stack.fill",
                                 accent: OLEDTheme.violetAccent
                             )
@@ -75,28 +88,34 @@ struct ToolsHubView: View {
 
                         NavigationLink(value: AppRoute.junkPhotoRadar) {
                             toolFeatureCard(
-                                title: "Junk & Utility Photo Radar",
-                                subtitle: "Surface pitch-black pocket shots, heavily blurred photos, and clutter receipts/documents on-device.",
-                                badge: "Blurry, Dark & Docs",
+                                title: L10n.t("Junk & Utility Radar"),
+                                subtitle: L10n.pick(
+                                    "Surface pitch-black pocket shots, heavily blurred photos, and clutter receipts/documents on-device.",
+                                    ar: "رصد الصور المشوشة والمظلمة ولقطات الجيب والإيصالات والمستندات المؤقتة على جهازك فقط."
+                                ),
+                                badge: L10n.pick("Blurry, Dark & Docs", ar: "مشوشة، مظلمة وإيصالات"),
                                 icon: "wand.and.stars.inverse",
                                 accent: OLEDTheme.amberAccent
                             )
                         }
                         .buttonStyle(CardPressStyle())
 
-                        Text("POWER UTILITIES")
+                        Text(L10n.pick("POWER UTILITIES", ar: "أدوات التخزين والتنظيف"))
                             .font(.caption2.weight(.bold))
-                            .tracking(0.8)
+                            .tracking(L10n.isArabic ? 0 : 0.8)
                             .foregroundStyle(.white.opacity(0.55))
                             .padding(.horizontal, 4)
                             .padding(.top, 8)
 
                         NavigationLink(value: AppRoute.storageCommandCenter) {
                             toolFeatureCard(
-                                title: "Storage & Bloat Report",
+                                title: L10n.pick("Storage & Bloat Report", ar: "تقرير التخزين والمساحة"),
                                 subtitle: storageReportSubtitle,
                                 badge: totalEstimatedReclaimable > 50_000_000
-                                    ? "~\(ByteSizeFormatter.formatGigabytes(totalEstimatedReclaimable)) waiting"
+                                    ? L10n.pick(
+                                        "~\(ByteSizeFormatter.formatGigabytes(totalEstimatedReclaimable)) waiting",
+                                        ar: "~\(ByteSizeFormatter.formatGigabytes(totalEstimatedReclaimable)) قابلة للتوفير"
+                                    )
                                     : nil,
                                 icon: "chart.xyaxis.line",
                                 accent: OLEDTheme.emeraldAccent
@@ -106,9 +125,12 @@ struct ToolsHubView: View {
 
                         NavigationLink(value: AppRoute.similarShots) {
                             toolFeatureCard(
-                                title: "Similar Shot Triage",
-                                subtitle: "Group consecutive ±60s burst & similar shots with Best Shot ranking and synchronized pinch-to-zoom comparison.",
-                                badge: "Sync Zoom Compare",
+                                title: L10n.t("Similar Shots"),
+                                subtitle: L10n.pick(
+                                    "Group consecutive ±60s burst & similar shots with Best Shot ranking and synchronized pinch-to-zoom comparison.",
+                                    ar: "تجميع الصور المتشابهة المتتالية مع ترشيح أفضل لقطة ومقارنة بالتكبير المتزامن."
+                                ),
+                                badge: L10n.t("Sync Zoom Compare"),
                                 icon: "rectangle.split.2x2.fill",
                                 accent: OLEDTheme.cyanAccent
                             )
@@ -117,9 +139,12 @@ struct ToolsHubView: View {
 
                         NavigationLink(value: AppRoute.duplicates) {
                             toolFeatureCard(
-                                title: "Near-Duplicate Finder",
-                                subtitle: "Find visually similar photos on-device with sharpest Best Shot badges. Nothing is auto-selected.",
-                                badge: "On-Device",
+                                title: L10n.t("Duplicates"),
+                                subtitle: L10n.pick(
+                                    "Find visually similar photos on-device with sharpest Best Shot badges. Nothing is auto-selected.",
+                                    ar: "العثور على الصور المكررة على جهازك مع تمييز أوضح لقطة، دون حذف أي شيء تلقائياً."
+                                ),
+                                badge: L10n.t("100% On-Device"),
                                 icon: "sparkles.rectangle.stack.fill",
                                 accent: OLEDTheme.cyanAccent
                             )
@@ -128,11 +153,17 @@ struct ToolsHubView: View {
 
                         NavigationLink(value: AppRoute.filesCleaner) {
                             toolFeatureCard(
-                                title: "Files Cleaner",
-                                subtitle: "Clean up large PDFs, ZIP archives, and Downloads folders from On My iPhone or iCloud Drive.",
+                                title: L10n.t("Files Cleaner"),
+                                subtitle: L10n.pick(
+                                    "Clean up large PDFs, ZIP archives, and Downloads folders from On My iPhone or iCloud Drive.",
+                                    ar: "تنظيف ملفات PDF و ZIP ومجلدات التنزيلات من جهازك أو iCloud Drive بسهولة."
+                                ),
                                 badge: libraryStore.savedFolderBookmarks.isEmpty
                                     ? nil
-                                    : "\(libraryStore.savedFolderBookmarks.count) saved",
+                                    : L10n.pick(
+                                        "\(L10n.num(libraryStore.savedFolderBookmarks.count)) saved",
+                                        ar: "\(L10n.countFolders(libraryStore.savedFolderBookmarks.count))"
+                                    ),
                                 icon: "folder.fill.badge.gearshape",
                                 accent: OLEDTheme.amberAccent
                             )
@@ -141,9 +172,12 @@ struct ToolsHubView: View {
 
                         NavigationLink(value: AppRoute.editedOriginals) {
                             toolFeatureCard(
-                                title: "Flatten Edited Originals",
-                                subtitle: "Losslessly keep your edited photos & trimmed videos while shedding oversized unedited original bundles.",
-                                badge: "Lossless",
+                                title: L10n.t("Flatten Edited Originals"),
+                                subtitle: L10n.pick(
+                                    "Losslessly keep your edited photos & trimmed videos while shedding oversized unedited original bundles.",
+                                    ar: "احتفظ بنسختك المعدّلة أو المقصوصة مع استعادة المساحة المخفية من النسخة الأصلية قبل التعديل."
+                                ),
+                                badge: L10n.pick("Lossless", ar: "بدون فقدان التعديل"),
                                 icon: "square.stack.3d.down.right.fill",
                                 accent: OLEDTheme.emeraldAccent
                             )
@@ -152,9 +186,12 @@ struct ToolsHubView: View {
 
                         NavigationLink(value: AppRoute.cacheCleaner) {
                             toolFeatureCard(
-                                title: "APFS Cache Cleaner",
-                                subtitle: "Inspect live purgeable system storage and safely trigger iOS CacheDelete with a strict 150 MB floor.",
-                                badge: "Safe Multi-Pass",
+                                title: L10n.t("Cache Cleaner"),
+                                subtitle: L10n.pick(
+                                    "Inspect live purgeable system storage and safely trigger iOS CacheDelete with a strict 150 MB floor.",
+                                    ar: "فحص الكاش المؤقت القابل للتنظيف ومسح الملفات المؤقتة بأمان تام دون المساس بصورك."
+                                ),
+                                badge: L10n.pick("Safe Multi-Pass", ar: "تنظيف آمن متعدد المراحل"),
                                 icon: "internaldrive.fill",
                                 accent: OLEDTheme.violetAccent
                             )
@@ -166,7 +203,7 @@ struct ToolsHubView: View {
                     .padding(.bottom, 32)
                 }
             }
-            .navigationTitle("Tools")
+            .navigationTitle(L10n.t("Tools"))
             .navigationBarTitleDisplayMode(.large)
             .toolbarBackground(Color.black, for: .navigationBar)
             .toolbar {
@@ -178,7 +215,7 @@ struct ToolsHubView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "trash.fill")
                                 .font(.caption2.weight(.bold))
-                            Text("\(libraryStore.trashCount)")
+                            Text(L10n.num(libraryStore.trashCount))
                                 .font(.caption.weight(.bold).monospacedDigit())
                         }
                         .foregroundStyle(libraryStore.trashCount > 0 ? .white : .white.opacity(0.65))
@@ -199,27 +236,36 @@ struct ToolsHubView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.85))
                     }
-                    .accessibilityLabel("Settings")
+                    .accessibilityLabel(L10n.t("Settings"))
                 }
             }
             .withAppRouteDestinations(libraryStore: libraryStore)
             .sheet(isPresented: $showTrashSheet) {
                 TrashReviewSheet(libraryStore: libraryStore)
+                    .applyAppLanguage()
             }
             .sheet(isPresented: $showSettingsSheet) {
                 SettingsView(libraryStore: libraryStore)
+                    .applyAppLanguage()
             }
             .sheet(isPresented: $showProtectedSheet) {
                 ProtectedItemsSheet(libraryStore: libraryStore)
+                    .applyAppLanguage()
             }
         }
     }
 
     private var storageReportSubtitle: String {
         if libraryStore.totalIndexedLibraryBytes > 0 {
-            return "Track your \(ByteSizeFormatter.formatGigabytes(libraryStore.totalIndexedLibraryBytes)) library footprint, savings by type, and biggest space-saving targets."
+            return L10n.pick(
+                "Track your \(ByteSizeFormatter.formatGigabytes(libraryStore.totalIndexedLibraryBytes)) library footprint, savings by type, and biggest space-saving targets.",
+                ar: "تتبّع حجم مكتبتك (\(ByteSizeFormatter.formatGigabytes(libraryStore.totalIndexedLibraryBytes)))، والتوفير حسب النوع، وأكبر فرص تحرير المساحة."
+            )
         }
-        return "See verified space freed, category breakdowns, and your biggest space-saving opportunities."
+        return L10n.pick(
+            "See verified space freed, category breakdowns, and your biggest space-saving opportunities.",
+            ar: "شاهد المساحة المُوفَّرة فعلياً وتفاصيل كل فئة وأكبر فرص التوفير."
+        )
     }
 
     private func toolFeatureCard(
@@ -253,7 +299,7 @@ struct ToolsHubView: View {
 
                 Spacer(minLength: 6)
 
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.white.opacity(0.32))
             }

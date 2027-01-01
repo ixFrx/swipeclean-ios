@@ -16,9 +16,9 @@ enum StaticVideoMinDuration: Double, CaseIterable, Identifiable, Hashable, Senda
 
     var chipTitle: String {
         switch self {
-        case .sec45: return "45s+"
-        case .min1: return "1m+"
-        case .min2: return "2m+"
+        case .sec45: return L10n.pick("45s+", ar: "+45 ث")
+        case .min1: return L10n.pick("1m+", ar: "+1 د")
+        case .min2: return L10n.pick("2m+", ar: "+2 د")
         }
     }
 }
@@ -31,8 +31,8 @@ enum StaticVideoKind: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     var title: String {
         switch self {
-        case .musicOrCover: return "Music / Cover"
-        case .slidesOrLecture: return "Slides / Lectures"
+        case .musicOrCover: return L10n.pick("Music / Cover", ar: "موسيقى / أغلفة")
+        case .slidesOrLecture: return L10n.pick("Slides / Lectures", ar: "شرائح / محاضرات")
         }
     }
 
@@ -68,8 +68,13 @@ struct StaticVideoCandidate: Identifiable, Hashable, Sendable {
     let endFrameJPEG: Data?
 
     var summaryTelemetryLine: String {
-        let sizeText = fileSizeBytes > 0 ? ByteSizeFormatter.format(fileSizeBytes) : "Size pending"
-        return "\(staticScorePercent)% static • \(ByteSizeFormatter.formatDuration(duration)) • \(sizeText)"
+        let sizeText = fileSizeBytes > 0
+            ? ByteSizeFormatter.format(fileSizeBytes)
+            : L10n.pick("Size pending", ar: "الحجم قيد الحساب")
+        return L10n.pick(
+            "\(staticScorePercent)% static • \(ByteSizeFormatter.formatDuration(duration)) • \(sizeText)",
+            ar: "ثبات \(staticScorePercent)% • \(ByteSizeFormatter.formatDuration(duration)) • \(sizeText)"
+        )
     }
 }
 
@@ -196,7 +201,7 @@ enum StaticVideoRadarService {
                                 foundCount: foundItems.count,
                                 foundBytes: foundBytes,
                                 skippedCloudCount: skippedCloudCount,
-                                phaseTitle: "Analyzing video timelines…",
+                                phaseTitle: L10n.pick("Analyzing video timelines…", ar: "جارٍ تحليل الفيديوهات…"),
                                 isCoolingDown: false
                             )
                         )
@@ -326,7 +331,7 @@ enum StaticVideoRadarService {
                             foundCount: foundItems.count,
                             foundBytes: foundBytes,
                             skippedCloudCount: skippedCloudCount,
-                            phaseTitle: "Analyzing video timelines…",
+                            phaseTitle: L10n.pick("Analyzing video timelines…", ar: "جارٍ تحليل الفيديوهات…"),
                             isCoolingDown: false
                         )
                     )
@@ -340,7 +345,7 @@ enum StaticVideoRadarService {
                                     foundCount: foundItems.count,
                                     foundBytes: foundBytes,
                                     skippedCloudCount: skippedCloudCount,
-                                    phaseTitle: "Cooling down iPhone…",
+                                    phaseTitle: L10n.pick("Cooling down iPhone…", ar: "جارٍ تبريد الآيفون…"),
                                     isCoolingDown: true
                                 )
                             )

@@ -11,9 +11,9 @@ enum TrashFilterTab: String, CaseIterable, Hashable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .all: return "All"
-        case .manual: return "Manual"
-        case .shrunk: return "Shrunk"
+        case .all: return L10n.t("All")
+        case .manual: return L10n.t("Manual")
+        case .shrunk: return L10n.t("Shrunk")
         }
     }
 }
@@ -32,6 +32,7 @@ struct TrashReviewSheet: View {
     let libraryStore: PhotoLibraryStore
 
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var languageManager: AppLanguageManager
     @Namespace private var tabHighlightNamespace
 
     @State private var selectedTab: TrashFilterTab = .all
@@ -80,98 +81,146 @@ struct TrashReviewSheet: View {
         let photos = assets.filter { $0.mediaType == .image }.count
         let videos = assets.filter { $0.mediaType == .video }.count
         var parts: [String] = []
-        if photos > 0 { parts.append("\(photos) \(photos == 1 ? "photo" : "photos")") }
-        if videos > 0 { parts.append("\(videos) \(videos == 1 ? "video" : "videos")") }
+        if photos > 0 { parts.append(L10n.countPhotos(photos)) }
+        if videos > 0 { parts.append(L10n.countVideos(videos)) }
         if displayedBytes > 0 { parts.append(ByteSizeFormatter.format(displayedBytes)) }
-        return parts.isEmpty ? "No items queued" : parts.joined(separator: " · ")
+        return parts.isEmpty ? L10n.pick("No items queued", ar: "لا توجد عناصر") : parts.joined(separator: " · ")
     }
 
     private var infoHintText: String {
         switch selectedTab {
         case .shrunk:
-            return "Tap item to keep • Originals replaced by shrunk copies"
+            return L10n.pick(
+                "Tap item to keep • Originals replaced by shrunk copies",
+                ar: "اضغط على أي عنصر لإبقائه • أصول تم استبدالها بنسخ مضغوطة"
+            )
         case .all, .manual:
-            return "Tap item to keep • Purple shrinks videos"
+            return L10n.pick(
+                "Tap item to keep • Purple shrinks videos",
+                ar: "اضغط على أي عنصر لإبقائه • البنفسجي لضغط الفيديو"
+            )
         }
     }
 
     private var keepToolbarTitle: String {
         switch selectedTab {
-        case .all: return "Keep All"
-        case .manual: return "Keep Manual"
-        case .shrunk: return "Keep Shrunk"
+        case .all: return L10n.pick("Keep All", ar: "إبقاء الكل")
+        case .manual: return L10n.pick("Keep Manual", ar: "إبقاء اليدوي")
+        case .shrunk: return L10n.pick("Keep Shrunk", ar: "إبقاء الأصول")
         }
     }
 
     private var keepConfirmationTitle: String {
         let n = displayedAssets.count
-        let noun = n == 1 ? "item" : "items"
         switch selectedTab {
         case .all:
-            return "Remove all \(n.formatted()) \(noun) from Trash Queue?"
+            return L10n.pick(
+                "Remove all \(L10n.countItems(n)) from Trash Queue?",
+                ar: "إزالة كل العناصر (\(L10n.num(n))) من سلة المحذوفات؟"
+            )
         case .manual:
-            return "Remove \(n.formatted()) manual \(noun) from Trash Queue?"
+            return L10n.pick(
+                "Remove \(L10n.num(n)) manual \(n == 1 ? "item" : "items") from Trash Queue?",
+                ar: "إزالة \(L10n.num(n)) من المحذوفات اليدوية من السلة؟"
+            )
         case .shrunk:
-            return "Remove \(n.formatted()) shrunk \(n == 1 ? "original" : "originals") from Trash Queue?"
+            return L10n.pick(
+                "Remove \(L10n.countOriginals(n)) from Trash Queue?",
+                ar: "إزالة \(L10n.countOriginals(n)) مضغوطة من سلة المحذوفات؟"
+            )
         }
     }
 
     private var keepConfirmationButtonTitle: String {
         switch selectedTab {
-        case .all: return "Keep All Items"
-        case .manual: return "Keep Manual Items"
-        case .shrunk: return "Keep Shrunk Originals"
+        case .all: return L10n.pick("Keep All Items", ar: "إبقاء جميع العناصر")
+        case .manual: return L10n.pick("Keep Manual Items", ar: "إبقاء العناصر اليدوية")
+        case .shrunk: return L10n.pick("Keep Shrunk Originals", ar: "إبقاء الأصول المضغوطة")
         }
     }
 
     private var activeSweepTitle: String {
         switch selectedTab {
-        case .all: return "Sweeping Trash Queue…"
-        case .manual: return "Deleting Manual Items…"
-        case .shrunk: return "Flushing Shrunk Originals…"
+        case .all: return L10n.pick("Sweeping Trash Queue…", ar: "جارٍ تفريغ سلة المحذوفات…")
+        case .manual: return L10n.pick("Deleting Manual Items…", ar: "جارٍ حذف المختار يدوياً…")
+        case .shrunk: return L10n.pick("Flushing Shrunk Originals…", ar: "جارٍ حذف الأصول المضغوطة…")
         }
     }
 
     private var activeSweepSubtitle: String {
         switch selectedTab {
         case .all:
-            return "Confirm deletion in Apple Photos to clear all queued items."
+            return L10n.pick(
+                "Confirm deletion in Apple Photos to clear all queued items.",
+                ar: "أكّد الحذف في صور Apple لتفريغ جميع العناصر المحددة."
+            )
         case .manual:
             return shrunkAssets.isEmpty
-                ? "Confirm deletion in Apple Photos to clear selected manual items."
-                : "Confirm deletion in Apple Photos. Shrunk originals remain untouched."
+                ? L10n.pick(
+                    "Confirm deletion in Apple Photos to clear selected manual items.",
+                    ar: "أكّد الحذف في صور Apple لحذف العناصر المختارة يدوياً."
+                )
+                : L10n.pick(
+                    "Confirm deletion in Apple Photos. Shrunk originals remain untouched.",
+                    ar: "أكّد الحذف في صور Apple. ستبقى الأصول المضغوطة دون مساس."
+                )
         case .shrunk:
             return manualAssets.isEmpty
-                ? "Confirm deletion in Apple Photos to flush replaced originals."
-                : "Confirm deletion in Apple Photos. Manual deletions remain untouched for review."
+                ? L10n.pick(
+                    "Confirm deletion in Apple Photos to flush replaced originals.",
+                    ar: "أكّد الحذف في صور Apple لحذف الأصول المضغوطة."
+                )
+                : L10n.pick(
+                    "Confirm deletion in Apple Photos. Manual deletions remain untouched for review.",
+                    ar: "أكّد الحذف في صور Apple. ستبقى المحذوفات اليدوية للمراجعة."
+                )
         }
     }
 
     private var deleteFooterCaption: String {
         switch selectedTab {
         case .all:
-            return "Deleted items move to iOS Recently Deleted for 30 days."
+            return L10n.pick(
+                "Deleted items move to iOS Recently Deleted for 30 days.",
+                ar: "تنتقل العناصر المحذوفة إلى «المحذوفة مؤخراً» لمدة 30 يوماً."
+            )
         case .manual:
             return shrunkAssets.isEmpty
-                ? "Manual deletions move to iOS Recently Deleted for 30 days."
-                : "Moves only manual items to Recently Deleted. Shrunk originals stay queued."
+                ? L10n.pick(
+                    "Manual deletions move to iOS Recently Deleted for 30 days.",
+                    ar: "تنتقل المحذوفات اليدوية إلى «المحذوفة مؤخراً» لمدة 30 يوماً."
+                )
+                : L10n.pick(
+                    "Moves only manual items to Recently Deleted. Shrunk originals stay queued.",
+                    ar: "ينقل المختار يدوياً فقط إلى المحذوفة مؤخراً، وتبقى الأصول المضغوطة في السلة."
+                )
         case .shrunk:
             return manualAssets.isEmpty
-                ? "Replaced originals move to iOS Recently Deleted for 30 days."
-                : "Flushes only replaced originals. Manual items stay untouched for review."
+                ? L10n.pick(
+                    "Replaced originals move to iOS Recently Deleted for 30 days.",
+                    ar: "تنتقل الأصول المضغوطة إلى «المحذوفة مؤخراً» لمدة 30 يوماً."
+                )
+                : L10n.pick(
+                    "Flushes only replaced originals. Manual items stay untouched for review.",
+                    ar: "يحذف الأصول المضغوطة فقط، وتبقى المحذوفات اليدوية للمراجعة."
+                )
         }
     }
 
     var body: some View {
+        let _ = languageManager.language
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
 
                 if allAssets.isEmpty && victoryPayload == nil {
                     ContentUnavailableView(
-                        "Trash Queue Empty",
+                        L10n.pick("Trash Queue Empty", ar: "سلة المحذوفات فارغة"),
                         systemImage: "trash",
-                        description: Text("Swipe left or select items in any Grid or Wave to queue them here for one-tap batch deletion.")
+                        description: Text(L10n.pick(
+                            "Swipe left or select items in any Grid or Wave to queue them here for one-tap batch deletion.",
+                            ar: "اسحب لليسار أو حدد العناصر من الشبكة أو الدفعات لإضافتها هنا وحذفها بضغطة واحدة."
+                        ))
                     )
                     .foregroundStyle(.white)
                 } else if !allAssets.isEmpty {
@@ -260,7 +309,7 @@ struct TrashReviewSheet: View {
             }
             .animation(.easeInOut(duration: 0.22), value: libraryStore.isPerformingDeletion)
             .animation(.easeInOut(duration: 0.24), value: victoryPayload != nil)
-            .navigationTitle("Trash Queue")
+            .navigationTitle(L10n.t("Trash Queue"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -275,7 +324,7 @@ struct TrashReviewSheet: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    Button(L10n.t("Done")) { dismiss() }
                         .fontWeight(.semibold)
                         .foregroundStyle(.white)
                         .disabled(libraryStore.isPerformingDeletion)
@@ -293,6 +342,7 @@ struct TrashReviewSheet: View {
             ) {
                 if let video = videoToShrink {
                     VideoCompressSheet(asset: video, libraryStore: libraryStore)
+                        .applyAppLanguage()
                 }
             }
             .confirmationDialog(
@@ -303,14 +353,14 @@ struct TrashReviewSheet: View {
                 Button(keepConfirmationButtonTitle) {
                     keepItemsInActiveTab()
                 }
-                Button("Cancel", role: .cancel) {}
+                Button(L10n.t("Cancel"), role: .cancel) {}
             } message: {
-                Text("Nothing will be deleted from your Photo Library.")
+                Text(L10n.pick("Nothing will be deleted from your Photo Library.", ar: "لن يتم حذف أي شيء من مكتبة الصور."))
             }
-            .alert("Deletion Failed", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-                Button("OK", role: .cancel) { errorMessage = nil }
+            .alert(L10n.pick("Deletion Failed", ar: "تعذر الحذف"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+                Button(L10n.t("OK"), role: .cancel) { errorMessage = nil }
             } message: {
-                Text(errorMessage ?? "An unexpected error occurred.")
+                Text(errorMessage ?? L10n.pick("An unexpected error occurred.", ar: "حدث خطأ غير متوقع."))
             }
         }
         .preferredColorScheme(.dark)
@@ -331,10 +381,10 @@ struct TrashReviewSheet: View {
                         selectedTab = tab
                     }
                 } label: {
-                    Text("\(tab.title) (\(tabCount.formatted()))")
+                    Text("\(tab.title) (\(L10n.num(tabCount)))")
                         .font(.caption.weight(.bold).monospacedDigit())
                         .lineLimit(1)
-                        .minimumScaleFactor(0.80)
+                        .minimumScaleFactor(0.72)
                         .foregroundStyle(tabForegroundColor(for: tab, isSelected: isSelected))
                         .frame(maxWidth: .infinity)
                         .padding(.horizontal, 6)
@@ -394,10 +444,18 @@ struct TrashReviewSheet: View {
         let isManualTab = (selectedTab == .manual)
         let iconName = isManualTab ? "checkmark.circle.fill" : "sparkles"
         let iconColor = isManualTab ? OLEDTheme.coralAccent : OLEDTheme.emeraldAccent
-        let title = isManualTab ? "No manual deletions queued" : "No shrunk originals queued"
+        let title = isManualTab
+            ? L10n.pick("No manual deletions queued", ar: "لا توجد محذوفات يدوية")
+            : L10n.pick("No shrunk originals queued", ar: "لا توجد أصول مضغوطة")
         let subtitle = isManualTab
-            ? "Items you swipe left or manually select for deletion will appear here."
-            : "Originals replaced by compressed photos or videos will appear here."
+            ? L10n.pick(
+                "Items you swipe left or manually select for deletion will appear here.",
+                ar: "العناصر التي تسحبها لليسار أو تختار حذفها يدوياً ستظهر هنا."
+            )
+            : L10n.pick(
+                "Originals replaced by compressed photos or videos will appear here.",
+                ar: "الأصول التي استُبدلت بنسخ مضغوطة من الصور أو الفيديوهات ستظهر هنا."
+            )
 
         let otherTab: TrashFilterTab? = {
             if isManualTab && !shrunkAssets.isEmpty { return .shrunk }
@@ -433,8 +491,8 @@ struct TrashReviewSheet: View {
             if let otherTab {
                 let otherCount = count(for: otherTab)
                 let label = otherTab == .shrunk
-                    ? "View Shrunk Originals (\(otherCount.formatted()))"
-                    : "View Manual Deletions (\(otherCount.formatted()))"
+                    ? L10n.pick("View Shrunk Originals (\(L10n.num(otherCount)))", ar: "عرض الأصول المضغوطة (\(L10n.num(otherCount)))")
+                    : L10n.pick("View Manual Deletions (\(L10n.num(otherCount)))", ar: "عرض المحذوفات اليدوية (\(L10n.num(otherCount)))")
 
                 Button {
                     HapticsManager.shared.buttonTap()
@@ -498,19 +556,21 @@ struct TrashReviewSheet: View {
 
     private var deleteButtonTitle: String {
         if libraryStore.isPerformingDeletion {
-            return selectedTab == .shrunk ? "Flushing Originals…" : "Deleting…"
+            return selectedTab == .shrunk
+                ? L10n.pick("Flushing Originals…", ar: "جارٍ حذف الأصول…")
+                : L10n.pick("Deleting…", ar: "جارٍ الحذف…")
         }
-        let countText = displayedAssets.count.formatted()
+        let countText = L10n.num(displayedAssets.count)
         let detail = displayedBytes > 0
             ? "\(countText) • \(ByteSizeFormatter.format(displayedBytes))"
             : countText
         switch selectedTab {
         case .all:
-            return "Delete All (\(detail))"
+            return L10n.pick("Delete All (\(detail))", ar: "حذف الكل (\(detail))")
         case .manual:
-            return "Delete Manual (\(detail))"
+            return L10n.pick("Delete Manual (\(detail))", ar: "حذف المختار يدوياً (\(detail))")
         case .shrunk:
-            return "Flush Shrunk Originals (\(detail))"
+            return L10n.pick("Flush Shrunk Originals (\(detail))", ar: "حذف الأصول المضغوطة (\(detail))")
         }
     }
 
@@ -618,6 +678,7 @@ struct TrashThumbnailCell: View {
     let onShrinkVideo: (() -> Void)?
 
     @Environment(\.displayScale) private var displayScale
+    @EnvironmentObject private var languageManager: AppLanguageManager
     @State private var thumbnail: UIImage?
     @State private var requestID: PHImageRequestID = PHInvalidImageRequestID
     @State private var loadedKey: String = ""
@@ -716,11 +777,12 @@ struct TrashThumbnailCell: View {
 
     @ViewBuilder
     private var originBadge: some View {
+        let _ = languageManager.language
         if isShrunkOriginal {
             HStack(spacing: 2.5) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 8, weight: .bold))
-                Text("Shrunk")
+                Text(L10n.pick("Shrunk", ar: "مضغوط"))
                     .font(.system(size: 9, weight: .bold, design: .rounded))
                     .lineLimit(1)
             }
@@ -738,7 +800,7 @@ struct TrashThumbnailCell: View {
             )
             .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
         } else {
-            Text("Manual")
+            Text(L10n.pick("Manual", ar: "يدوي"))
                 .font(.system(size: 9, weight: .bold, design: .rounded))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)

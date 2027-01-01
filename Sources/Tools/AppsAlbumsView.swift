@@ -7,6 +7,8 @@ import SwiftUI
 struct AppsAlbumsView: View {
     let libraryStore: PhotoLibraryStore
 
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
     @State private var appAlbums: [FolderAlbumRow] = []
     @State private var otherAlbums: [FolderAlbumRow] = []
     @State private var isLoading = true
@@ -15,25 +17,29 @@ struct AppsAlbumsView: View {
     @State private var contextDeckBucket: MediaBucket?
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             OLEDTheme.canvas.ignoresSafeArea()
 
             if isLoading && appAlbums.isEmpty && otherAlbums.isEmpty {
                 VStack(spacing: 14) {
                     ProgressView().tint(.white)
-                    Text("Loading albums…").font(.subheadline).foregroundStyle(.white.opacity(0.62))
+                    Text(L10n.pick("Loading albums…", ar: "جارٍ تحميل الألبومات…")).font(.subheadline).foregroundStyle(.white.opacity(0.62))
                 }
             } else if appAlbums.isEmpty && otherAlbums.isEmpty {
                 VStack(spacing: 18) {
                     ContentUnavailableView(
-                        "No App or Custom Albums",
+                        L10n.pick("No App or Custom Albums", ar: "لا توجد ألبومات تطبيقات أو ألبومات مخصصة"),
                         systemImage: "rectangle.stack",
-                        description: Text("No non-empty custom or app albums were found. Try Saved & Downloaded for web saves and memes.")
+                        description: Text(L10n.pick(
+                            "No non-empty custom or app albums were found. Try Saved & Downloaded for web saves and memes.",
+                            ar: "لم يُعثر على ألبومات غير فارغة. جرّب «المحفوظات والتنزيلات» لتنظيف الصور المحفوظة."
+                        ))
                     )
                     .foregroundStyle(.white)
 
                     NavigationLink(value: AppRoute.savedJunk) {
-                        Label("Open Saved & Downloaded", systemImage: "arrow.down.circle.fill")
+                        Label(L10n.pick("Open Saved & Downloaded", ar: "فتح المحفوظات والتنزيلات"), systemImage: "arrow.down.circle.fill")
                             .font(.subheadline.weight(.bold)).foregroundStyle(.black)
                             .padding(.horizontal, 18).padding(.vertical, 12)
                             .background(Color.white, in: Capsule())
@@ -44,25 +50,28 @@ struct AppsAlbumsView: View {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 22) {
                         if !appAlbums.isEmpty {
-                            albumGroup(title: "Apps", albums: appAlbums)
+                            albumGroup(title: L10n.pick("Apps", ar: "التطبيقات"), albums: appAlbums)
                         }
                         if !otherAlbums.isEmpty {
-                            albumGroup(title: "Other Albums", albums: otherAlbums)
+                            albumGroup(title: L10n.pick("Other Albums", ar: "ألبومات أخرى"), albums: otherAlbums)
                         }
 
                         VStack(alignment: .leading, spacing: 10) {
                             HStack(alignment: .top, spacing: 10) {
                                 Image(systemName: "info.circle.fill").font(.subheadline).foregroundStyle(.white.opacity(0.5))
-                                Text("Tap any album to shrink, swipe, browse in grid, or break down into smaller folders. Apps without albums can be cleaned via Saved & Downloaded.")
+                                Text(L10n.pick(
+                                    "Tap any album to shrink, swipe, browse in grid, or break down into smaller folders. Apps without albums can be cleaned via Saved & Downloaded.",
+                                    ar: "اضغط أي ألبوم للضغط أو التصفح السريع أو تقسيمه لمجلدات أصغر. التطبيقات التي لا تملك ألبوماً يمكن تنظيفها من «المحفوظات والتنزيلات»."
+                                ))
                                     .font(.caption).foregroundStyle(.white.opacity(0.56))
                             }
 
                             NavigationLink(value: AppRoute.savedJunk) {
                                 HStack(spacing: 8) {
                                     Image(systemName: "arrow.down.circle.fill").foregroundStyle(OLEDTheme.amberAccent)
-                                    Text("Open Saved & Downloaded").font(.caption.weight(.bold)).foregroundStyle(.white)
+                                    Text(L10n.pick("Open Saved & Downloaded", ar: "فتح المحفوظات والتنزيلات")).font(.caption.weight(.bold)).foregroundStyle(.white)
                                     Spacer()
-                                    Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.white.opacity(0.35))
+                                    Image(systemName: "chevron.forward").font(.caption2.weight(.bold)).foregroundStyle(.white.opacity(0.35))
                                 }
                                 .padding(12)
                                 .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -78,7 +87,7 @@ struct AppsAlbumsView: View {
                 .refreshable { await loadAlbums() }
             }
         }
-        .navigationTitle("Apps & Albums")
+        .navigationTitle(L10n.pick("Apps & Albums", ar: "التطبيقات والألبومات"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -118,7 +127,7 @@ struct AppsAlbumsView: View {
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(album.title).font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
-                                Text("\(album.count.formatted()) \(album.count == 1 ? "item" : "items")")
+                                Text(L10n.countItems(album.count))
                                     .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.55))
                             }
 
@@ -128,7 +137,7 @@ struct AppsAlbumsView: View {
                                 SniperMiniThumbnail(assetID: coverID, side: 38, cornerRadius: 8)
                             }
 
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.forward")
                                 .font(.caption.weight(.bold)).foregroundStyle(.white.opacity(0.28))
                         }
                         .padding(.horizontal, 14).padding(.vertical, 11)
@@ -137,10 +146,10 @@ struct AppsAlbumsView: View {
                     .buttonStyle(.plain)
                     .contextMenu {
                         Button { contextWavesBucket = bucket } label: {
-                            Label("Split Into Waves", systemImage: "square.stack.3d.down.right.fill")
+                            Label(L10n.t("Split Into Waves"), systemImage: "square.stack.3d.down.right.fill")
                         }
                         Button { contextDeckBucket = bucket } label: {
-                            Label("Swipe to Clean", systemImage: "hand.draw.fill")
+                            Label(L10n.pick("Swipe to Clean", ar: "التصفح للتنظيف"), systemImage: "hand.draw.fill")
                         }
                     }
 

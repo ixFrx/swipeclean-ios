@@ -15,30 +15,30 @@ enum FileSortOrder: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .largestFirst:
-            return "Largest First"
+            return L10n.pick("Largest First", ar: "الأكبر حجماً")
         case .smallestFirst:
-            return "Smallest First"
+            return L10n.pick("Smallest First", ar: "الأصغر حجماً")
         case .newestFirst:
-            return "Newest First"
+            return L10n.pick("Newest First", ar: "الأحدث أولاً")
         case .oldestFirst:
-            return "Oldest First"
+            return L10n.pick("Oldest First", ar: "الأقدم أولاً")
         case .randomized:
-            return "Randomize"
+            return L10n.pick("Randomize", ar: "عشوائي")
         }
     }
 
     var shortTitle: String {
         switch self {
         case .largestFirst:
-            return "Largest"
+            return L10n.pick("Largest", ar: "الأكبر")
         case .smallestFirst:
-            return "Smallest"
+            return L10n.pick("Smallest", ar: "الأصغر")
         case .newestFirst:
-            return "Newest"
+            return L10n.pick("Newest", ar: "الأحدث")
         case .oldestFirst:
-            return "Oldest"
+            return L10n.pick("Oldest", ar: "الأقدم")
         case .randomized:
-            return "Shuffle"
+            return L10n.pick("Shuffle", ar: "عشوائي")
         }
     }
 
@@ -67,9 +67,9 @@ enum FileCleanerViewMode: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .swipe:
-            return "Swipe"
+            return L10n.t("Swipe")
         case .list:
-            return "List"
+            return L10n.pick("List", ar: "القائمة")
         }
     }
 

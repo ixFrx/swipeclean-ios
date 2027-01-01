@@ -124,7 +124,12 @@ final class BatchNotificationManager {
         self.delegateBridge = bridge
         let center = UNUserNotificationCenter.current()
         center.delegate = bridge
-        registerCategories(clearOriginalsLabel: "Clear Originals")
+        registerCategories(clearOriginalsLabel: L10n.t("Clear Originals"))
+    }
+
+    /// Re-registers interactive notification categories immediately when the user switches app language.
+    func refreshLocalizedCategories() {
+        registerCategories(clearOriginalsLabel: L10n.t("Clear Originals"))
     }
 
     func requestPermissionLazily() {
@@ -196,12 +201,20 @@ final class BatchNotificationManager {
         let now = Date()
         guard now.timeIntervalSince(lastNotificationTime) >= 15 else { return }
 
-        registerCategories(clearOriginalsLabel: "Clear Originals", includeSwitchToSteady: paceMode == .fast)
+        registerCategories(clearOriginalsLabel: L10n.t("Clear Originals"), includeSwitchToSteady: paceMode == .fast)
 
         let content = UNMutableNotificationContent()
-        content.title = "Shrinking \(mediaNounPlural) • \(milestone)%"
-        let savedStr = savedBytes > 0 ? " • Saved \(ByteSizeFormatter.format(savedBytes))" : ""
-        content.body = "\(completedCount.formatted()) of \(totalCount.formatted()) done\(savedStr) • \(paceMode.title) Pace"
+        content.title = L10n.pick(
+            "Shrinking \(mediaNounPlural) • \(milestone)%",
+            ar: "جارٍ ضغط \(mediaNounPlural) • \(milestone)%"
+        )
+        let savedStr = savedBytes > 0
+            ? L10n.pick(" • Saved \(ByteSizeFormatter.format(savedBytes))", ar: " • تم توفير \(ByteSizeFormatter.format(savedBytes))")
+            : ""
+        content.body = L10n.pick(
+            "\(L10n.num(completedCount)) of \(L10n.num(totalCount)) done\(savedStr) • \(paceMode.title) Pace",
+            ar: "اكتمل \(L10n.num(completedCount)) من \(L10n.num(totalCount))\(savedStr) • \(paceMode.title)"
+        )
         content.sound = nil // Strictly silent overnight!
         content.interruptionLevel = .passive
         content.categoryIdentifier = Self.categoryRunning
@@ -238,11 +251,20 @@ final class BatchNotificationManager {
         }
 
         let content = UNMutableNotificationContent()
-        content.title = "Shrinking Paused (\(completedCount.formatted()) / \(totalCount.formatted()))"
+        content.title = L10n.pick(
+            "Shrinking Paused (\(L10n.num(completedCount)) / \(L10n.num(totalCount)))",
+            ar: "تم إيقاف الضغط مؤقتاً (\(L10n.num(completedCount)) / \(L10n.num(totalCount)))"
+        )
         let savedPrefix = savedBytes > 0
-            ? "Saved \(ByteSizeFormatter.format(savedBytes)) so far. "
+            ? L10n.pick(
+                "Saved \(ByteSizeFormatter.format(savedBytes)) so far. ",
+                ar: "تم توفير \(ByteSizeFormatter.format(savedBytes)) حتى الآن. "
+            )
             : ""
-        content.body = "\(savedPrefix)Tap Resume or open SwipeClean to continue."
+        content.body = L10n.pick(
+            "\(savedPrefix)Tap Resume or open SwipeClean to continue.",
+            ar: "\(savedPrefix)اضغط استئناف أو افتح SwipeClean للمتابعة."
+        )
         content.sound = .default
         content.interruptionLevel = .active
         content.categoryIdentifier = Self.categoryPaused
@@ -274,8 +296,14 @@ final class BatchNotificationManager {
 
         let sizeStr = flushableBytes > 0 ? " (\(ByteSizeFormatter.format(flushableBytes)))" : ""
         let content = UNMutableNotificationContent()
-        content.title = "Ready to Clear Originals\(sizeStr)"
-        content.body = "Paused at \(completedCount.formatted()) / \(totalCount.formatted()). Clear originals in Trash Queue, then continue."
+        content.title = L10n.pick(
+            "Ready to Clear Originals\(sizeStr)",
+            ar: "جاهز لحذف الأصول المضغوطة\(sizeStr)"
+        )
+        content.body = L10n.pick(
+            "Paused at \(L10n.num(completedCount)) / \(L10n.num(totalCount)). Clear originals in Trash Queue, then continue.",
+            ar: "توقف عند \(L10n.num(completedCount)) / \(L10n.num(totalCount)). احذف الأصول من سلة المحذوفات ثم تابع."
+        )
         content.sound = .default
         content.interruptionLevel = .active
         content.categoryIdentifier = Self.categoryPaused
@@ -309,22 +337,43 @@ final class BatchNotificationManager {
         }
 
         let clearActionTitle = flushableOriginalsBytes > 0
-            ? "Clear Originals (\(ByteSizeFormatter.format(flushableOriginalsBytes)))"
-            : "Clear Originals"
+            ? L10n.pick(
+                "Clear Originals (\(ByteSizeFormatter.format(flushableOriginalsBytes)))",
+                ar: "حذف الأصول (\(ByteSizeFormatter.format(flushableOriginalsBytes)))"
+            )
+            : L10n.t("Clear Originals")
         registerCategories(clearOriginalsLabel: clearActionTitle)
 
         let content = UNMutableNotificationContent()
         content.title = savedBytes > 0
-            ? "Shrinking Complete • Saved \(ByteSizeFormatter.format(savedBytes))"
-            : "Shrinking Complete"
+            ? L10n.pick(
+                "Shrinking Complete • Saved \(ByteSizeFormatter.format(savedBytes))",
+                ar: "اكتمل الضغط • تم توفير \(ByteSizeFormatter.format(savedBytes))"
+            )
+            : L10n.t("Shrinking Complete")
 
         var bodyParts: [String] = []
-        bodyParts.append("\(shrunkCount.formatted()) \(mediaNounPlural.lowercased()) shrunk")
+        bodyParts.append(
+            L10n.pick(
+                "\(L10n.num(shrunkCount)) \(mediaNounPlural.lowercased()) shrunk",
+                ar: "تم ضغط \(L10n.num(shrunkCount)) من \(mediaNounPlural)"
+            )
+        )
         if skippedCount > 0 {
-            bodyParts.append("\(skippedCount.formatted()) skipped")
+            bodyParts.append(
+                L10n.pick(
+                    "\(L10n.num(skippedCount)) skipped",
+                    ar: "تخطّي \(L10n.num(skippedCount))"
+                )
+            )
         }
         if shrunkCount > 0 {
-            bodyParts.append("Originals ready to clear in Trash Queue.")
+            bodyParts.append(
+                L10n.pick(
+                    "Originals ready to clear in Trash Queue.",
+                    ar: "الأصول المضغوطة جاهزة للحذف في سلة المحذوفات."
+                )
+            )
         }
         content.body = bodyParts.joined(separator: " • ")
         content.sound = .default
@@ -349,22 +398,22 @@ final class BatchNotificationManager {
     ) {
         let pauseAction = UNNotificationAction(
             identifier: Self.actionPauseBatch,
-            title: "Pause Batch",
+            title: L10n.pick("Pause Batch", ar: "إيقاف مؤقت"),
             options: []
         )
         let switchSteadyAction = UNNotificationAction(
             identifier: Self.actionSwitchSteady,
-            title: "Switch to Steady Pace",
+            title: L10n.pick("Switch to Steady Pace", ar: "التبديل إلى هادئ وآمن"),
             options: []
         )
         let stopKeepAction = UNNotificationAction(
             identifier: Self.actionStopKeepProgress,
-            title: "Stop & Keep Progress",
+            title: L10n.pick("Stop & Keep Progress", ar: "إيقاف مع حفظ التقدم"),
             options: [.destructive]
         )
         let resumeAction = UNNotificationAction(
             identifier: Self.actionResumeBatch,
-            title: "Resume Batch",
+            title: L10n.pick("Resume Batch", ar: "استئناف"),
             options: [.foreground]
         )
         let clearOriginalsAction = UNNotificationAction(
@@ -374,7 +423,7 @@ final class BatchNotificationManager {
         )
         let viewSummaryAction = UNNotificationAction(
             identifier: Self.actionViewSummary,
-            title: "View Summary",
+            title: L10n.pick("View Summary", ar: "عرض الملخص"),
             options: [.foreground]
         )
 

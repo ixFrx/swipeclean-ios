@@ -25,12 +25,12 @@ private enum BloatLevel: Sendable {
 
     var title: String {
         switch self {
-        case .highBloat: return "High Bloat"
-        case .moderate: return "Moderate"
-        case .lightSavings: return "Light Savings"
-        case .skippedLivePhoto: return "Skipped in Batch (Live Photo)"
-        case .alreadyLean: return "Already Lean"
-        case .compressedBySwipeClean: return "Compressed by SwipeClean ✓"
+        case .highBloat: return L10n.t("High Bloat")
+        case .moderate: return L10n.pick("Moderate", ar: "متوسط الحجم")
+        case .lightSavings: return L10n.pick("Light Savings", ar: "توفير خفيف")
+        case .skippedLivePhoto: return L10n.pick("Skipped in Batch (Live Photo)", ar: "يُتخطى في الدفعات (صورة حية)")
+        case .alreadyLean: return L10n.pick("Already Lean", ar: "حجمه مثالي بالفعل")
+        case .compressedBySwipeClean: return L10n.pick("Compressed by SwipeClean ✓", ar: "مضغوط عبر SwipeClean ✓")
         }
     }
 
@@ -84,6 +84,7 @@ struct MediaXRayInspectorView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
+    @EnvironmentObject private var languageManager: AppLanguageManager
 
     @State private var thumbnail: UIImage?
     @State private var report: MediaXRayReport?
@@ -110,6 +111,7 @@ struct MediaXRayInspectorView: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -121,7 +123,7 @@ struct MediaXRayInspectorView: View {
                         if isLoading {
                             HStack(spacing: 12) {
                                 ProgressView().tint(Color(red: 0.34, green: 0.86, blue: 1.0))
-                                Text("Running X-Ray telemetry…")
+                                Text(L10n.pick("Running X-Ray telemetry…", ar: "جارٍ فحص بيانات الملف…"))
                                     .font(.subheadline)
                                     .foregroundStyle(.white.opacity(0.65))
                             }
@@ -145,13 +147,13 @@ struct MediaXRayInspectorView: View {
                     .padding(18)
                 }
             }
-            .navigationTitle("Media X-Ray")
+            .navigationTitle(L10n.t("Media X-Ray"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    Button(L10n.t("Done")) { dismiss() }
                         .fontWeight(.semibold)
                         .foregroundStyle(.white)
                 }
@@ -167,9 +169,11 @@ struct MediaXRayInspectorView: View {
         }
         .sheet(isPresented: $showVideoShrink) {
             VideoCompressSheet(asset: asset, libraryStore: libraryStore)
+                .applyAppLanguage()
         }
         .sheet(isPresented: $showPhotoShrink) {
             PhotoCompressSheet(asset: asset, libraryStore: libraryStore)
+                .applyAppLanguage()
         }
         .sheet(isPresented: $showTuningSheet, onDismiss: {
             Task {
@@ -185,6 +189,7 @@ struct MediaXRayInspectorView: View {
                     ? .screenRecordingsOnly
                     : (asset.mediaType == .video ? .videosOnly : .photosOnly)
             )
+            .applyAppLanguage()
         }
     }
 
@@ -214,7 +219,7 @@ struct MediaXRayInspectorView: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 if let report {
-                    Text(report.fileSizeBytes > 0 ? ByteSizeFormatter.format(report.fileSizeBytes) : "iCloud Only")
+                    Text(report.fileSizeBytes > 0 ? ByteSizeFormatter.format(report.fileSizeBytes) : L10n.t("iCloud Only"))
                         .font(.title2.weight(.heavy).monospacedDigit())
                         .foregroundStyle(.white)
 
@@ -280,20 +285,23 @@ struct MediaXRayInspectorView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("LIVE SHRINK ESTIMATE • \(report.activePresetSummary.uppercased())")
+                    Text(L10n.pick(
+                        "LIVE SHRINK ESTIMATE • \(report.activePresetSummary.uppercased())",
+                        ar: "تقدير الضغط المباشر • \(report.activePresetSummary)"
+                    ))
                         .font(.system(size: 9.2, weight: .bold))
-                        .tracking(0.6)
+                        .tracking(L10n.isArabic ? 0 : 0.6)
                         .foregroundStyle(.white.opacity(0.5))
                         .lineLimit(1)
 
                     switch report.compressionPlan {
                     case .willCompress(let estOutput, let estPct, let actionSummary):
                         if report.fileSizeBytes > 0 && estOutput > 0 {
-                            Text("\(ByteSizeFormatter.format(report.fileSizeBytes)) → ~\(ByteSizeFormatter.format(estOutput)) (-\(estPct)%)")
+                            Text(L10n.ltr("\(ByteSizeFormatter.format(report.fileSizeBytes)) → ~\(ByteSizeFormatter.format(estOutput)) (-\(estPct)%)"))
                                 .font(.subheadline.weight(.bold).monospacedDigit())
                                 .foregroundStyle(.white)
                         } else {
-                            Text("Estimated savings: ~\(estPct)%")
+                            Text(L10n.pick("Estimated savings: ~\(estPct)%", ar: "التوفير المتوقع: ~\(estPct)%"))
                                 .font(.subheadline.weight(.bold).monospacedDigit())
                                 .foregroundStyle(.white)
                         }
@@ -321,7 +329,7 @@ struct MediaXRayInspectorView: View {
                         HapticsManager.shared.buttonTap()
                         showTuningSheet = true
                     } label: {
-                        Label("Change Live Photo Mode", systemImage: "slider.horizontal.3")
+                        Label(L10n.pick("Change Live Photo Mode", ar: "تغيير وضع الصور الحية"), systemImage: "slider.horizontal.3")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(.black)
                             .padding(.horizontal, 12)
@@ -331,7 +339,10 @@ struct MediaXRayInspectorView: View {
                     .buttonStyle(.plain)
 
                     if let still = report.stillPhotoBytes, let paired = report.pairedVideoBytes, still > 0, paired > 0 {
-                        Text("Still \(ByteSizeFormatter.format(still)) + Clip \(ByteSizeFormatter.format(paired))")
+                        Text(L10n.pick(
+                            "Still \(ByteSizeFormatter.format(still)) + Clip \(ByteSizeFormatter.format(paired))",
+                            ar: "صورة \(ByteSizeFormatter.format(still)) + فيديو \(ByteSizeFormatter.format(paired))"
+                        ))
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.white.opacity(0.55))
                             .lineLimit(1)
@@ -348,23 +359,23 @@ struct MediaXRayInspectorView: View {
 
     private func specsGrid(_ report: MediaXRayReport) -> some View {
         LazyVGrid(columns: specColumns, spacing: 10) {
-            specPill(label: "FORMAT / CODEC", value: report.formatCodecLabel, icon: "cpu")
-            specPill(label: "RESOLUTION", value: report.resolutionLabel, icon: "aspectratio")
+            specPill(label: L10n.pick("FORMAT / CODEC", ar: "الصيغة / الترميز"), value: report.formatCodecLabel, icon: "cpu")
+            specPill(label: L10n.pick("RESOLUTION", ar: "الدقة"), value: report.resolutionLabel, icon: "aspectratio")
 
             if let fpsBitrate = report.fpsBitrateLabel {
-                specPill(label: "FPS & BITRATE", value: fpsBitrate, icon: "speedometer")
+                specPill(label: L10n.pick("FPS & BITRATE", ar: "الإطارات ومعدل البت"), value: fpsBitrate, icon: "speedometer")
             }
 
-            specPill(label: "COLOR / HDR", value: report.hdrColorLabel, icon: "sun.max.fill")
+            specPill(label: L10n.pick("COLOR / HDR", ar: "الألوان / HDR"), value: report.hdrColorLabel, icon: "sun.max.fill")
 
             if let audio = report.audioTrackLabel {
-                specPill(label: "AUDIO TRACK", value: audio, icon: "waveform")
+                specPill(label: L10n.pick("AUDIO TRACK", ar: "مسار الصوت"), value: audio, icon: "waveform")
             }
 
-            specPill(label: "CAPTURED", value: report.captureDateLabel, icon: "calendar")
+            specPill(label: L10n.pick("CAPTURED", ar: "تاريخ الالتقاط"), value: report.captureDateLabel, icon: "calendar")
 
             if let camera = report.cameraLensLabel {
-                specPill(label: "CAMERA / LENS", value: camera, icon: "camera.fill")
+                specPill(label: L10n.pick("CAMERA / LENS", ar: "الكاميرا / العدسة"), value: camera, icon: "camera.fill")
             }
         }
     }
@@ -377,7 +388,7 @@ struct MediaXRayInspectorView: View {
                     .foregroundStyle(Color(red: 0.34, green: 0.86, blue: 1.0))
                 Text(label)
                     .font(.system(size: 9.5, weight: .bold))
-                    .tracking(0.5)
+                    .tracking(L10n.isArabic ? 0 : 0.5)
                     .foregroundStyle(.white.opacity(0.46))
                     .lineLimit(1)
             }
@@ -395,9 +406,9 @@ struct MediaXRayInspectorView: View {
 
     private func albumsRow(_ albums: [String]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("ALBUMS")
+            Text(L10n.pick("ALBUMS", ar: "الألبومات"))
                 .font(.system(size: 10, weight: .bold))
-                .tracking(0.7)
+                .tracking(L10n.isArabic ? 0 : 0.7)
                 .foregroundStyle(.white.opacity(0.46))
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -421,13 +432,13 @@ struct MediaXRayInspectorView: View {
             span: MKCoordinateSpan(latitudeDelta: 0.015, longitudeDelta: 0.015)
         )
         return VStack(alignment: .leading, spacing: 6) {
-            Text("GPS LOCATION")
+            Text(L10n.pick("GPS LOCATION", ar: "الموقع الجغرافي"))
                 .font(.system(size: 10, weight: .bold))
-                .tracking(0.7)
+                .tracking(L10n.isArabic ? 0 : 0.7)
                 .foregroundStyle(.white.opacity(0.46))
 
             Map(initialPosition: .region(region), interactionModes: []) {
-                Marker("Captured Here", coordinate: coordinate)
+                Marker(L10n.pick("Captured Here", ar: "تم الالتقاط هنا"), coordinate: coordinate)
                     .tint(Color(red: 0.34, green: 0.86, blue: 1.0))
             }
             .frame(height: 118)
@@ -450,10 +461,14 @@ struct MediaXRayInspectorView: View {
                 }
             } label: {
                 Label(
-                    asset.mediaType == .video ? "Trim + Shrink" : "Shrink Now",
+                    asset.mediaType == .video
+                        ? L10n.pick("Trim + Shrink", ar: "قص وضغط")
+                        : L10n.pick("Shrink Now", ar: "ضغط الآن"),
                     systemImage: "sparkles"
                 )
                 .font(.subheadline.weight(.bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .foregroundStyle(.black)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
@@ -471,10 +486,14 @@ struct MediaXRayInspectorView: View {
                 dismiss()
             } label: {
                 Label(
-                    libraryStore.trashQueueSet.contains(asset.localIdentifier) ? "In Trash" : "Add to Trash",
+                    libraryStore.trashQueueSet.contains(asset.localIdentifier)
+                        ? L10n.pick("In Trash", ar: "في السلة")
+                        : L10n.t("Add to Trash"),
                     systemImage: "trash.fill"
                 )
                 .font(.subheadline.weight(.bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
@@ -679,7 +698,7 @@ struct MediaXRayInspectorView: View {
                     return "\(mp) MP"
                 }
             }()
-            let resolutionLabel = "\(w) × \(h) • \(tierTag)"
+            let resolutionLabel = L10n.ltr("\(w) × \(h) • \(tierTag)")
 
             // Video FPS & Bitrate label
             var fpsBitrate: String? = nil
@@ -687,8 +706,8 @@ struct MediaXRayInspectorView: View {
                 let effectiveBps = capturedBitrate > 0
                     ? capturedBitrate
                     : (ph.duration > 0 && bytes > 0 ? max(0, (Double(bytes) * 8.0 / ph.duration) - 128_000) : 0)
-                let fpsStr = capturedFPS > 0 ? String(format: "%.2f fps", capturedFPS) : "Video"
-                let mbpsStr = effectiveBps > 0 ? String(format: "%.1f Mbps", effectiveBps / 1_000_000.0) : "iCloud"
+                let fpsStr = capturedFPS > 0 ? L10n.ltr("\(L10n.decimal(capturedFPS, places: 2)) fps") : L10n.t("Video")
+                let mbpsStr = effectiveBps > 0 ? L10n.ltr("\(L10n.decimal(effectiveBps / 1_000_000.0, places: 1)) Mbps") : "iCloud"
                 fpsBitrate = "\(fpsStr) • \(mbpsStr)"
             }
 
@@ -739,7 +758,7 @@ struct MediaXRayInspectorView: View {
                 if ph.mediaType == .video { return .videosOnly }
                 return .photosOnly
             }()
-            let dateStr = ph.creationDate?.formatted(date: .abbreviated, time: .shortened) ?? "Unknown Date"
+            let dateStr = ph.creationDate.map { L10n.formatDate($0, dateStyle: .medium, timeStyle: .short) } ?? L10n.t("Unknown Date")
 
             return MediaXRayReport(
                 fileSizeBytes: bytes,

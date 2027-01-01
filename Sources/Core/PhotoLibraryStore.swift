@@ -1022,8 +1022,11 @@ final class PhotoLibraryStore {
             if !fourK60IDs.isEmpty {
                 targets.append(BloatRadarTarget(
                     id: "bloat:4k",
-                    title: "Heavy 4K Videos",
-                    subtitle: "Shrink to 2K or 1080p while keeping smooth native FPS",
+                    title: L10n.pick("Heavy 4K Videos", ar: "فيديوهات 4K الضخمة"),
+                    subtitle: L10n.pick(
+                        "Shrink to 2K or 1080p while keeping smooth native FPS",
+                        ar: "اضغطها إلى 2K أو 1080p مع الحفاظ على سلاسة الإطارات الأصلية"
+                    ),
                     icon: "video.badge.waveform.fill",
                     accentHex: "#57DCFF",
                     itemCount: fourK60IDs.count,
@@ -1036,8 +1039,11 @@ final class PhotoLibraryStore {
             if !screenRecIDs.isEmpty {
                 targets.append(BloatRadarTarget(
                     id: "bloat:screenRecordings",
-                    title: "Large Screen Recordings",
-                    subtitle: "Smart HEVC cuts recording size sharply with crisp text",
+                    title: L10n.pick("Large Screen Recordings", ar: "تسجيلات الشاشة الضخمة"),
+                    subtitle: L10n.pick(
+                        "Smart HEVC cuts recording size sharply with crisp text",
+                        ar: "ضغط HEVC الذكي يقلّل حجم التسجيل بشكل كبير مع وضوح النص"
+                    ),
                     icon: "record.circle.fill",
                     accentHex: "#FF576B",
                     itemCount: screenRecIDs.count,
@@ -1050,8 +1056,11 @@ final class PhotoLibraryStore {
             if !rawIDs.isEmpty {
                 targets.append(BloatRadarTarget(
                     id: "bloat:raw",
-                    title: "Full-Size RAW / ProRAW",
-                    subtitle: "Convert 65 MB RAW photos to sharp ~5 MB HEIC",
+                    title: L10n.pick("Full-Size RAW / ProRAW", ar: "صور RAW / ProRAW بالحجم الكامل"),
+                    subtitle: L10n.pick(
+                        "Convert 65 MB RAW photos to sharp ~5 MB HEIC",
+                        ar: "تحويل صور RAW من \(L10n.ltr("65 MB → ~5 MB")) بجودة HEIC عالية"
+                    ),
                     icon: "camera.aperture",
                     accentHex: "#FFB83D",
                     itemCount: rawIDs.count,
@@ -1064,8 +1073,11 @@ final class PhotoLibraryStore {
             if !pngShotIDs.isEmpty {
                 targets.append(BloatRadarTarget(
                     id: "bloat:screenshots",
-                    title: "Large PNGs & Screenshots",
-                    subtitle: "Convert heavy PNG captures to compact HEIC",
+                    title: L10n.pick("Large PNGs & Screenshots", ar: "صور PNG ولقطات الشاشة الثقيلة"),
+                    subtitle: L10n.pick(
+                        "Convert heavy PNG captures to compact HEIC",
+                        ar: "تحويل صور PNG الثقيلة إلى صيغة HEIC خفيفة وواضحة"
+                    ),
                     icon: "camera.viewfinder",
                     accentHex: "#38E0B4",
                     itemCount: pngShotIDs.count,
@@ -1777,10 +1789,12 @@ final class PhotoLibraryStore {
             refreshQuickBucketCounts()
             libraryChangeRevision += 1
 
-            let noun = deletableCount == 1 ? "item" : "items"
             let sizeDetail = breakdown.totalDiskBytes > 0 ? " (\(ByteSizeFormatter.format(breakdown.totalDiskBytes)))" : ""
             showDeletionBanner(
-                "Deleted \(deletableCount) \(noun)\(sizeDetail) — Moved to Recently Deleted. Empty Recently Deleted in Apple Photos to reclaim space immediately."
+                L10n.pick(
+                    "Deleted \(L10n.countItems(deletableCount))\(sizeDetail) — Moved to Recently Deleted. Empty Recently Deleted in Apple Photos to reclaim space immediately.",
+                    ar: "تم حذف \(L10n.countItems(deletableCount))\(sizeDetail) ونقلها إلى «المحذوفة مؤخراً». أفرغ «المحذوفة مؤخراً» في تطبيق الصور لاستعادة المساحة فوراً."
+                )
             )
             HapticsManager.shared.deletionSucceeded()
             return .deleted(

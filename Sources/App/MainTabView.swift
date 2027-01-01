@@ -9,6 +9,7 @@ import SwiftUI
 struct MainTabView: View {
     let libraryStore: PhotoLibraryStore
 
+    @EnvironmentObject private var languageManager: AppLanguageManager
     @State private var selectedTab: Int = 0
     @State private var notificationManager = BatchNotificationManager.shared
     @State private var batchEngine = ChunkedBatchEngine.shared
@@ -18,22 +19,23 @@ struct MainTabView: View {
     @State private var deepLinkResumeLaunch: ActiveWaveLaunch?
 
     var body: some View {
+        let _ = languageManager.language
         TabView(selection: $selectedTab) {
             CleanHomeView(libraryStore: libraryStore)
                 .tabItem {
-                    Label("Clean", systemImage: "sparkles")
+                    Label(L10n.t("Clean"), systemImage: "sparkles")
                 }
                 .tag(0)
 
             FoldersHubView(libraryStore: libraryStore)
                 .tabItem {
-                    Label("Folders", systemImage: "folder.fill")
+                    Label(L10n.t("Folders"), systemImage: "folder.fill")
                 }
                 .tag(1)
 
             ToolsHubView(libraryStore: libraryStore)
                 .tabItem {
-                    Label("Tools", systemImage: "wrench.and.screwdriver.fill")
+                    Label(L10n.t("Tools"), systemImage: "wrench.and.screwdriver.fill")
                 }
                 .tag(2)
         }
@@ -41,6 +43,7 @@ struct MainTabView: View {
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showDeepLinkTrashSheet) {
             TrashReviewSheet(libraryStore: libraryStore)
+                .applyAppLanguage()
         }
         .fullScreenCover(isPresented: $showDeepLinkSummaryRunner) {
             ActiveWaveRunnerView(
@@ -51,6 +54,7 @@ struct MainTabView: View {
                     Task { await libraryStore.refreshUnfinishedBatchQueue() }
                 }
             )
+            .applyAppLanguage()
         }
         .fullScreenCover(item: $deepLinkResumeLaunch) { launch in
             ActiveWaveRunnerView(
@@ -61,6 +65,7 @@ struct MainTabView: View {
                     Task { await libraryStore.refreshUnfinishedBatchQueue() }
                 }
             )
+            .applyAppLanguage()
         }
         .onChange(of: notificationManager.pendingRoute) { _, route in
             guard route != nil else { return }
@@ -97,7 +102,7 @@ struct MainTabView: View {
                 }
             } else if let saved = libraryStore.unfinishedBatchQueue {
                 deepLinkResumeLaunch = ActiveWaveLaunch(
-                    title: saved.scopeTitle ?? "Resumed Batch",
+                    title: saved.scopeTitle ?? L10n.pick("Resumed Batch", ar: "دفعة مستأنفة"),
                     assetIDs: saved.orderedAssetIDs,
                     category: saved.category,
                     targetAlbumID: saved.targetAlbumID,
@@ -112,7 +117,7 @@ struct MainTabView: View {
                     await libraryStore.refreshUnfinishedBatchQueue()
                     if let saved = libraryStore.unfinishedBatchQueue {
                         deepLinkResumeLaunch = ActiveWaveLaunch(
-                            title: saved.scopeTitle ?? "Resumed Batch",
+                            title: saved.scopeTitle ?? L10n.pick("Resumed Batch", ar: "دفعة مستأنفة"),
                             assetIDs: saved.orderedAssetIDs,
                             category: saved.category,
                             targetAlbumID: saved.targetAlbumID,

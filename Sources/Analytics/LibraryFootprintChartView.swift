@@ -8,6 +8,8 @@ struct LibraryFootprintChartView: View {
     let manualBaselineBytes: Int64?
     let onEditBaseline: () -> Void
 
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
     private var comparisonBaselineBytes: Int64? {
         if let manualBaselineBytes, manualBaselineBytes > 0 { return manualBaselineBytes }
         return snapshots.first?.totalIndexedBytes
@@ -19,29 +21,40 @@ struct LibraryFootprintChartView: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Library Size Over Time")
+                    Text(L10n.t("Library Size Over Time"))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white.opacity(0.65))
 
-                    Text(currentIndexedBytes > 0 ? ByteSizeFormatter.formatGigabytes(currentIndexedBytes) : "Measuring…")
+                    Text(currentIndexedBytes > 0 ? ByteSizeFormatter.formatGigabytes(currentIndexedBytes) : L10n.pick("Measuring…", ar: "جارٍ القياس…"))
                         .font(.title2.weight(.heavy).monospacedDigit())
                         .foregroundStyle(.white)
 
                     if let delta = footprintDeltaBytes, let base = comparisonBaselineBytes {
-                        let baseLabel = manualBaselineBytes != nil ? "starting size" : "first snapshot"
+                        let baseLabelEn = manualBaselineBytes != nil ? "starting size" : "first snapshot"
+                        let baseLabelAr = manualBaselineBytes != nil ? "الحجم الابتدائي" : "أول قياس"
                         if delta > 0 {
-                            Text("Down \(ByteSizeFormatter.formatGigabytes(delta)) from \(ByteSizeFormatter.formatGigabytes(base)) \(baseLabel)")
+                            Text(L10n.pick(
+                                "Down \(ByteSizeFormatter.formatGigabytes(delta)) from \(ByteSizeFormatter.formatGigabytes(base)) \(baseLabelEn)",
+                                ar: "انخفضت بمقدار \(ByteSizeFormatter.formatGigabytes(delta)) عن \(ByteSizeFormatter.formatGigabytes(base)) (\(baseLabelAr))"
+                            ))
                                 .font(.caption.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(OLEDTheme.emeraldAccent)
                         } else if delta < 0 {
-                            Text("Up \(ByteSizeFormatter.formatGigabytes(-delta)) from \(ByteSizeFormatter.formatGigabytes(base)) \(baseLabel)")
+                            Text(L10n.pick(
+                                "Up \(ByteSizeFormatter.formatGigabytes(-delta)) from \(ByteSizeFormatter.formatGigabytes(base)) \(baseLabelEn)",
+                                ar: "زادت بمقدار \(ByteSizeFormatter.formatGigabytes(-delta)) عن \(ByteSizeFormatter.formatGigabytes(base)) (\(baseLabelAr))"
+                            ))
                                 .font(.caption.weight(.medium).monospacedDigit())
                                 .foregroundStyle(.white.opacity(0.60))
                         } else {
-                            Text("Matches \(ByteSizeFormatter.formatGigabytes(base)) \(baseLabel)")
+                            Text(L10n.pick(
+                                "Matches \(ByteSizeFormatter.formatGigabytes(base)) \(baseLabelEn)",
+                                ar: "مطابقة لـ \(ByteSizeFormatter.formatGigabytes(base)) (\(baseLabelAr))"
+                            ))
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.white.opacity(0.56))
                         }
@@ -54,7 +67,12 @@ struct LibraryFootprintChartView: View {
                     HapticsManager.shared.buttonTap()
                     onEditBaseline()
                 } label: {
-                    Label(manualBaselineBytes != nil ? "Edit Baseline" : "Set Baseline", systemImage: "flag.fill")
+                    Label(
+                        manualBaselineBytes != nil
+                            ? L10n.pick("Edit Baseline", ar: "تعديل البداية")
+                            : L10n.pick("Set Baseline", ar: "تحديد البداية"),
+                        systemImage: "flag.fill"
+                    )
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(OLEDTheme.cyanAccent)
                         .padding(.horizontal, 10)
@@ -87,7 +105,7 @@ struct LibraryFootprintChartView: View {
                                     )
                                     .frame(height: max(8, 72 * ratio))
 
-                                Text(snap.date.formatted(.dateTime.month(.abbreviated).day()))
+                                Text(L10n.formatShortMonthDay(snap.date))
                                     .font(.system(size: 8.5, weight: .medium))
                                     .foregroundStyle(.white.opacity(0.45))
                                     .lineLimit(1)
@@ -97,8 +115,12 @@ struct LibraryFootprintChartView: View {
                     }
                     .frame(height: 92, alignment: .bottom)
                 }
+                .environment(\.layoutDirection, .leftToRight)
             } else {
-                Text("Daily ground-truth snapshots are captured automatically each time SwipeClean finishes indexing your library.")
+                Text(L10n.pick(
+                    "Daily ground-truth snapshots are captured automatically each time SwipeClean finishes indexing your library.",
+                    ar: "يتم تسجيل حجم مكتبتك تلقائياً كل يوم عند اكتمال الفهرسة لتتبع التوفير مع الوقت."
+                ))
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.52))
             }

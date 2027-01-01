@@ -49,7 +49,7 @@ struct FolderPickerSheet: UIViewControllerRepresentable {
                     includingResourceValuesForKeys: nil,
                     relativeTo: nil
                 )
-                let folderName = folderURL.lastPathComponent.isEmpty ? "Folder" : folderURL.lastPathComponent
+                let folderName = folderURL.lastPathComponent.isEmpty ? L10n.pick("Folder", ar: "مجلد") : folderURL.lastPathComponent
                 let bookmark = SavedFolderBookmark(name: folderName, bookmarkData: data)
                 Task { @MainActor in
                     self.onFolderPicked(bookmark)
@@ -57,7 +57,7 @@ struct FolderPickerSheet: UIViewControllerRepresentable {
             } catch {
                 let message = error.localizedDescription
                 Task { @MainActor in
-                    self.onError("Could not save folder access: \(message)")
+                    self.onError(L10n.pick("Could not save folder access: \(message)", ar: "تعذّر حفظ الوصول إلى المجلد: \(message)"))
                 }
             }
         }

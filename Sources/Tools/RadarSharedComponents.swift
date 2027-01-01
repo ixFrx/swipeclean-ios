@@ -33,28 +33,28 @@ enum RadarYearFilter: Equatable, Hashable, Sendable {
     var chipTitle: String {
         switch self {
         case .allYears:
-            return "All Years"
+            return L10n.pick("All Years", ar: "كل السنوات")
         case .era2020To2022:
-            return "2020–2022"
+            return L10n.ltr("2020–2022")
         case .era2023To2026:
-            return "2023–2026"
+            return L10n.ltr("2023–2026")
         case .custom(let startYear, let endYear):
             let lo = min(startYear, endYear)
             let hi = max(startYear, endYear)
-            return lo == hi ? "\(lo)" : "\(lo)–\(hi)"
+            return lo == hi ? L10n.year(lo) : L10n.ltr("\(lo)–\(hi)")
         }
     }
 
     var subtitleHint: String {
         switch self {
         case .allYears:
-            return "Entire library"
+            return L10n.pick("Entire library", ar: "المكتبة بالكامل")
         case .era2020To2022:
-            return "High school / Madrasati era"
+            return L10n.pick("High school / Madrasati era", ar: "فترة الثانوي / مدرستي")
         case .era2023To2026:
-            return "University / Moodle era"
+            return L10n.pick("University / Moodle era", ar: "فترة الجامعة / مودل")
         case .custom:
-            return "Custom year range"
+            return L10n.pick("Custom year range", ar: "نطاق سنوات مخصص")
         }
     }
 
@@ -101,6 +101,8 @@ struct RadarYearFilterBar: View {
     @Binding var selection: RadarYearFilter
     let accent: Color
 
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
     @State private var showCustomPicker = false
     @State private var customStartYear: Int = 2019
     @State private var customEndYear: Int = Calendar.current.component(.year, from: Date())
@@ -111,9 +113,10 @@ struct RadarYearFilterBar: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("Year-Range Sniper", systemImage: "calendar.badge.clock")
+                Label(L10n.pick("Year-Range Sniper", ar: "تصفية حسب السنوات"), systemImage: "calendar.badge.clock")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.white.opacity(0.68))
                 Spacer()
@@ -125,7 +128,7 @@ struct RadarYearFilterBar: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     yearChip(
-                        title: "All Years",
+                        title: L10n.pick("All Years", ar: "كل السنوات"),
                         isSelected: selection == .allYears
                     ) {
                         HapticsManager.shared.buttonTap()
@@ -133,7 +136,7 @@ struct RadarYearFilterBar: View {
                     }
 
                     yearChip(
-                        title: "2020–2022",
+                        title: L10n.ltr("2020–2022"),
                         isSelected: selection == .era2020To2022
                     ) {
                         HapticsManager.shared.buttonTap()
@@ -141,7 +144,7 @@ struct RadarYearFilterBar: View {
                     }
 
                     yearChip(
-                        title: "2023–2026",
+                        title: L10n.ltr("2023–2026"),
                         isSelected: selection == .era2023To2026
                     ) {
                         HapticsManager.shared.buttonTap()
@@ -149,7 +152,7 @@ struct RadarYearFilterBar: View {
                     }
 
                     yearChip(
-                        title: selection.isCustom ? selection.chipTitle : "Custom…",
+                        title: selection.isCustom ? selection.chipTitle : L10n.pick("Custom…", ar: "مخصص…"),
                         icon: "slider.horizontal.3",
                         isSelected: selection.isCustom
                     ) {
@@ -165,6 +168,7 @@ struct RadarYearFilterBar: View {
         }
         .sheet(isPresented: $showCustomPicker) {
             customYearRangeSheet
+                .applyAppLanguage()
         }
     }
 
@@ -205,7 +209,10 @@ struct RadarYearFilterBar: View {
                 Color.black.ignoresSafeArea()
 
                 VStack(spacing: 20) {
-                    Text("Snipe a specific year range before scanning so you skip unrelated eras.")
+                    Text(L10n.pick(
+                        "Snipe a specific year range before scanning so you skip unrelated eras.",
+                        ar: "اختر نطاق سنوات محدد قبل الفحص لتتجاهل الفترات غير المهمة."
+                    ))
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.65))
                         .multilineTextAlignment(.center)
@@ -213,12 +220,12 @@ struct RadarYearFilterBar: View {
 
                     HStack(spacing: 14) {
                         VStack(spacing: 6) {
-                            Text("START YEAR")
+                            Text(L10n.pick("START YEAR", ar: "من سنة"))
                                 .font(.caption2.weight(.bold))
                                 .foregroundStyle(.white.opacity(0.55))
-                            Picker("Start Year", selection: $customStartYear) {
+                            Picker(L10n.pick("Start Year", ar: "سنة البداية"), selection: $customStartYear) {
                                 ForEach(selectableYears, id: \.self) { year in
-                                    Text(String(year)).tag(year)
+                                    Text(L10n.year(year)).tag(year)
                                 }
                             }
                             .pickerStyle(.wheel)
@@ -229,12 +236,12 @@ struct RadarYearFilterBar: View {
                         .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
                         VStack(spacing: 6) {
-                            Text("END YEAR")
+                            Text(L10n.pick("END YEAR", ar: "إلى سنة"))
                                 .font(.caption2.weight(.bold))
                                 .foregroundStyle(.white.opacity(0.55))
-                            Picker("End Year", selection: $customEndYear) {
+                            Picker(L10n.pick("End Year", ar: "سنة النهاية"), selection: $customEndYear) {
                                 ForEach(selectableYears, id: \.self) { year in
-                                    Text(String(year)).tag(year)
+                                    Text(L10n.year(year)).tag(year)
                                 }
                             }
                             .pickerStyle(.wheel)
@@ -252,7 +259,11 @@ struct RadarYearFilterBar: View {
                         selection = .custom(startYear: lo, endYear: hi)
                         showCustomPicker = false
                     } label: {
-                        Text(lo == hi ? "Apply Year \(lo)" : "Apply \(lo)–\(hi)")
+                        Text(
+                            lo == hi
+                                ? L10n.pick("Apply Year \(L10n.year(lo))", ar: "تطبيق سنة \(L10n.year(lo))")
+                                : L10n.pick("Apply \(L10n.ltr("\(lo)–\(hi)"))", ar: "تطبيق \(L10n.ltr("\(lo)–\(hi)"))")
+                        )
                             .font(.headline.weight(.bold).monospacedDigit())
                             .foregroundStyle(.black)
                             .frame(maxWidth: .infinity)
@@ -265,13 +276,13 @@ struct RadarYearFilterBar: View {
                 }
                 .padding(18)
             }
-            .navigationTitle("Custom Year Range")
+            .navigationTitle(L10n.pick("Custom Year Range", ar: "نطاق سنوات مخصص"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Cancel") { showCustomPicker = false }
+                    Button(L10n.t("Cancel")) { showCustomPicker = false }
                         .foregroundStyle(.white.opacity(0.8))
                 }
             }
@@ -659,6 +670,7 @@ struct RadarAssetPreviewSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var languageManager: AppLanguageManager
 
     @State private var remainingIDs: [String]
     @State private var currentIndex: Int
@@ -704,6 +716,7 @@ struct RadarAssetPreviewSheet: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -758,14 +771,17 @@ struct RadarAssetPreviewSheet: View {
                                     HapticsManager.shared.buttonTap()
                                     if currentIndex > 0 { currentIndex -= 1 }
                                 } label: {
-                                    Image(systemName: "chevron.left.circle.fill")
+                                    Image(systemName: "chevron.backward.circle.fill")
                                         .font(.title2)
                                         .foregroundStyle(currentIndex > 0 ? .white : .white.opacity(0.25))
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(currentIndex <= 0)
 
-                                Text("\(currentIndex + 1) of \(remainingIDs.count)")
+                                Text(L10n.pick(
+                                    "\(L10n.num(currentIndex + 1)) of \(L10n.num(remainingIDs.count))",
+                                    ar: "\(L10n.num(currentIndex + 1)) من \(L10n.num(remainingIDs.count))"
+                                ))
                                     .font(.caption.weight(.bold).monospacedDigit())
                                     .foregroundStyle(.white.opacity(0.75))
 
@@ -773,7 +789,7 @@ struct RadarAssetPreviewSheet: View {
                                     HapticsManager.shared.buttonTap()
                                     if currentIndex < remainingIDs.count - 1 { currentIndex += 1 }
                                 } label: {
-                                    Image(systemName: "chevron.right.circle.fill")
+                                    Image(systemName: "chevron.forward.circle.fill")
                                         .font(.title2)
                                         .foregroundStyle(currentIndex < remainingIDs.count - 1 ? .white : .white.opacity(0.25))
                                 }
@@ -790,7 +806,7 @@ struct RadarAssetPreviewSheet: View {
                                         onKeepSafe(assetID)
                                         advanceAfterDecision(removedID: assetID)
                                     } label: {
-                                        Label("Keep Safe", systemImage: "lock.shield.fill")
+                                        Label(L10n.t("Keep Safe"), systemImage: "lock.shield.fill")
                                             .font(.subheadline.weight(.bold))
                                             .foregroundStyle(.black)
                                             .frame(maxWidth: .infinity)
@@ -806,7 +822,7 @@ struct RadarAssetPreviewSheet: View {
                                         onQueueToTrash(assetID)
                                         advanceAfterDecision(removedID: assetID)
                                     } label: {
-                                        Label("Queue to Trash", systemImage: "trash.fill")
+                                        Label(L10n.pick("Queue to Trash", ar: "نقل للسلة"), systemImage: "trash.fill")
                                             .font(.subheadline.weight(.bold))
                                             .foregroundStyle(.white)
                                             .frame(maxWidth: .infinity)
@@ -822,17 +838,21 @@ struct RadarAssetPreviewSheet: View {
                     }
                     .padding(.top, 6)
                 } else {
-                    ContentUnavailableView("Media Unavailable", systemImage: "photo")
+                    ContentUnavailableView(L10n.pick("Media Unavailable", ar: "الوسائط غير متوفرة"), systemImage: "photo")
                         .foregroundStyle(.white)
                 }
             }
-            .navigationTitle(loadedAsset?.mediaType == .video ? "Preview Video" : "Preview Photo")
+            .navigationTitle(
+                loadedAsset?.mediaType == .video
+                    ? L10n.pick("Preview Video", ar: "معاينة الفيديو")
+                    : L10n.pick("Preview Photo", ar: "معاينة الصورة")
+            )
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    Button(L10n.t("Done")) { dismiss() }
                         .fontWeight(.semibold)
                         .foregroundStyle(.white)
                 }
@@ -848,6 +868,7 @@ struct RadarAssetPreviewSheet: View {
         ) {
             if let asset = xrayAsset {
                 MediaXRayInspectorView(asset: asset, libraryStore: libraryStore)
+                    .applyAppLanguage()
             }
         }
     }
@@ -869,12 +890,14 @@ struct ProtectedItemsSheet: View {
     let libraryStore: PhotoLibraryStore
 
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var languageManager: AppLanguageManager
 
     @State private var assets: [PHAsset] = []
     @State private var previewContext: RadarPreviewContext?
     @State private var showUnprotectAllConfirm = false
 
     var body: some View {
+        let _ = languageManager.language
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -882,9 +905,12 @@ struct ProtectedItemsSheet: View {
                 if assets.isEmpty {
                     VStack(spacing: 14) {
                         ContentUnavailableView(
-                            "No Locked Items Yet",
+                            L10n.pick("No Locked Items Yet", ar: "لا توجد عناصر محمية بعد"),
                             systemImage: "lock.shield.fill",
-                            description: Text("Tap Keep Safe on any item in Study, Static Video, or Junk Radars to lock it out of future clutter scans. Apple Photos Favorites are always protected automatically.")
+                            description: Text(L10n.pick(
+                                "Tap Keep Safe on any item in Study, Static Video, or Junk Radars to lock it out of future clutter scans. Apple Photos Favorites are always protected automatically.",
+                                ar: "اضغط «حماية» على أي عنصر في الرادارات لاستبعاده من الفحوصات القادمة. صورك المفضلة في Apple محمية تلقائياً دائماً."
+                            ))
                         )
                         .foregroundStyle(.white)
                     }
@@ -895,7 +921,10 @@ struct ProtectedItemsSheet: View {
                             HStack(spacing: 10) {
                                 Image(systemName: "checkmark.shield.fill")
                                     .foregroundStyle(OLEDTheme.emeraldAccent)
-                                Text("These \(assets.count.formatted()) items—plus all Apple Photos Favorites—are automatically skipped by every Smart Clutter Radar.")
+                                Text(L10n.pick(
+                                    "These \(L10n.num(assets.count)) items—plus all Apple Photos Favorites—are automatically skipped by every Smart Clutter Radar.",
+                                    ar: "يتم تخطي هذه العناصر (\(L10n.num(assets.count))) — بالإضافة إلى مفضلات Apple — تلقائياً في جميع الرادارات."
+                                ))
                                     .font(.caption)
                                     .foregroundStyle(.white.opacity(0.68))
                                     .fixedSize(horizontal: false, vertical: true)
@@ -918,14 +947,14 @@ struct ProtectedItemsSheet: View {
                     }
                 }
             }
-            .navigationTitle("Protected Items (\(assets.count))")
+            .navigationTitle(L10n.pick("Protected Items (\(L10n.num(assets.count)))", ar: "العناصر المحمية (\(L10n.num(assets.count)))"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if !assets.isEmpty {
-                        Button("Unlock All", role: .destructive) {
+                        Button(L10n.pick("Unlock All", ar: "إلغاء حماية الكل"), role: .destructive) {
                             HapticsManager.shared.buttonTap()
                             showUnprotectAllConfirm = true
                         }
@@ -933,7 +962,7 @@ struct ProtectedItemsSheet: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    Button(L10n.t("Done")) { dismiss() }
                         .fontWeight(.semibold)
                         .foregroundStyle(.white)
                 }
@@ -947,19 +976,26 @@ struct ProtectedItemsSheet: View {
                     onKeepSafe: nil,
                     onQueueToTrash: nil
                 )
+                .applyAppLanguage()
             }
             .confirmationDialog(
-                "Remove all \(assets.count) items from Keep Safe?",
+                L10n.pick(
+                    "Remove all \(L10n.num(assets.count)) items from Keep Safe?",
+                    ar: "إزالة حماية جميع العناصر (\(L10n.num(assets.count)))؟"
+                ),
                 isPresented: $showUnprotectAllConfirm,
                 titleVisibility: .visible
             ) {
-                Button("Unlock All Items", role: .destructive) {
+                Button(L10n.pick("Unlock All Items", ar: "إلغاء حماية الكل"), role: .destructive) {
                     libraryStore.unprotectAssets(Array(libraryStore.protectedAssetIDs))
                     reloadProtected()
                 }
-                Button("Cancel", role: .cancel) {}
+                Button(L10n.t("Cancel"), role: .cancel) {}
             } message: {
-                Text("Nothing is deleted. These items can appear in future clutter radar scans again. Apple Photos Favorites remain protected.")
+                Text(L10n.pick(
+                    "Nothing is deleted. These items can appear in future clutter radar scans again. Apple Photos Favorites remain protected.",
+                    ar: "لن يتم حذف أي شيء. ستعود هذه العناصر للظهور في فحوصات الرادار القادمة، وتبقى مفضلات Apple محمية."
+                ))
             }
         }
         .preferredColorScheme(.dark)
@@ -968,14 +1004,15 @@ struct ProtectedItemsSheet: View {
     private func protectedRow(_ asset: PHAsset) -> some View {
         let id = asset.localIdentifier
         let sizeBytes = libraryStore.cachedFileSize(for: id) ?? 0
-        let dateText = asset.creationDate?.formatted(date: .abbreviated, time: .omitted) ?? "Unknown date"
+        let dateText = asset.creationDate.map { L10n.formatDate($0, dateStyle: .medium, timeStyle: .none) }
+            ?? L10n.pick("Unknown date", ar: "تاريخ غير معروف")
 
         return HStack(spacing: 12) {
             Button {
                 HapticsManager.shared.buttonTap()
                 previewContext = RadarPreviewContext(
                     assetID: id,
-                    badge: "Protected • Keep Safe"
+                    badge: L10n.pick("Protected • Keep Safe", ar: "محمي")
                 )
             } label: {
                 ZStack(alignment: .bottomTrailing) {
@@ -994,7 +1031,13 @@ struct ProtectedItemsSheet: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(asset.mediaType == .video ? "Video" : (asset.mediaSubtypes.contains(.photoScreenshot) ? "Screenshot" : "Photo"))
+                    Text(
+                        asset.mediaType == .video
+                            ? L10n.pick("Video", ar: "فيديو")
+                            : (asset.mediaSubtypes.contains(.photoScreenshot)
+                                ? L10n.pick("Screenshot", ar: "لقطة شاشة")
+                                : L10n.pick("Photo", ar: "صورة"))
+                    )
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
                     if sizeBytes > 0 {
@@ -1024,7 +1067,7 @@ struct ProtectedItemsSheet: View {
                     assets.removeAll { $0.localIdentifier == id }
                 }
             } label: {
-                Text("Unprotect")
+                Text(L10n.pick("Unprotect", ar: "إلغاء الحماية"))
                     .font(.caption.weight(.bold))
                     .foregroundStyle(OLEDTheme.amberAccent)
                     .padding(.horizontal, 11)

@@ -10,7 +10,11 @@ private enum HeavyDaysSortMode: String, CaseIterable, Identifiable {
     case largestSize
 
     var id: String { rawValue }
-    var title: String { self == .mostItems ? "Most Items" : "Largest Size" }
+    var title: String {
+        self == .mostItems
+            ? L10n.pick("Most Items", ar: "الأكثر عناصر")
+            : L10n.pick("Largest Size", ar: "الأكبر حجماً")
+    }
 }
 
 private struct HeavyDayCluster: Identifiable, Hashable, Sendable {
@@ -22,10 +26,14 @@ private struct HeavyDayCluster: Identifiable, Hashable, Sendable {
 
     var id: TimeInterval { startOfDay.timeIntervalSince1970 }
 
+    var localizedDate: String {
+        L10n.formatDate(startOfDay, dateStyle: .medium, timeStyle: .none)
+    }
+
     var mediaBucket: MediaBucket {
         MediaBucket.heavyDayBucket(
             startOfDay: startOfDay,
-            formattedDate: formattedDate,
+            formattedDate: localizedDate,
             count: itemCount,
             knownBytes: knownBytes
         )
@@ -36,6 +44,8 @@ private struct HeavyDayCluster: Identifiable, Hashable, Sendable {
 /// Tapping any day opens `BucketDetailView` reliably with lightweight deterministic routes.
 struct HeavyDaysView: View {
     let libraryStore: PhotoLibraryStore
+
+    @EnvironmentObject private var languageManager: AppLanguageManager
 
     @State private var days: [HeavyDayCluster] = []
     @State private var sortMode: HeavyDaysSortMode = .mostItems
@@ -52,24 +62,28 @@ struct HeavyDaysView: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             OLEDTheme.canvas.ignoresSafeArea()
 
             if isLoading && days.isEmpty {
                 VStack(spacing: 14) {
                     ProgressView().tint(.white)
-                    Text("Finding your busiest days…").font(.subheadline).foregroundStyle(.white.opacity(0.62))
+                    Text(L10n.pick("Finding your busiest days…", ar: "جارٍ البحث عن الأيام الأثقل…")).font(.subheadline).foregroundStyle(.white.opacity(0.62))
                 }
             } else if days.isEmpty {
                 ContentUnavailableView(
-                    "No Heavy Days Found",
+                    L10n.pick("No Heavy Days Found", ar: "لا توجد أيام ثقيلة"),
                     systemImage: "flame",
-                    description: Text("Days with 5 or more photos or videos will appear here for fast cleanup.")
+                    description: Text(L10n.pick(
+                        "Days with 5 or more photos or videos will appear here for fast cleanup.",
+                        ar: "الأيام التي تحتوي على 5 صور أو فيديوهات فأكثر ستظهر هنا لتنظيفها بسرعة."
+                    ))
                 )
                 .foregroundStyle(.white)
             } else {
                 VStack(spacing: 0) {
-                    Picker("Sort Heavy Days", selection: $sortMode) {
+                    Picker(L10n.pick("Sort Heavy Days", ar: "ترتيب الأيام الأثقل"), selection: $sortMode) {
                         ForEach(HeavyDaysSortMode.allCases) { mode in Text(mode.title).tag(mode) }
                     }
                     .pickerStyle(.segmented)
@@ -82,9 +96,9 @@ struct HeavyDaysView: View {
                                 NavigationLink(value: AppRoute.bucket(day.mediaBucket)) {
                                     HStack(spacing: 12) {
                                         VStack(alignment: .leading, spacing: 5) {
-                                            Text(day.formattedDate).font(.headline.weight(.bold)).foregroundStyle(.white)
+                                            Text(day.localizedDate).font(.headline.weight(.bold)).foregroundStyle(.white)
                                             HStack(spacing: 8) {
-                                                Label("\(day.itemCount.formatted()) items", systemImage: "flame.fill")
+                                                Label(L10n.countItems(day.itemCount), systemImage: "flame.fill")
                                                     .font(.caption.weight(.bold).monospacedDigit())
                                                     .foregroundStyle(OLEDTheme.coralAccent)
                                                 if day.knownBytes > 0 {
@@ -101,7 +115,7 @@ struct HeavyDaysView: View {
                                                 SniperMiniThumbnail(assetID: id, side: 44, cornerRadius: 8)
                                             }
                                         }
-                                        Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.white.opacity(0.32))
+                                        Image(systemName: "chevron.forward").font(.caption.weight(.bold)).foregroundStyle(.white.opacity(0.32))
                                     }
                                     .padding(13)
                                     .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -116,7 +130,7 @@ struct HeavyDaysView: View {
                 }
             }
         }
-        .navigationTitle("Heavy Days")
+        .navigationTitle(L10n.t("Heavy Days"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -138,7 +152,6 @@ struct HeavyDaysView: View {
         let scanned: [HeavyDayCluster] = await Task.detached(priority: .userInitiated) {
             struct Bucket { var bytes: Int64 = 0; var count: Int = 0; var previews: [String] = [] }
             let calendar = Calendar.current
-            let formatter = DateFormatter(); formatter.dateStyle = .medium; formatter.timeStyle = .none
             var byDay: [Date: Bucket] = [:]
             let total = box.fetchResult.count
             var idx = 0
@@ -165,7 +178,7 @@ struct HeavyDaysView: View {
                 guard b.count >= 5 else { return nil }
                 return HeavyDayCluster(
                     startOfDay: dayStart,
-                    formattedDate: formatter.string(from: dayStart),
+                    formattedDate: L10n.formatDate(dayStart, dateStyle: .medium, timeStyle: .none),
                     itemCount: b.count,
                     knownBytes: b.bytes,
                     previewAssetIDs: b.previews

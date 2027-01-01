@@ -59,11 +59,11 @@ enum PhotoCompressionError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .unavailableImageData:
-            return "Unable to load full-resolution photo data from Photos or iCloud."
+            return L10n.pick("Unable to load full-resolution photo data from Photos or iCloud.", ar: "تعذر تحميل بيانات الصورة كاملة الدقة من الصور أو iCloud.")
         case .iCloudDownloadTimedOut:
-            return "iCloud photo download timed out — skipped so the batch keeps moving."
+            return L10n.pick("iCloud photo download timed out — skipped so the batch keeps moving.", ar: "انتهت مهلة تنزيل الصورة من iCloud — تم تخطيها لاستمرار الدفعة.")
         case .encodingFailed(let detail):
-            return "Photo HEIC compression failed: \(detail)"
+            return L10n.pick("Photo HEIC compression failed: \(detail)", ar: "فشل ضغط الصورة إلى HEIC: \(detail)")
         }
     }
 }

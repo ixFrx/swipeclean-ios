@@ -23,6 +23,8 @@ struct WavePlannerView: View {
     let bucket: MediaBucket
     let libraryStore: PhotoLibraryStore
 
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
     @State private var backgroundManager = BatchBackgroundManager.shared
     @State private var queuePersistence = BatchQueuePersistenceStore()
 
@@ -80,6 +82,7 @@ struct WavePlannerView: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             OLEDTheme.canvas.ignoresSafeArea()
 
@@ -102,7 +105,7 @@ struct WavePlannerView: View {
                 .padding(.bottom, 36)
             }
         }
-        .navigationTitle("Divide & Conquer")
+        .navigationTitle(L10n.pick("Divide & Conquer", ar: "تقسيم لدفعات"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -116,21 +119,26 @@ struct WavePlannerView: View {
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(isPlanPinned ? OLEDTheme.cyanAccent : .white.opacity(0.8))
                 }
-                .accessibilityLabel(isPlanPinned ? "Unpin saved mission" : "Save mission checklist")
+                .accessibilityLabel(
+                    isPlanPinned
+                        ? L10n.pick("Unpin saved mission", ar: "إلغاء تثبيت الخطة")
+                        : L10n.pick("Save mission checklist", ar: "حفظ خطة الدفعات")
+                )
             }
         }
-        .alert("Custom Items Per Wave", isPresented: $showCustomCountAlert) {
-            TextField("e.g. 150", text: $customCountText)
+        .alert(L10n.pick("Custom Items Per Wave", ar: "عدد العناصر لكل دفعة"), isPresented: $showCustomCountAlert) {
+            TextField(L10n.pick("e.g. 150", ar: "مثال: 150"), text: $customCountText)
                 .keyboardType(.numberPad)
-            Button("Apply") {
-                if let val = Int(customCountText.trimmingCharacters(in: .whitespacesAndNewlines)), val > 0 {
+            Button(L10n.t("Apply")) {
+                let normalized = L10n.westernDigits(customCountText).trimmingCharacters(in: .whitespacesAndNewlines)
+                if let val = Int(normalized), val > 0 {
                     fixedCountChoice = .custom(val)
                     rebuildPlanFromSettings()
                 }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(L10n.t("Cancel"), role: .cancel) {}
         } message: {
-            Text("Enter how many items each wave should process.")
+            Text(L10n.pick("Enter how many items each wave should process.", ar: "أدخل عدد العناصر التي تُعالج في كل دفعة."))
         }
         .sheet(isPresented: $showTuningSheet) {
             CompressionTuningSheet(
@@ -140,6 +148,7 @@ struct WavePlannerView: View {
                 ),
                 mediaScope: bucket.effectiveMediaScope
             )
+            .applyAppLanguage()
         }
         .fullScreenCover(item: $activeWaveLaunch) { launch in
             ActiveWaveRunnerView(
@@ -150,6 +159,7 @@ struct WavePlannerView: View {
                     Task { await reloadSavedPlanProgress() }
                 }
             )
+            .applyAppLanguage()
         }
         .navigationDestination(item: $previewBucketForGrid) { subBucket in
             GridBrowserView(bucket: subBucket, libraryStore: libraryStore)
@@ -183,22 +193,30 @@ struct WavePlannerView: View {
                 .foregroundStyle(OLEDTheme.cyanAccent)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Interrupted at \(completed.formatted()) of \(total.formatted())")
+                Text(L10n.pick(
+                    "Interrupted at \(L10n.num(completed)) of \(L10n.num(total))",
+                    ar: "توقّف عند \(L10n.num(completed)) من \(L10n.num(total))"
+                ))
                     .font(.subheadline.weight(.bold).monospacedDigit())
                     .foregroundStyle(.white)
-                let savedStr = saved.totalSavedBytes > 0 ? "\(ByteSizeFormatter.format(saved.totalSavedBytes)) saved so far" : "\(saved.remainingCount.formatted()) left"
-                Text("\(saved.scopeTitle ?? "Wave") • \(savedStr)")
+                let savedStr = saved.totalSavedBytes > 0
+                    ? L10n.pick(
+                        "\(ByteSizeFormatter.format(saved.totalSavedBytes)) saved so far",
+                        ar: "تم توفير \(ByteSizeFormatter.format(saved.totalSavedBytes)) حتى الآن"
+                    )
+                    : L10n.pick("\(L10n.num(saved.remainingCount)) left", ar: "متبقي \(L10n.num(saved.remainingCount))")
+                Text("\(L10n.localizeBucketTitle(saved.scopeTitle ?? L10n.pick("Wave", ar: "دفعة"))) • \(savedStr)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.62))
             }
 
             Spacer(minLength: 4)
 
-            Button("Resume #\(resumeFrom.formatted())") {
+            Button(L10n.pick("Resume #\(L10n.num(resumeFrom))", ar: "استئناف #\(L10n.num(resumeFrom))")) {
                 HapticsManager.shared.buttonTap()
                 unfinishedSavedQueue = nil
                 activeWaveLaunch = ActiveWaveLaunch(
-                    title: saved.scopeTitle ?? "Resumed Wave",
+                    title: saved.scopeTitle ?? L10n.pick("Resumed Wave", ar: "استئناف الدفعة"),
                     assetIDs: saved.orderedAssetIDs,
                     category: saved.category,
                     targetAlbumID: saved.targetAlbumID,
@@ -244,11 +262,14 @@ struct WavePlannerView: View {
         return VStack(alignment: .leading, spacing: 11) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(bucket.title.uppercased())
+                    Text(L10n.isArabic ? bucket.displayTitle : bucket.displayTitle.uppercased())
                         .font(.system(size: 10, weight: .bold))
-                        .tracking(0.8)
+                        .tracking(L10n.isArabic ? 0 : 0.8)
                         .foregroundStyle(bucket.accentColor)
-                    Text("\(doneWaves) of \(plan.chunks.count) Waves Complete")
+                    Text(L10n.pick(
+                        "\(L10n.num(doneWaves)) of \(L10n.num(plan.chunks.count)) Waves Complete",
+                        ar: "اكتملت \(L10n.num(doneWaves)) من \(L10n.num(plan.chunks.count)) دفعات"
+                    ))
                         .font(.headline.weight(.bold).monospacedDigit())
                         .foregroundStyle(.white)
                 }
@@ -260,12 +281,12 @@ struct WavePlannerView: View {
                         Text(ByteSizeFormatter.format(plan.totalSavedBytes))
                             .font(.subheadline.weight(.heavy).monospacedDigit())
                             .foregroundStyle(OLEDTheme.emeraldAccent)
-                        Text("saved so far")
+                        Text(L10n.pick("saved so far", ar: "تم توفيرها"))
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.5))
                     }
                 } else {
-                    Text("\(plan.totalItemCount.formatted()) items")
+                    Text(L10n.countItems(plan.totalItemCount))
                         .font(.caption.weight(.bold).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.75))
                         .padding(.horizontal, 10)
@@ -291,7 +312,7 @@ struct WavePlannerView: View {
             .frame(height: 6)
 
             if isPlanPinned {
-                Label("Mission checklist pinned & auto-saved", systemImage: "pin.fill")
+                Label(L10n.pick("Mission checklist pinned & auto-saved", ar: "الخطة مثبّتة ومحفوظة تلقائياً"), systemImage: "pin.fill")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(OLEDTheme.cyanAccent.opacity(0.9))
             }
@@ -305,12 +326,12 @@ struct WavePlannerView: View {
 
     private var splitStrategyCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("SPLIT STRATEGY")
+            Text(L10n.pick("SPLIT STRATEGY", ar: "طريقة التقسيم"))
                 .font(.caption2.weight(.bold))
-                .tracking(0.8)
+                .tracking(L10n.isArabic ? 0 : 0.8)
                 .foregroundStyle(.white.opacity(0.48))
 
-            Picker("Split Mode", selection: $splitCategory) {
+            Picker(L10n.pick("Split Mode", ar: "طريقة التقسيم"), selection: $splitCategory) {
                 ForEach(WaveSplitCategory.allCases) { cat in
                     Text(cat.title).tag(cat)
                 }
@@ -328,7 +349,7 @@ struct WavePlannerView: View {
                     switch splitCategory {
                     case .percentage:
                         ForEach([10, 20, 25, 50], id: \.self) { pct in
-                            strategyChip("\(pct)% (\(100 / pct) waves)", selected: selectedPercent == pct) {
+                            strategyChip("\(pct)% (\(L10n.countWaves(100 / pct)))", selected: selectedPercent == pct) {
                                 selectedPercent = pct
                                 rebuildPlanFromSettings()
                             }
@@ -338,7 +359,7 @@ struct WavePlannerView: View {
                         let maxItems = bucketAssetIDs.count
                         let visiblePresets = [50, 100, 250, 500].filter { maxItems == 0 || $0 <= maxItems }
                         ForEach(visiblePresets, id: \.self) { cnt in
-                            strategyChip("\(cnt) items", selected: fixedCountChoice == .preset(cnt)) {
+                            strategyChip(L10n.countItems(cnt), selected: fixedCountChoice == .preset(cnt)) {
                                 fixedCountChoice = .preset(cnt)
                                 rebuildPlanFromSettings()
                             }
@@ -348,8 +369,8 @@ struct WavePlannerView: View {
                             return false
                         }()
                         let customTitle: String = {
-                            if case .custom(let n) = fixedCountChoice { return "Custom: \(n.formatted())" }
-                            return "Custom…"
+                            if case .custom(let n) = fixedCountChoice { return L10n.pick("Custom: \(L10n.num(n))", ar: "مخصص: \(L10n.num(n))") }
+                            return L10n.pick("Custom…", ar: "مخصص…")
                         }()
                         strategyChip(customTitle, selected: isCustomSelected, highlight: true) {
                             customCountText = "\(fixedCountChoice.count)"
@@ -358,7 +379,7 @@ struct WavePlannerView: View {
 
                     case .storageWeightGB:
                         ForEach([2.0, 5.0, 10.0], id: \.self) { gb in
-                            strategyChip("\(Int(gb)) GB / wave", selected: selectedGB == gb) {
+                            strategyChip(L10n.pick("\(Int(gb)) GB / wave", ar: "\(Int(gb)) GB / دفعة"), selected: selectedGB == gb) {
                                 selectedGB = gb
                                 rebuildPlanFromSettings()
                             }
@@ -366,7 +387,7 @@ struct WavePlannerView: View {
 
                     case .byFolder:
                         ForEach(WaveFolderGrouping.allCases) { grp in
-                            strategyChip("By \(grp.title)", selected: selectedFolderGrouping == grp) {
+                            strategyChip(L10n.pick("By \(grp.title)", ar: "حسب \(grp.title)"), selected: selectedFolderGrouping == grp) {
                                 selectedFolderGrouping = grp
                                 rebuildPlanFromSettings()
                             }
@@ -379,7 +400,7 @@ struct WavePlannerView: View {
 
             // Sort Mode Picker
             HStack {
-                Text("Wave Ordering")
+                Text(L10n.pick("Wave Ordering", ar: "ترتيب الدفعات"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.65))
                 Spacer()
@@ -401,6 +422,8 @@ struct WavePlannerView: View {
                     HStack(spacing: 5) {
                         Text(sortMode.title)
                             .font(.caption.weight(.bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.caption2)
                     }
@@ -445,10 +468,10 @@ struct WavePlannerView: View {
         VStack(spacing: 11) {
             Toggle(isOn: $excludeAlreadyShrunk) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Exclude Already Shrunk Items")
+                    Text(L10n.pick("Exclude Already Shrunk Items", ar: "استبعاد العناصر المضغوطة مسبقاً"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
-                    Text("Automatically skips SwipeClean compressed outputs.")
+                    Text(L10n.pick("Automatically skips SwipeClean compressed outputs.", ar: "يتخطى تلقائياً النسخ التي ضغطها SwipeClean."))
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.54))
                 }
@@ -463,16 +486,16 @@ struct WavePlannerView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Compression Pace")
+                    Text(L10n.pick("Compression Pace", ar: "سرعة الضغط"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                     Spacer()
-                    Text(selectedPace == .steady ? "Cooler & Safer" : "Full Speed")
+                    Text(selectedPace == .steady ? L10n.pick("Cooler & Safer", ar: "أبرد وأكثر أماناً") : L10n.pick("Full Speed", ar: "أقصى سرعة"))
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(selectedPace == .steady ? OLEDTheme.emeraldAccent : OLEDTheme.cyanAccent)
                 }
 
-                Picker("Compression Pace", selection: Binding(
+                Picker(L10n.pick("Compression Pace", ar: "سرعة الضغط"), selection: Binding(
                     get: { selectedPace },
                     set: { newPace in
                         HapticsManager.shared.buttonTap()
@@ -494,10 +517,10 @@ struct WavePlannerView: View {
 
             Toggle(isOn: thermalGuardBinding) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Thermal Cooldown Guard")
+                    Text(L10n.pick("Thermal Cooldown Guard", ar: "الحماية الحرارية"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
-                    Text("Auto-pauses briefly if iPhone gets hot, then resumes smoothly.")
+                    Text(L10n.pick("Auto-pauses briefly if iPhone gets hot, then resumes smoothly.", ar: "يتوقف مؤقتاً إذا سخن الآيفون ثم يستأنف بسلاسة."))
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.54))
                 }
@@ -508,10 +531,10 @@ struct WavePlannerView: View {
 
             Toggle(isOn: keepRunningBinding) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Keep Running in Background")
+                    Text(L10n.pick("Keep Running in Background", ar: "متابعة العمل في الخلفية"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
-                    Text("Continues while locked or switching apps (never pauses your music).")
+                    Text(L10n.pick("Continues while locked or switching apps (never pauses your music).", ar: "يستمر أثناء قفل الشاشة أو التبديل بين التطبيقات دون إيقاف الصوتيات."))
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.54))
                 }
@@ -529,7 +552,7 @@ struct WavePlannerView: View {
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(OLEDTheme.cyanAccent)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Quality Settings")
+                        Text(L10n.pick("Quality Settings", ar: "إعدادات الجودة"))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                         Text(libraryStore.compressionSettings.summaryTag(for: bucket.effectiveMediaScope))
@@ -537,7 +560,7 @@ struct WavePlannerView: View {
                             .foregroundStyle(.white.opacity(0.55))
                     }
                     Spacer()
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.forward")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.white.opacity(0.32))
                 }
@@ -555,13 +578,13 @@ struct WavePlannerView: View {
     private var waveChecklistSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("MISSION WAVES")
+                Text(L10n.pick("MISSION WAVES", ar: "دفعات المهمة"))
                     .font(.caption2.weight(.bold))
-                    .tracking(0.8)
+                    .tracking(L10n.isArabic ? 0 : 0.8)
                     .foregroundStyle(.white.opacity(0.48))
                 Spacer()
                 if let plan = activePlan {
-                    Text("\(plan.chunks.count) \(plan.chunks.count == 1 ? "wave" : "waves")")
+                    Text(L10n.countWaves(plan.chunks.count))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.48))
                 }
@@ -571,7 +594,7 @@ struct WavePlannerView: View {
             if isBuildingPlan {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small).tint(OLEDTheme.cyanAccent)
-                    Text("Calculating balanced waves…")
+                    Text(L10n.pick("Calculating balanced waves…", ar: "جارٍ حساب الدفعات المتوازنة…"))
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.62))
                 }
@@ -585,9 +608,12 @@ struct WavePlannerView: View {
                 }
             } else {
                 ContentUnavailableView(
-                    "All Items Already Optimized",
+                    L10n.pick("All Items Already Optimized", ar: "جميع العناصر مضغوطة مسبقاً"),
                     systemImage: "checkmark.seal.fill",
-                    description: Text("No unshrunk items remain in this bucket. Toggle off \"Exclude Already Shrunk Items\" to include previous outputs.")
+                    description: Text(L10n.pick(
+                        "No unshrunk items remain in this bucket. Toggle off \"Exclude Already Shrunk Items\" to include previous outputs.",
+                        ar: "لا توجد عناصر غير مضغوطة في هذا المجلد. أوقف خيار «استبعاد العناصر المضغوطة مسبقاً» لتضمينها."
+                    ))
                 )
                 .foregroundStyle(.white)
                 .padding(.vertical, 16)
@@ -599,12 +625,12 @@ struct WavePlannerView: View {
         VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(chunk.title)
+                    Text(chunk.displayTitle)
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
 
                     HStack(spacing: 6) {
-                        Text("\(chunk.assetIDs.count.formatted()) items")
+                        Text(L10n.countItems(chunk.assetIDs.count))
                         if chunk.totalBytes > 0 {
                             Text("•")
                             Text(ByteSizeFormatter.format(chunk.totalBytes))
@@ -615,7 +641,10 @@ struct WavePlannerView: View {
                                 .foregroundStyle(OLEDTheme.amberAccent)
                         } else if chunk.estimatedSavingsBytes > 1_000_000 && !chunk.status.isCompleted {
                             Text("•")
-                            Text("Est. ~\(ByteSizeFormatter.format(chunk.estimatedSavingsBytes))")
+                            Text(L10n.pick(
+                                "Est. ~\(ByteSizeFormatter.format(chunk.estimatedSavingsBytes))",
+                                ar: "توفير ~\(ByteSizeFormatter.format(chunk.estimatedSavingsBytes))"
+                            ))
                                 .foregroundStyle(OLEDTheme.emeraldAccent)
                         }
                     }
@@ -635,8 +664,10 @@ struct WavePlannerView: View {
                     HStack(spacing: 6) {
                         Image(systemName: chunk.status.isCompleted ? "arrow.clockwise" : "play.fill")
                             .font(.caption.weight(.bold))
-                        Text(chunk.status.isCompleted ? "Re-Run" : "Run Wave")
+                        Text(chunk.status.isCompleted ? L10n.pick("Re-Run", ar: "إعادة") : L10n.pick("Run Wave", ar: "بدء الدفعة"))
                             .font(.caption.weight(.bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                     .foregroundStyle(chunk.status.isCompleted ? .white : .black)
                     .padding(.horizontal, 14)
@@ -652,7 +683,7 @@ struct WavePlannerView: View {
                     HapticsManager.shared.buttonTap()
                     previewBucketForGrid = makeWavePreviewBucket(chunk: chunk)
                 } label: {
-                    Label("Grid", systemImage: "square.grid.3x3")
+                    Label(L10n.t("Grid"), systemImage: "square.grid.3x3")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.84))
                         .padding(.horizontal, 11)
@@ -665,7 +696,7 @@ struct WavePlannerView: View {
                     HapticsManager.shared.buttonTap()
                     previewBucketForSwipe = makeWavePreviewBucket(chunk: chunk)
                 } label: {
-                    Label("Swipe", systemImage: "hand.draw")
+                    Label(L10n.t("Swipe"), systemImage: "hand.draw")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.84))
                         .padding(.horizontal, 11)
@@ -692,7 +723,7 @@ struct WavePlannerView: View {
     private func statusBadge(for chunk: WaveChunk) -> some View {
         switch chunk.status {
         case .ready:
-            Text("Ready")
+            Text(L10n.pick("Ready", ar: "جاهز"))
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(OLEDTheme.cyanAccent)
                 .padding(.horizontal, 9)
@@ -701,7 +732,7 @@ struct WavePlannerView: View {
 
         case .paused(let done):
             let pct = chunk.assetIDs.isEmpty ? 0 : Int((Double(done) / Double(chunk.assetIDs.count) * 100).rounded())
-            Text("Paused (\(pct)%)")
+            Text(L10n.pick("Paused (\(pct)%)", ar: "متوقف (\(pct)%)"))
                 .font(.caption2.weight(.bold).monospacedDigit())
                 .foregroundStyle(OLEDTheme.amberAccent)
                 .padding(.horizontal, 9)
@@ -709,7 +740,9 @@ struct WavePlannerView: View {
                 .background(OLEDTheme.amberAccent.opacity(0.16), in: Capsule())
 
         case .completed(_, _, let savedBytes):
-            let label = savedBytes > 0 ? "Done ✓ -\(ByteSizeFormatter.format(savedBytes))" : "Done ✓"
+            let label = savedBytes > 0
+                ? L10n.pick("Done ✓ -\(ByteSizeFormatter.format(savedBytes))", ar: "تم ✓ \(L10n.ltr("-\(ByteSizeFormatter.format(savedBytes))"))")
+                : L10n.pick("Done ✓", ar: "تم ✓")
             Text(label)
                 .font(.caption2.weight(.bold).monospacedDigit())
                 .foregroundStyle(OLEDTheme.emeraldAccent)
@@ -799,7 +832,7 @@ struct WavePlannerView: View {
         Task { await libraryStore.wavePlanStore.savePlan(plan) }
 
         activeWaveLaunch = ActiveWaveLaunch(
-            title: "\(bucket.title) • \(chunk.title)",
+            title: "\(bucket.displayTitle) • \(chunk.displayTitle)",
             assetIDs: chunk.assetIDs,
             category: plan.category,
             targetAlbumID: plan.targetAlbumID,
@@ -815,9 +848,9 @@ struct WavePlannerView: View {
         libraryStore.registerAssetIDs(chunk.assetIDs, forBucketID: previewID)
         return MediaBucket(
             id: previewID,
-            title: "\(bucket.title) • \(chunk.title)",
-            subtitle: "\(chunk.assetIDs.count.formatted()) items",
-            breadcrumb: "\(bucket.title) › \(chunk.title)",
+            title: "\(bucket.displayTitle) • \(chunk.displayTitle)",
+            subtitle: L10n.countItems(chunk.assetIDs.count),
+            breadcrumb: "\(bucket.displayTitle) › \(chunk.displayTitle)",
             icon: bucket.icon,
             accentHex: bucket.accentHex,
             bucketKind: .subFolder,

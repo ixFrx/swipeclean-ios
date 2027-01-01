@@ -17,6 +17,7 @@ struct ActiveWaveRunnerView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var languageManager: AppLanguageManager
 
     @State private var engine = ChunkedBatchEngine.shared
     @State private var isBlackoutActive = false
@@ -25,11 +26,13 @@ struct ActiveWaveRunnerView: View {
     @State private var autoBlackoutTask: Task<Void, Never>?
 
     private var navTitle: String {
-        if !engine.batchTitle.isEmpty { return engine.batchTitle }
-        return launch?.title ?? "Shrink Batch"
+        if !engine.batchTitle.isEmpty { return L10n.localizeBucketTitle(engine.batchTitle) }
+        if let t = launch?.title, !t.isEmpty { return L10n.localizeBucketTitle(t) }
+        return L10n.pick("Shrink Batch", ar: "دفعة الضغط")
     }
 
     var body: some View {
+        let _ = languageManager.language
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -51,8 +54,11 @@ struct ActiveWaveRunnerView: View {
 
                 if libraryStore.isPerformingDeletion || engine.isFlushingOriginals {
                     SweepBotActiveOverlay(
-                        title: "Flushing Wave Originals…",
-                        subtitle: "Confirm deletion in Apple Photos to free temporary space immediately."
+                        title: L10n.pick("Flushing Wave Originals…", ar: "جارٍ حذف الأصول المضغوطة…"),
+                        subtitle: L10n.pick(
+                            "Confirm deletion in Apple Photos to free temporary space immediately.",
+                            ar: "أكّد الحذف في صور Apple لتحرير المساحة المؤقتة فوراً."
+                        )
                     )
                     .transition(.opacity)
                     .zIndex(250)
@@ -85,11 +91,11 @@ struct ActiveWaveRunnerView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.85))
                         }
-                        .accessibilityLabel("Enable OLED Blackout Mode")
+                        .accessibilityLabel(L10n.pick("Enable OLED Blackout Mode", ar: "تفعيل التعتيم التلقائي للشاشة"))
                     }
                 } else if !engine.isRunning && !isBlackoutActive {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Close") {
+                        Button(L10n.t("Close")) {
                             engine.resetIdleIfDismissedAfterCompletion()
                             onFinishedAll()
                             dismiss()
@@ -110,6 +116,7 @@ struct ActiveWaveRunnerView: View {
         ) {
             if let asset = assetForXRay {
                 MediaXRayInspectorView(asset: asset, libraryStore: libraryStore)
+                    .applyAppLanguage()
             }
         }
         .onAppear {
@@ -183,6 +190,7 @@ struct ActiveWaveRunnerView: View {
                     Text(engine.liveStatusPillText)
                         .font(.caption.weight(.bold))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
                 .foregroundStyle(pillAccent)
                 .padding(.horizontal, 11)
@@ -195,6 +203,8 @@ struct ActiveWaveRunnerView: View {
                 if let eta = engine.formattedETA {
                     Label(eta, systemImage: "clock")
                         .font(.caption.weight(.semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
                         .foregroundStyle(.white.opacity(0.75))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
@@ -206,8 +216,14 @@ struct ActiveWaveRunnerView: View {
                     HapticsManager.shared.buttonTap()
                     engine.setPaceMode(engine.paceMode == .steady ? .fast : .steady)
                 } label: {
-                    Text(engine.paceMode == .steady ? "Go Fast" : "Go Steady")
+                    Text(
+                        engine.paceMode == .steady
+                            ? L10n.pick("Go Fast", ar: "تسريع")
+                            : L10n.pick("Go Steady", ar: "تهدئة")
+                    )
                         .font(.caption2.weight(.bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
                         .foregroundStyle(OLEDTheme.cyanAccent)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
@@ -223,7 +239,7 @@ struct ActiveWaveRunnerView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "thermometer.snowflake")
                             .foregroundStyle(OLEDTheme.amberAccent)
-                        Text("Cooling iPhone to stay smooth…")
+                        Text(L10n.pick("Cooling iPhone to stay smooth…", ar: "جارٍ تبريد الآيفون للحفاظ على السلاسة…"))
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(OLEDTheme.amberAccent)
                     }
@@ -231,7 +247,10 @@ struct ActiveWaveRunnerView: View {
                     .padding(.vertical, 8)
                     .background(OLEDTheme.amberAccent.opacity(0.15), in: Capsule())
 
-                    Text("Checking temperature every 5s. Will automatically resume once cool.")
+                    Text(L10n.pick(
+                        "Checking temperature every 5s. Will automatically resume once cool.",
+                        ar: "يتم فحص الحرارة كل 5 ثوانٍ، وسيتم الاستئناف تلقائياً فور انخفاضها."
+                    ))
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.60))
                         .multilineTextAlignment(.center)
@@ -249,7 +268,10 @@ struct ActiveWaveRunnerView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("Processing \(displayIndex.formatted()) of \(max(engine.totalCount, 1).formatted())")
+                        Text(L10n.pick(
+                            "Processing \(L10n.num(displayIndex)) of \(L10n.num(max(engine.totalCount, 1)))",
+                            ar: "معالجة \(L10n.num(displayIndex)) من \(L10n.num(max(engine.totalCount, 1)))"
+                        ))
                             .font(.headline.monospacedDigit())
                             .foregroundStyle(.white)
                         Text(libraryStore.compressionSettings.summaryTag(for: engine.mediaScope))
@@ -299,7 +321,7 @@ struct ActiveWaveRunnerView: View {
             // Compact Aggregate Stats + Rolling Space Saved Counter
             VStack(spacing: 8) {
                 HStack {
-                    Label("Net Space Saved", systemImage: "internaldrive.fill")
+                    Label(L10n.t("Net Space Saved"), systemImage: "internaldrive.fill")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.84))
                     Spacer()
@@ -310,14 +332,14 @@ struct ActiveWaveRunnerView: View {
                 }
 
                 HStack(spacing: 14) {
-                    Label("\(engine.shrunkCount.formatted()) shrunk", systemImage: "checkmark.circle.fill")
+                    Label(L10n.pick("\(L10n.num(engine.shrunkCount)) shrunk", ar: "مضغوط: \(L10n.num(engine.shrunkCount))"), systemImage: "checkmark.circle.fill")
                         .foregroundStyle(OLEDTheme.emeraldAccent)
                     if engine.skippedCount > 0 {
-                        Label("\(engine.skippedCount.formatted()) skipped", systemImage: "minus.circle")
+                        Label(L10n.pick("\(L10n.num(engine.skippedCount)) skipped", ar: "متخطّى: \(L10n.num(engine.skippedCount))"), systemImage: "minus.circle")
                             .foregroundStyle(.white.opacity(0.58))
                     }
                     if engine.failedCount > 0 {
-                        Label("\(engine.failedCount.formatted()) failed", systemImage: "exclamationmark.triangle.fill")
+                        Label(L10n.pick("\(L10n.num(engine.failedCount)) failed", ar: "فشل: \(L10n.num(engine.failedCount))"), systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(OLEDTheme.amberAccent)
                     }
                     Spacer()
@@ -332,9 +354,12 @@ struct ActiveWaveRunnerView: View {
             if !engine.recentRecords.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     if engine.completedCount > 50 {
-                        Text("RECENT ACTIVITY (LAST 50 OF \(engine.completedCount.formatted()))")
+                        Text(L10n.pick(
+                            "RECENT ACTIVITY (LAST 50 OF \(L10n.num(engine.completedCount)))",
+                            ar: "النشاط الأخير (آخر 50 من \(L10n.num(engine.completedCount)))"
+                        ))
                             .font(.system(size: 10, weight: .bold))
-                            .tracking(0.6)
+                            .tracking(L10n.isArabic ? 0 : 0.6)
                             .foregroundStyle(.white.opacity(0.45))
                             .padding(.horizontal, 2)
                     }
@@ -355,10 +380,19 @@ struct ActiveWaveRunnerView: View {
             VStack(spacing: 10) {
                 Text(
                     engine.backgroundManager.autoOLEDBlackoutEnabled
-                        ? "Screen stays awake • Auto OLED Blackout after 30s idle • Tap moon anytime."
+                        ? L10n.pick(
+                            "Screen stays awake • Auto OLED Blackout after 30s idle • Tap moon anytime.",
+                            ar: "تبقى الشاشة نشطة • تعتيم OLED تلقائي بعد 30 ثانية • اضغط القمر في أي وقت."
+                        )
                         : (engine.backgroundManager.keepRunningInBackground
-                            ? "Screen stays awake • Tap the moon icon for zero-glow OLED Blackout."
-                            : "Screen stays awake while shrinking 1 asset at a time.")
+                            ? L10n.pick(
+                                "Screen stays awake • Tap the moon icon for zero-glow OLED Blackout.",
+                                ar: "تبقى الشاشة نشطة • اضغط أيقونة القمر لتعتيم OLED الكامل."
+                            )
+                            : L10n.pick(
+                                "Screen stays awake while shrinking 1 asset at a time.",
+                                ar: "تبقى الشاشة نشطة أثناء ضغط ملف واحد تلو الآخر."
+                            ))
                 )
                 .font(.caption2)
                 .foregroundStyle(.white.opacity(0.45))
@@ -369,8 +403,10 @@ struct ActiveWaveRunnerView: View {
                         HapticsManager.shared.buttonTap()
                         engine.pauseByUser()
                     } label: {
-                        Label("Pause", systemImage: "pause.fill")
+                        Label(L10n.t("Pause"), systemImage: "pause.fill")
                             .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
@@ -383,8 +419,10 @@ struct ActiveWaveRunnerView: View {
                         HapticsManager.shared.buttonTap()
                         engine.stopAndKeepProgress()
                     } label: {
-                        Text("Stop & Keep")
+                        Text(L10n.pick("Stop & Keep", ar: "إيقاف وحفظ"))
                             .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                             .foregroundStyle(OLEDTheme.coralAccent)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
@@ -423,17 +461,17 @@ struct ActiveWaveRunnerView: View {
                 // Progress Snapshot Card
                 VStack(spacing: 8) {
                     HStack {
-                        Text("Progress")
+                        Text(L10n.pick("Progress", ar: "التقدم"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.6))
                         Spacer()
-                        Text("\(engine.completedCount.formatted()) / \(engine.totalCount.formatted())")
+                        Text("\(L10n.num(engine.completedCount)) / \(L10n.num(engine.totalCount))")
                             .font(.subheadline.weight(.bold).monospacedDigit())
                             .foregroundStyle(.white)
                     }
                     if engine.totalSavedBytes > 0 {
                         HStack {
-                            Text("Net Saved So Far")
+                            Text(L10n.pick("Net Saved So Far", ar: "المساحة المُوفَّرة حتى الآن"))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.6))
                             Spacer()
@@ -471,9 +509,11 @@ struct ActiveWaveRunnerView: View {
                                 Image(systemName: "trash.fill")
                                 let sizeStr = engine.flushableOriginalsBytes > 0
                                     ? " (\(ByteSizeFormatter.format(engine.flushableOriginalsBytes)))"
-                                    : " (\(engine.flushableOriginalsCount.formatted()))"
-                                Text("Flush Originals Now\(sizeStr)")
+                                    : " (\(L10n.num(engine.flushableOriginalsCount)))"
+                                Text(L10n.pick("Flush Originals Now\(sizeStr)", ar: "حذف الأصول المضغوطة الآن\(sizeStr)"))
                                     .font(.headline.weight(.bold).monospacedDigit())
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.78)
                             }
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
@@ -487,8 +527,16 @@ struct ActiveWaveRunnerView: View {
                         HapticsManager.shared.buttonTap()
                         engine.resumeCurrentBatchIfPaused()
                     } label: {
-                        Label("Resume from #\(resumeNumber.formatted()) (\(engine.remainingCount.formatted()) left)", systemImage: "play.fill")
+                        Label(
+                            L10n.pick(
+                                "Resume from #\(L10n.num(resumeNumber)) (\(L10n.num(engine.remainingCount)) left)",
+                                ar: "استئناف من #\(L10n.num(resumeNumber)) (متبقي \(L10n.num(engine.remainingCount)))"
+                            ),
+                            systemImage: "play.fill"
+                        )
                             .font(.headline.weight(.bold).monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.78)
                             .foregroundStyle(.black)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 16)
@@ -500,7 +548,7 @@ struct ActiveWaveRunnerView: View {
                         HapticsManager.shared.buttonTap()
                         engine.stopAndKeepProgress()
                     } label: {
-                        Text("Finish Here & Keep Progress")
+                        Text(L10n.pick("Finish Here & Keep Progress", ar: "الإنهاء هنا وحفظ التقدم"))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.88))
                             .frame(maxWidth: .infinity)
@@ -517,7 +565,7 @@ struct ActiveWaveRunnerView: View {
                             dismiss()
                         }
                     } label: {
-                        Text("Clear Unfinished Queue")
+                        Text(L10n.pick("Clear Unfinished Queue", ar: "مسح الدفعة غير المكتملة"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(OLEDTheme.coralAccent)
                             .padding(.vertical, 8)
@@ -532,35 +580,47 @@ struct ActiveWaveRunnerView: View {
     private func pausedHeadline(for reason: BatchPauseReason) -> String {
         switch reason {
         case .pausedByUser:
-            return "Batch Paused"
+            return L10n.pick("Batch Paused", ar: "تم إيقاف الدفعة مؤقتاً")
         case .pausedBySystem:
-            return "Shrinking Paused by iOS"
+            return L10n.pick("Shrinking Paused by iOS", ar: "أوقف iOS الضغط مؤقتاً")
         case .pausedForOriginalsFlush:
-            return "Checkpoint • Clear Originals"
+            return L10n.pick("Checkpoint • Clear Originals", ar: "نقطة توقف • حذف الأصول")
         case .interruptedCrashRecovery:
-            return "Resuming Interrupted Batch"
+            return L10n.pick("Resuming Interrupted Batch", ar: "استئناف دفعة متوقفة")
         }
     }
 
     private func pausedDescription(for reason: BatchPauseReason, resumeNumber: Int) -> String {
         switch reason {
         case .pausedByUser:
-            return "Your progress is safely saved. Resume from item #\(resumeNumber.formatted()) whenever you're ready."
+            return L10n.pick(
+                "Your progress is safely saved. Resume from item #\(L10n.num(resumeNumber)) whenever you're ready.",
+                ar: "تم حفظ تقدمك بأمان. استأنف من العنصر #\(L10n.num(resumeNumber)) متى شئت."
+            )
         case .pausedBySystem:
             let processPhrase: String = {
                 switch engine.category {
-                case .videos: return "background video encoding"
-                case .screenRecordings: return "background screen recording compression"
-                case .screenshots: return "background screenshot compression"
-                case .photosAndRAW: return "background photo compression"
-                case .files: return "background media compression"
+                case .videos: return L10n.pick("background video encoding", ar: "ضغط الفيديوهات في الخلفية")
+                case .screenRecordings: return L10n.pick("background screen recording compression", ar: "ضغط تسجيلات الشاشة في الخلفية")
+                case .screenshots: return L10n.pick("background screenshot compression", ar: "ضغط لقطات الشاشة في الخلفية")
+                case .photosAndRAW: return L10n.pick("background photo compression", ar: "ضغط الصور في الخلفية")
+                case .files: return L10n.pick("background media compression", ar: "ضغط الوسائط في الخلفية")
                 }
             }()
-            return "iOS paused \(processPhrase) to manage device resources. Zero completed items were lost — tap below to continue cleanly."
+            return L10n.pick(
+                "iOS paused \(processPhrase) to manage device resources. Zero completed items were lost — tap below to continue cleanly.",
+                ar: "أوقف iOS \(processPhrase) مؤقتاً لتنظيم موارد الجهاز. لم يُفقد أي عنصر مكتمل — اضغط أدناه للمتابعة بسلاسة."
+            )
         case .pausedForOriginalsFlush:
-            return "Auto-pause limit reached so temporary storage stays lean. Flush completed originals to Recently Deleted, then continue!"
+            return L10n.pick(
+                "Auto-pause limit reached so temporary storage stays lean. Flush completed originals to Recently Deleted, then continue!",
+                ar: "تم بلوغ حد التوقف التلقائي للحفاظ على المساحة المؤقتة. احذف الأصول المكتملة إلى المحذوفة مؤخراً ثم تابع."
+            )
         case .interruptedCrashRecovery:
-            return "All completed items were saved safely on disk. Tap below to pick up right at item #\(resumeNumber.formatted())."
+            return L10n.pick(
+                "All completed items were saved safely on disk. Tap below to pick up right at item #\(L10n.num(resumeNumber)).",
+                ar: "تم حفظ جميع العناصر المكتملة بأمان. اضغط أدناه للمتابعة مباشرة من العنصر #\(L10n.num(resumeNumber))."
+            )
         }
     }
 
@@ -612,17 +672,23 @@ struct ActiveWaveRunnerView: View {
 
             VStack(spacing: 10) {
                 if engine.thermalGuard.isCoolingDown {
-                    Text("Cooling iPhone…")
+                    Text(L10n.pick("Cooling iPhone…", ar: "جارٍ تبريد الآيفون…"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(OLEDTheme.amberAccent.opacity(0.55))
                 }
-                Text("Shrinking \(displayIndex.formatted()) of \(max(engine.totalCount, 1).formatted()) • \(ByteSizeFormatter.format(engine.totalSavedBytes)) saved")
+                Text(L10n.pick(
+                    "Shrinking \(L10n.num(displayIndex)) of \(L10n.num(max(engine.totalCount, 1))) • \(ByteSizeFormatter.format(engine.totalSavedBytes)) saved",
+                    ar: "ضغط \(L10n.num(displayIndex)) من \(L10n.num(max(engine.totalCount, 1))) • تم توفير \(ByteSizeFormatter.format(engine.totalSavedBytes))"
+                ))
                     .font(.subheadline.weight(.medium).monospacedDigit())
                     .foregroundStyle(Color.white.opacity(0.35))
                     .multilineTextAlignment(.center)
 
                 let etaBit = engine.formattedETA.map { " • \($0)" } ?? ""
-                Text("\(engine.liveStatusPillText)\(etaBit) • Tap anywhere to wake")
+                Text(L10n.pick(
+                    "\(engine.liveStatusPillText)\(etaBit) • Tap anywhere to wake",
+                    ar: "\(engine.liveStatusPillText)\(etaBit) • المس الشاشة للإيقاظ"
+                ))
                     .font(.caption)
                     .foregroundStyle(Color.white.opacity(0.24))
                     .multilineTextAlignment(.center)
@@ -641,11 +707,14 @@ struct ActiveWaveRunnerView: View {
                 VStack(spacing: 10) {
                     SweepBotView(mood: .celebrating, size: 170)
 
-                    Text("Batch Complete!")
+                    Text(L10n.pick("Batch Complete!", ar: "اكتملت الدفعة!"))
                         .font(.title2.bold())
                         .foregroundStyle(.white)
 
-                    Text("\(ByteSizeFormatter.formatHero(engine.totalSavedBytes)) Net Saved")
+                    Text(L10n.pick(
+                        "\(ByteSizeFormatter.formatHero(engine.totalSavedBytes)) Net Saved",
+                        ar: "تم توفير \(ByteSizeFormatter.formatHero(engine.totalSavedBytes))"
+                    ))
                         .font(.system(.title, design: .rounded).weight(.heavy).monospacedDigit())
                         .foregroundStyle(
                             LinearGradient(
@@ -657,20 +726,20 @@ struct ActiveWaveRunnerView: View {
                         .contentTransition(.numericText())
 
                     if engine.totalBeforeBytes > 0 && engine.totalAfterBytes > 0 {
-                        Text("\(ByteSizeFormatter.format(engine.totalBeforeBytes)) → \(ByteSizeFormatter.format(engine.totalAfterBytes))")
+                        Text(L10n.sizeArrow(before: engine.totalBeforeBytes, after: engine.totalAfterBytes))
                             .font(.subheadline.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.84))
                     }
 
                     HStack(spacing: 14) {
-                        Label("\(engine.shrunkCount.formatted()) shrunk", systemImage: "checkmark.circle.fill")
+                        Label(L10n.pick("\(L10n.num(engine.shrunkCount)) shrunk", ar: "مضغوط: \(L10n.num(engine.shrunkCount))"), systemImage: "checkmark.circle.fill")
                             .foregroundStyle(.white.opacity(0.88))
                         if engine.skippedCount > 0 {
-                            Label("\(engine.skippedCount.formatted()) skipped", systemImage: "minus.circle")
+                            Label(L10n.pick("\(L10n.num(engine.skippedCount)) skipped", ar: "متخطّى: \(L10n.num(engine.skippedCount))"), systemImage: "minus.circle")
                                 .foregroundStyle(.white.opacity(0.58))
                         }
                         if engine.failedCount > 0 {
-                            Label("\(engine.failedCount.formatted()) failed", systemImage: "exclamationmark.triangle.fill")
+                            Label(L10n.pick("\(L10n.num(engine.failedCount)) failed", ar: "فشل: \(L10n.num(engine.failedCount))"), systemImage: "exclamationmark.triangle.fill")
                                 .foregroundStyle(OLEDTheme.amberAccent)
                         }
                     }
@@ -692,9 +761,11 @@ struct ActiveWaveRunnerView: View {
                             Image(systemName: "trash.fill")
                             let sizeStr = engine.flushableOriginalsBytes > 0
                                 ? " (\(ByteSizeFormatter.format(engine.flushableOriginalsBytes)))"
-                                : " (\(engine.flushableOriginalsCount.formatted()))"
-                            Text("Flush Originals Now\(sizeStr)")
+                                : " (\(L10n.num(engine.flushableOriginalsCount)))"
+                            Text(L10n.pick("Flush Originals Now\(sizeStr)", ar: "حذف الأصول المضغوطة الآن\(sizeStr)"))
                                 .font(.headline.weight(.bold).monospacedDigit())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.78)
                         }
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
@@ -721,7 +792,7 @@ struct ActiveWaveRunnerView: View {
                     onFinishedAll()
                     dismiss()
                 } label: {
-                    Text("Done")
+                    Text(L10n.t("Done"))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.black)
                         .frame(maxWidth: .infinity)
@@ -732,10 +803,13 @@ struct ActiveWaveRunnerView: View {
 
                 if !engine.recentRecords.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        let headerSuffix = engine.completedCount > 50 ? " (LAST 50)" : ""
-                        Text("RECENT RESULTS\(headerSuffix) • TAP (i) FOR X-RAY")
+                        let headerSuffix = engine.completedCount > 50 ? L10n.pick(" (LAST 50)", ar: " (آخر 50)") : ""
+                        Text(L10n.pick(
+                            "RECENT RESULTS\(headerSuffix) • TAP (i) FOR X-RAY",
+                            ar: "النتائج الأخيرة\(headerSuffix) • اضغط (i) لفحص الملف"
+                        ))
                             .font(.caption2.weight(.bold))
-                            .tracking(0.7)
+                            .tracking(L10n.isArabic ? 0 : 0.7)
                             .foregroundStyle(.white.opacity(0.45))
 
                         ForEach(engine.recentRecords.reversed()) { record in
@@ -759,17 +833,17 @@ struct ActiveWaveRunnerView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(
                         record.mediaKind == .video
-                            ? "\(record.resolutionTag) • \(ByteSizeFormatter.formatDuration(record.duration)) • \(Int(fps.rounded())) fps"
-                            : "\(record.resolutionTag) • HEIC"
+                            ? L10n.ltr("\(record.resolutionTag) • \(ByteSizeFormatter.formatDuration(record.duration)) • \(Int(fps.rounded())) fps")
+                            : L10n.ltr("\(record.resolutionTag) • HEIC")
                     )
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
-                    Text("\(ByteSizeFormatter.format(orig)) → \(ByteSizeFormatter.format(comp)) (-\(pct)%)")
+                    Text(L10n.sizeArrow(before: orig, after: comp, savingsPercent: pct))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.62))
                 }
                 Spacer()
-                Text("-\(ByteSizeFormatter.format(savedB))")
+                Text(L10n.ltr("-\(ByteSizeFormatter.format(savedB))"))
                     .font(.caption.weight(.bold).monospacedDigit())
                     .foregroundStyle(OLEDTheme.emeraldAccent)
 
@@ -780,7 +854,7 @@ struct ActiveWaveRunnerView: View {
                     Text(record.resolutionTag)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.75))
-                    Text("Skipped • \(reason)")
+                    Text(L10n.pick("Skipped • \(L10n.t(reason))", ar: "تم التخطي • \(L10n.t(reason))"))
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.55))
                 }
@@ -790,7 +864,7 @@ struct ActiveWaveRunnerView: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(OLEDTheme.amberAccent)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(record.resolutionTag) • Failed")
+                    Text(L10n.pick("\(record.resolutionTag) • Failed", ar: "\(record.resolutionTag) • فشل"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
                     Text(msg)

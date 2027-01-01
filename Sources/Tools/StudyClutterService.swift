@@ -20,21 +20,21 @@ enum StudyClutterCategory: String, CaseIterable, Identifiable, Hashable, Sendabl
 
     var title: String {
         switch self {
-        case .madrasati: return "Madrasati & School Portals"
-        case .moodleAndQuizzes: return "Moodle / Blackboard & Quizzes"
-        case .whiteNotesAndQuestions: return "White-Background Notes & Questions"
-        case .darkSlidesAndProblems: return "Dark-Mode Slides & Solved Problems"
-        case .studyScreenRecordings: return "Study Screen Recordings"
+        case .madrasati: return L10n.pick("Madrasati & School Portals", ar: "مدرستي والمنصات المدرسية")
+        case .moodleAndQuizzes: return L10n.pick("Moodle / Blackboard & Quizzes", ar: "مودل / بلاكبورد والاختبارات")
+        case .whiteNotesAndQuestions: return L10n.pick("White-Background Notes & Questions", ar: "ملاحظات وأسئلة بخلفية بيضاء")
+        case .darkSlidesAndProblems: return L10n.pick("Dark-Mode Slides & Solved Problems", ar: "شرائح ومسائل بالوضع الداكن")
+        case .studyScreenRecordings: return L10n.pick("Study Screen Recordings", ar: "تسجيلات الشرح والدراسة")
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .madrasati: return "Madrasati"
-        case .moodleAndQuizzes: return "Moodle / LMS"
-        case .whiteNotesAndQuestions: return "White Notes"
-        case .darkSlidesAndProblems: return "Dark Slides"
-        case .studyScreenRecordings: return "Recordings"
+        case .madrasati: return L10n.pick("Madrasati", ar: "مدرستي")
+        case .moodleAndQuizzes: return L10n.pick("Moodle / LMS", ar: "مودل / جامعي")
+        case .whiteNotesAndQuestions: return L10n.pick("White Notes", ar: "ملاحظات بيضاء")
+        case .darkSlidesAndProblems: return L10n.pick("Dark Slides", ar: "شرائح داكنة")
+        case .studyScreenRecordings: return L10n.pick("Recordings", ar: "تسجيلات")
         }
     }
 
@@ -93,7 +93,10 @@ struct StudyClutterCluster: Identifiable, Hashable, Sendable {
             }
             return category.shortTitle
         }
-        return "\(category.shortTitle) Group (\(items.count))"
+        return L10n.pick(
+            "\(category.shortTitle) Group (\(L10n.num(items.count)))",
+            ar: "مجموعة \(category.shortTitle) (\(L10n.num(items.count)))"
+        )
     }
 }
 
@@ -432,7 +435,7 @@ enum StudyClutterService {
                             foundCount: detected.count,
                             foundBytes: foundBytes,
                             skippedCloudCount: skippedCloudCount,
-                            phaseTitle: "Scanning photos & screenshots…",
+                            phaseTitle: L10n.pick("Scanning photos & screenshots…", ar: "جارٍ فحص الصور ولقطات الشاشة…"),
                             isCoolingDown: false
                         )
                     )
@@ -446,7 +449,7 @@ enum StudyClutterService {
                                     foundCount: detected.count,
                                     foundBytes: foundBytes,
                                     skippedCloudCount: skippedCloudCount,
-                                    phaseTitle: "Cooling down iPhone…",
+                                    phaseTitle: L10n.pick("Cooling down iPhone…", ar: "جارٍ تبريد الآيفون…"),
                                     isCoolingDown: true
                                 )
                             )
@@ -483,7 +486,7 @@ enum StudyClutterService {
                                 foundCount: detected.count,
                                 foundBytes: foundBytes,
                                 skippedCloudCount: skippedCloudCount,
-                                phaseTitle: "Checking screen recordings…",
+                                phaseTitle: L10n.pick("Checking screen recordings…", ar: "جارٍ فحص تسجيلات الشاشة…"),
                                 isCoolingDown: false
                             )
                         )
@@ -562,7 +565,7 @@ enum StudyClutterService {
                             foundCount: detected.count,
                             foundBytes: foundBytes,
                             skippedCloudCount: skippedCloudCount,
-                            phaseTitle: "Checking screen recordings…",
+                            phaseTitle: L10n.pick("Checking screen recordings…", ar: "جارٍ فحص تسجيلات الشاشة…"),
                             isCoolingDown: false
                         )
                     )
@@ -579,7 +582,7 @@ enum StudyClutterService {
                     foundCount: detected.count,
                     foundBytes: foundBytes,
                     skippedCloudCount: skippedCloudCount,
-                    phaseTitle: "Grouping visually similar pages…",
+                    phaseTitle: L10n.pick("Grouping visually similar pages…", ar: "جارٍ تجميع الصفحات المتشابهة…"),
                     isCoolingDown: false
                 )
             )
@@ -1081,8 +1084,10 @@ enum StudyClutterService {
 
         let years = ordered.compactMap(\.creationYear)
         let yearSpanLabel: String = {
-            guard let minY = years.min(), let maxY = years.max() else { return "Unknown year" }
-            return minY == maxY ? "\(minY)" : "\(minY)–\(maxY)"
+            guard let minY = years.min(), let maxY = years.max() else {
+                return L10n.pick("Unknown year", ar: "سنة غير معروفة")
+            }
+            return minY == maxY ? L10n.year(minY) : L10n.ltr("\(minY)–\(maxY)")
         }()
 
         var keywordCounts: [String: Int] = [:]

@@ -157,7 +157,7 @@ enum VisionDuplicateScanner {
                     DuplicateScanProgress(
                         completed: index,
                         total: total,
-                        phaseTitle: "Analyzing photos with Vision…"
+                        phaseTitle: L10n.pick("Analyzing photos with Vision…", ar: "جاري تحليل الصور بالذكاء البصري…")
                     )
                 )
             }
@@ -170,7 +170,7 @@ enum VisionDuplicateScanner {
                 DuplicateScanProgress(
                     completed: total,
                     total: total,
-                    phaseTitle: "Grouping similar photos…"
+                    phaseTitle: L10n.pick("Grouping similar photos…", ar: "جاري تجميع الصور المتشابهة…")
                 )
             )
 

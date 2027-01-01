@@ -8,8 +8,8 @@ private enum SimilarShotsSortMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .largestSavings: return "Largest Savings"
-        case .newestFirst: return "Newest First"
+        case .largestSavings: return L10n.pick("Largest Savings", ar: "الأعلى توفيراً")
+        case .newestFirst: return L10n.pick("Newest First", ar: "الأحدث أولاً")
         }
     }
 }
@@ -22,6 +22,8 @@ private enum SimilarShotsSortMode: String, CaseIterable, Identifiable {
 @MainActor
 struct SimilarShotsView: View {
     let libraryStore: PhotoLibraryStore
+
+    @EnvironmentObject private var languageManager: AppLanguageManager
 
     @State private var yearFilter: RadarYearFilter = .allYears
     @State private var sensitivity: SimilarShotSensitivity = .balanced
@@ -87,6 +89,7 @@ struct SimilarShotsView: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             OLEDTheme.canvas.ignoresSafeArea()
 
@@ -98,7 +101,7 @@ struct SimilarShotsView: View {
                 setupView
             }
         }
-        .navigationTitle("Similar Shot Triage")
+        .navigationTitle(L10n.t("Similar Shots"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -113,7 +116,7 @@ struct SimilarShotsView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.85))
                     }
-                    .accessibilityLabel("Adjust Scan Filters")
+                    .accessibilityLabel(L10n.pick("Adjust Scan Filters", ar: "تعديل فلاتر الفحص"))
                 }
 
                 Button {
@@ -123,7 +126,7 @@ struct SimilarShotsView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "trash.fill")
                             .font(.caption2.weight(.bold))
-                        Text("\(libraryStore.trashCount)")
+                        Text(L10n.num(libraryStore.trashCount))
                             .font(.caption.weight(.bold).monospacedDigit())
                     }
                     .foregroundStyle(libraryStore.trashCount > 0 ? .white : .white.opacity(0.60))
@@ -159,20 +162,23 @@ struct SimilarShotsView: View {
                     activeCompareCluster = nil
                 }
             )
+            .applyAppLanguage()
         }
         .sheet(isPresented: $showTrashSheet) {
             TrashReviewSheet(libraryStore: libraryStore)
+                .applyAppLanguage()
         }
         .sheet(isPresented: $showProtectedSheet) {
             ProtectedItemsSheet(libraryStore: libraryStore)
+                .applyAppLanguage()
         }
         .alert(
-            "Scan Error",
+            L10n.pick("Scan Error", ar: "خطأ في الفحص"),
             isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
         ) {
-            Button("OK", role: .cancel) { errorMessage = nil }
+            Button(L10n.t("OK"), role: .cancel) { errorMessage = nil }
         } message: {
-            Text(errorMessage ?? "Something went wrong.")
+            Text(errorMessage ?? L10n.pick("Something went wrong.", ar: "حدث خطأ ما."))
         }
     }
 
@@ -193,10 +199,13 @@ struct SimilarShotsView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Similar Shot Triage")
+                        Text(L10n.t("Similar Shots"))
                             .font(.headline.weight(.bold))
                             .foregroundStyle(.white)
-                        Text("Groups consecutive photos taken within ±60s using Apple Vision, ranks the sharpest Best Shot, and lets you pinch-to-zoom all shots in lockstep.")
+                        Text(L10n.pick(
+                            "Groups consecutive photos taken within ±60s using Apple Vision, ranks the sharpest Best Shot, and lets you pinch-to-zoom all shots in lockstep.",
+                            ar: "يجمّع اللقطات المتتابعة خلال ±60 ثانية بذكاء Apple Vision، يختار اللقطة الأفضل تلقائياً، ويتيح لك التكبير المتزامن لمقارنتها بسهولة."
+                        ))
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.64))
                             .fixedSize(horizontal: false, vertical: true)
@@ -217,11 +226,18 @@ struct SimilarShotsView: View {
                     Divider().background(Color.white.opacity(0.08))
 
                     HStack {
-                        Label("\(scopePhotoCount.formatted()) photos in range", systemImage: "photo.on.rectangle.angled")
+                        Label(
+                            L10n.pick("\(L10n.num(scopePhotoCount)) photos in range", ar: "\(L10n.num(scopePhotoCount)) صورة في النطاق"),
+                            systemImage: "photo.on.rectangle.angled"
+                        )
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.75))
                         Spacer()
-                        Text(SimilarShotsService.supportsIOS18NeuralAesthetics ? "Neural Best-Shot" : "Sharpness + Face")
+                        Text(
+                            SimilarShotsService.supportsIOS18NeuralAesthetics
+                                ? L10n.pick("Neural Best-Shot", ar: "تقييم ذكي للأفضل")
+                                : L10n.pick("Sharpness + Face", ar: "الحدة + الوجوه")
+                        )
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(OLEDTheme.cyanAccent)
                             .padding(.horizontal, 8)
@@ -236,7 +252,7 @@ struct SimilarShotsView: View {
                 // Similarity strictness selector
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Label("Match Sensitivity", systemImage: "dial.medium.fill")
+                        Label(L10n.pick("Match Sensitivity", ar: "حساسية التشابه"), systemImage: "dial.medium.fill")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(.white.opacity(0.68))
                         Spacer()
@@ -274,10 +290,13 @@ struct SimilarShotsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Toggle(isOn: $includeCloudThumbnails) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Include iCloud Thumbnails")
+                            Text(L10n.pick("Include iCloud Thumbnails", ar: "تضمين مصغّرات iCloud"))
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
-                            Text("Off by default so bursts scan locally in seconds without network downloads.")
+                            Text(L10n.pick(
+                                "Off by default so bursts scan locally in seconds without network downloads.",
+                                ar: "متوقف افتراضياً لفحص اللقطات المتتابعة محلياً خلال ثوانٍ دون انتظار الشبكة."
+                            ))
                                 .font(.caption2)
                                 .foregroundStyle(.white.opacity(0.55))
                         }
@@ -289,13 +308,16 @@ struct SimilarShotsView: View {
                     HStack(spacing: 10) {
                         Image(systemName: "lock.shield.fill")
                             .foregroundStyle(OLEDTheme.emeraldAccent)
-                        Text("Favorites & \(libraryStore.protectedAssetIDs.count) Keep Safe items are ALWAYS locked as Keep and never suggested for Trash.")
+                        Text(L10n.pick(
+                            "Favorites & \(L10n.num(libraryStore.protectedAssetIDs.count)) Keep Safe items are ALWAYS locked as Keep and never suggested for Trash.",
+                            ar: "المفضلة و\(L10n.num(libraryStore.protectedAssetIDs.count)) عنصر محمي تبقى دائماً محفوظة ولا تُقترح للحذف أبداً."
+                        ))
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.62))
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
                         if !libraryStore.protectedAssetIDs.isEmpty {
-                            Button("Manage") {
+                            Button(L10n.pick("Manage", ar: "إدارة")) {
                                 HapticsManager.shared.buttonTap()
                                 showProtectedSheet = true
                             }
@@ -318,8 +340,13 @@ struct SimilarShotsView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "sparkles.rectangle.stack.fill")
                             .font(.body.weight(.bold))
-                        Text("Find Similar Shots (\(yearFilter.chipTitle))")
+                        Text(L10n.pick(
+                            "Find Similar Shots (\(yearFilter.chipTitle))",
+                            ar: "البحث عن الصور المتشابهة (\(yearFilter.chipTitle))"
+                        ))
                             .font(.headline.weight(.bold).monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                     .foregroundStyle(.black)
                     .frame(maxWidth: .infinity)
@@ -354,25 +381,36 @@ struct SimilarShotsView: View {
 
             VStack(spacing: 6) {
                 Text(scanProgress.isCoolingDown
-                     ? "Cooling Down Briefly…"
-                     : (scanProgress.phaseTitle.isEmpty ? "Grouping Time Bursts…" : scanProgress.phaseTitle))
+                     ? L10n.pick("Cooling Down Briefly…", ar: "تبريد سريع للجهاز…")
+                     : (scanProgress.phaseTitle.isEmpty
+                        ? L10n.pick("Grouping Time Bursts…", ar: "جارٍ تجميع اللقطات المتتابعة…")
+                        : scanProgress.phaseTitle))
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.white)
 
                 if scanProgress.totalGroups > 0 {
-                    Text("Scanned \(scanProgress.scannedGroups.formatted()) of \(scanProgress.totalGroups.formatted()) groups • Found \(scanProgress.foundClusterCount.formatted()) clusters")
+                    Text(L10n.pick(
+                        "Scanned \(L10n.num(scanProgress.scannedGroups)) of \(L10n.num(scanProgress.totalGroups)) groups • Found \(L10n.countClusters(scanProgress.foundClusterCount))",
+                        ar: "تم فحص \(L10n.num(scanProgress.scannedGroups)) من \(L10n.num(scanProgress.totalGroups)) مجموعة • عُثر على \(L10n.countClusters(scanProgress.foundClusterCount))"
+                    ))
                         .font(.subheadline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.74))
                         .multilineTextAlignment(.center)
                 } else {
-                    Text("Checking \(scanProgress.totalPhotosInScope.formatted()) photos for ±60s sequences…")
+                    Text(L10n.pick(
+                        "Checking \(L10n.countPhotos(scanProgress.totalPhotosInScope)) for ±60s sequences…",
+                        ar: "فحص \(L10n.countPhotos(scanProgress.totalPhotosInScope)) بحثاً عن لقطات متتابعة…"
+                    ))
                         .font(.subheadline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.70))
                         .multilineTextAlignment(.center)
                 }
 
                 if scanProgress.isolatedPhotosSkipped > 0 {
-                    Text("Skipped \(scanProgress.isolatedPhotosSkipped.formatted()) isolated single shots instantly")
+                    Text(L10n.pick(
+                        "Skipped \(L10n.num(scanProgress.isolatedPhotosSkipped)) isolated single shots instantly",
+                        ar: "تم تخطي \(L10n.num(scanProgress.isolatedPhotosSkipped)) لقطة منفردة فوراً"
+                    ))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(OLEDTheme.emeraldAccent.opacity(0.85))
                 }
@@ -387,7 +425,7 @@ struct SimilarShotsView: View {
             Button {
                 cancelScanCompletely()
             } label: {
-                Text("Cancel Scan")
+                Text(L10n.pick("Cancel Scan", ar: "إلغاء الفحص"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(OLEDTheme.coralAccent)
                     .padding(.horizontal, 22)
@@ -408,18 +446,29 @@ struct SimilarShotsView: View {
             if !isScanning && visibleClusters.isEmpty {
                 VStack(spacing: 18) {
                     ContentUnavailableView(
-                        clusters.isEmpty ? "No Similar Bursts Found" : "All Clusters Triaged!",
+                        clusters.isEmpty
+                            ? L10n.pick("No Similar Bursts Found", ar: "لم يُعثر على صور متشابهة")
+                            : L10n.pick("All Clusters Triaged!", ar: "تمت مراجعة جميع المجموعات!"),
                         systemImage: clusters.isEmpty ? "checkmark.seal.fill" : "sparkles",
                         description: Text(
                             clusters.isEmpty
-                                ? "No consecutive ±60s similar-shot clusters were found in \(yearFilter.chipTitle)."
-                                : "Every similar-shot group from this scan has been reviewed. Open Trash Queue when you are ready to delete."
+                                ? L10n.pick(
+                                    "No consecutive ±60s similar-shot clusters were found in \(yearFilter.chipTitle).",
+                                    ar: "لم يُعثر على مجموعات لقطات متشابهة خلال ±60 ثانية في \(yearFilter.chipTitle)."
+                                )
+                                : L10n.pick(
+                                    "Every similar-shot group from this scan has been reviewed. Open Trash Queue when you are ready to delete.",
+                                    ar: "تمت مراجعة جميع مجموعات الصور المتشابهة. افتح سلة المحذوفات عندما تكون جاهزاً للحذف."
+                                )
                         )
                     )
                     .foregroundStyle(.white)
 
                     if skippedCloudCount > 0 && !includeCloudThumbnails {
-                        Text("\(skippedCloudCount.formatted()) iCloud photos skipped • Turn on iCloud thumbnails to include them")
+                        Text(L10n.pick(
+                            "\(L10n.num(skippedCloudCount)) iCloud photos skipped • Turn on iCloud thumbnails to include them",
+                            ar: "تم تخطي \(L10n.num(skippedCloudCount)) صورة في iCloud • فعّل مصغّرات iCloud لتضمينها"
+                        ))
                             .font(.caption)
                             .foregroundStyle(OLEDTheme.amberAccent)
                             .multilineTextAlignment(.center)
@@ -430,7 +479,7 @@ struct SimilarShotsView: View {
                         HapticsManager.shared.buttonTap()
                         resetToSetup()
                     } label: {
-                        Text("New Scan / Change Years")
+                        Text(L10n.pick("New Scan / Change Years", ar: "فحص جديد / تغيير السنوات"))
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(.black)
                             .padding(.horizontal, 22)
@@ -502,12 +551,18 @@ struct SimilarShotsView: View {
                     .tint(OLEDTheme.cyanAccent)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(scanProgress.isCoolingDown
-                         ? "Cooling down iPhone…"
-                         : "Scanned \(scanProgress.scannedGroups.formatted()) of \(scanProgress.totalGroups.formatted()) groups • Found \(scanProgress.foundClusterCount.formatted()) clusters")
+                         ? L10n.pick("Cooling down iPhone…", ar: "جارٍ تبريد الآيفون…")
+                         : L10n.pick(
+                            "Scanned \(L10n.num(scanProgress.scannedGroups)) of \(L10n.num(scanProgress.totalGroups)) groups • Found \(L10n.countClusters(scanProgress.foundClusterCount))",
+                            ar: "تم فحص \(L10n.num(scanProgress.scannedGroups)) من \(L10n.num(scanProgress.totalGroups)) • \(L10n.countClusters(scanProgress.foundClusterCount))"
+                         ))
                         .font(.caption.weight(.bold).monospacedDigit())
                         .foregroundStyle(.white)
                         .lineLimit(2)
-                    Text("\(ByteSizeFormatter.format(scanProgress.reclaimableBytes)) reclaimable so far")
+                    Text(L10n.pick(
+                        "\(ByteSizeFormatter.format(scanProgress.reclaimableBytes)) reclaimable so far",
+                        ar: "قابل للتوفير حتى الآن: \(ByteSizeFormatter.format(scanProgress.reclaimableBytes))"
+                    ))
                         .font(.caption2.weight(.semibold).monospacedDigit())
                         .foregroundStyle(OLEDTheme.cyanAccent)
                 }
@@ -515,7 +570,7 @@ struct SimilarShotsView: View {
                 Button {
                     stopAndReviewNow()
                 } label: {
-                    Text("Stop & Review")
+                    Text(L10n.pick("Stop & Review", ar: "إيقاف ومراجعة"))
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.black)
                         .padding(.horizontal, 11)
@@ -538,7 +593,10 @@ struct SimilarShotsView: View {
     private var summaryStrip: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("\(visibleClusters.count.formatted()) Clusters • \(ByteSizeFormatter.format(totalReclaimableBytes)) reclaimable")
+                Text(L10n.pick(
+                    "\(L10n.countClusters(visibleClusters.count)) • \(ByteSizeFormatter.format(totalReclaimableBytes)) reclaimable",
+                    ar: "\(L10n.countClusters(visibleClusters.count)) • توفير \(ByteSizeFormatter.format(totalReclaimableBytes))"
+                ))
                     .font(.subheadline.weight(.bold).monospacedDigit())
                     .foregroundStyle(.white)
                 Spacer()
@@ -550,17 +608,23 @@ struct SimilarShotsView: View {
                     .background(OLEDTheme.cyanAccent.opacity(0.15), in: Capsule())
             }
             HStack(spacing: 6) {
-                Text("\(totalRedundantPhotos.formatted()) extra shots • Tap any card to Sync-Zoom Compare")
+                Text(L10n.pick(
+                    "\(L10n.num(totalRedundantPhotos)) extra shots • Tap any card to Sync-Zoom Compare",
+                    ar: "\(L10n.num(totalRedundantPhotos)) لقطة إضافية • اضغط أي بطاقة للمقارنة بالتكبير"
+                ))
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.56))
                 if wasStoppedEarly {
-                    Text("• Stopped early")
+                    Text(L10n.pick("• Stopped early", ar: "• توقف مبكر"))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(OLEDTheme.amberAccent)
                 }
             }
             if skippedCloudCount > 0 && !includeCloudThumbnails {
-                Text("\(skippedCloudCount.formatted()) iCloud photos skipped (local-only mode)")
+                Text(L10n.pick(
+                    "\(L10n.num(skippedCloudCount)) iCloud photos skipped (local-only mode)",
+                    ar: "تم تخطي \(L10n.num(skippedCloudCount)) صورة في iCloud (محلي فقط)"
+                ))
                     .font(.caption2)
                     .foregroundStyle(OLEDTheme.amberAccent.opacity(0.88))
             }
@@ -588,7 +652,7 @@ struct SimilarShotsView: View {
             }
             Spacer()
             if isolatedSkippedCount > 0 && !isScanning {
-                Text("Skipped \(isolatedSkippedCount.formatted()) singles")
+                Text(L10n.pick("Skipped \(L10n.num(isolatedSkippedCount)) singles", ar: "تخطّي \(L10n.num(isolatedSkippedCount)) منفردة"))
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.42))
             }
@@ -631,7 +695,7 @@ struct SimilarShotsView: View {
             foundClusterCount: 0,
             reclaimableBytes: 0,
             skippedCloudCount: 0,
-            phaseTitle: "Grouping shots taken within ±60s…",
+            phaseTitle: L10n.pick("Grouping shots taken within ±60s…", ar: "جارٍ تجميع اللقطات خلال ±60 ثانية…"),
             isCoolingDown: false
         )
 
@@ -759,7 +823,10 @@ struct SimilarShotsView: View {
             // Strictly enqueue to Trash Queue Manual tab (NEVER shrunkOriginalAssetIDs, ZERO auto-delete!)
             libraryStore.queueAssetsForTrash(safeTrashIDs)
             libraryStore.showDeletionBanner(
-                "Queued \(safeTrashIDs.count) similar \(safeTrashIDs.count == 1 ? "shot" : "shots") to Trash (Manual)."
+                L10n.pick(
+                    "Queued \(L10n.countSimilarShots(safeTrashIDs.count)) to Trash (Manual).",
+                    ar: "تمت إضافة \(L10n.countSimilarShots(safeTrashIDs.count)) إلى سلة المحذوفات."
+                )
             )
         }
 
@@ -774,10 +841,18 @@ struct SimilarShotsView: View {
         if protectAll {
             libraryStore.markAssetsProtected(cluster.items.map(\.id))
             libraryStore.showDeletionBanner(
-                "Kept & locked all \(cluster.items.count) photos in Keep Safe."
+                L10n.pick(
+                    "Kept & locked all \(L10n.countPhotos(cluster.items.count)) in Keep Safe.",
+                    ar: "تمت حماية وإبقاء \(L10n.countPhotos(cluster.items.count))."
+                )
             )
         } else {
-            libraryStore.showDeletionBanner("Kept all \(cluster.items.count) photos safe.")
+            libraryStore.showDeletionBanner(
+                L10n.pick(
+                    "Kept all \(L10n.countPhotos(cluster.items.count)) safe.",
+                    ar: "تم إبقاء \(L10n.countPhotos(cluster.items.count))."
+                )
+            )
         }
 
         withAnimation(.easeInOut(duration: 0.22)) {
@@ -808,7 +883,7 @@ private struct SimilarShotClusterCard: View {
                 HStack(alignment: .top, spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text("\(cluster.items.count) similar shots")
+                            Text(L10n.countSimilarShots(cluster.items.count))
                                 .font(.subheadline.weight(.bold).monospacedDigit())
                                 .foregroundStyle(.white)
                             if cluster.totalBytes > 0 {
@@ -823,7 +898,7 @@ private struct SimilarShotClusterCard: View {
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(.white.opacity(0.55))
                             if let reclaimStr {
-                                Text("• Save \(reclaimStr)")
+                                Text(L10n.pick("• Save \(reclaimStr)", ar: "• توفير \(reclaimStr)"))
                                     .font(.caption2.weight(.bold).monospacedDigit())
                                     .foregroundStyle(OLEDTheme.emeraldAccent)
                             }
@@ -841,7 +916,7 @@ private struct SimilarShotClusterCard: View {
                             .background(OLEDTheme.elevatedSurface, in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(isExpanded ? "Collapse shot details" : "Expand shot details")
+                    .accessibilityLabel(isExpanded ? L10n.pick("Collapse shot details", ar: "طيّ التفاصيل") : L10n.pick("Expand shot details", ar: "عرض التفاصيل"))
                 }
 
                 // Thumbnail preview strip
@@ -867,7 +942,7 @@ private struct SimilarShotClusterCard: View {
                                 .frame(width: 22, alignment: .leading)
 
                             if item.isBestShot {
-                                Text("Best")
+                                Text(L10n.pick("Best", ar: "الأفضل"))
                                     .font(.system(size: 9.5, weight: .heavy))
                                     .foregroundStyle(.black)
                                     .padding(.horizontal, 6)
@@ -875,11 +950,11 @@ private struct SimilarShotClusterCard: View {
                                     .background(OLEDTheme.emeraldAccent, in: Capsule())
                             }
                             if item.isFavorite {
-                                Label("Favorite", systemImage: "heart.fill")
+                                Label(L10n.pick("Favorite", ar: "مفضلة"), systemImage: "heart.fill")
                                     .font(.system(size: 9.5, weight: .bold))
                                     .foregroundStyle(OLEDTheme.coralAccent)
                             } else if item.isProtected {
-                                Label("Safe", systemImage: "lock.shield.fill")
+                                Label(L10n.pick("Safe", ar: "محمي"), systemImage: "lock.shield.fill")
                                     .font(.system(size: 9.5, weight: .bold))
                                     .foregroundStyle(OLEDTheme.emeraldAccent)
                             }
@@ -898,10 +973,14 @@ private struct SimilarShotClusterCard: View {
                                     .foregroundStyle(.white.opacity(0.75))
                             }
 
-                            Text(item.isLockedSafe || item.isBestShot ? "Keep" : "Extra")
+                            Text(
+                                item.isLockedSafe || item.isBestShot
+                                    ? L10n.t("Keep")
+                                    : L10n.pick("Extra", ar: "إضافية")
+                            )
                                 .font(.caption2.weight(.bold))
                                 .foregroundStyle(item.isLockedSafe || item.isBestShot ? OLEDTheme.emeraldAccent : OLEDTheme.coralAccent)
-                                .frame(width: 38, alignment: .trailing)
+                                .frame(minWidth: 38, alignment: .trailing)
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
@@ -916,8 +995,10 @@ private struct SimilarShotClusterCard: View {
                     HStack(spacing: 5) {
                         Image(systemName: "plus.magnifyingglass")
                             .font(.caption2.weight(.bold))
-                        Text("Compare Zoom")
+                        Text(L10n.pick("Compare Zoom", ar: "مقارنة"))
                             .font(.caption.weight(.bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                     .foregroundStyle(.black)
                     .padding(.horizontal, 12)
@@ -934,7 +1015,7 @@ private struct SimilarShotClusterCard: View {
                             Text(keepBestLabel(count: trashCount, bytes: cluster.reclaimableBytes))
                                 .font(.caption.weight(.bold).monospacedDigit())
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.82)
+                                .minimumScaleFactor(0.75)
                         }
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
@@ -954,7 +1035,7 @@ private struct SimilarShotClusterCard: View {
                         .background(OLEDTheme.emeraldAccent.opacity(0.15), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Keep all shots in cluster")
+                .accessibilityLabel(L10n.pick("Keep all shots in cluster", ar: "إبقاء جميع اللقطات"))
             }
         }
         .padding(14)
@@ -967,9 +1048,15 @@ private struct SimilarShotClusterCard: View {
 
     private func keepBestLabel(count: Int, bytes: Int64) -> String {
         if bytes > 0 {
-            return "Keep Best & Trash Rest (\(count) • \(ByteSizeFormatter.format(bytes)))"
+            return L10n.pick(
+                "Keep Best & Trash Rest (\(L10n.num(count)) • \(ByteSizeFormatter.format(bytes)))",
+                ar: "إبقاء الأفضل وحذف البقية (\(L10n.num(count)) • \(ByteSizeFormatter.format(bytes)))"
+            )
         }
-        return "Keep Best & Trash Rest (\(count))"
+        return L10n.pick(
+            "Keep Best & Trash Rest (\(L10n.num(count)))",
+            ar: "إبقاء الأفضل وحذف البقية (\(L10n.num(count)))"
+        )
     }
 }
 
@@ -992,7 +1079,7 @@ private struct ClusterStripThumb: View {
         )
         .overlay(alignment: .topLeading) {
             if candidate.isBestShot {
-                Text("Best")
+                Text(L10n.pick("Best", ar: "الأفضل"))
                     .font(.system(size: 9, weight: .heavy, design: .rounded))
                     .foregroundStyle(.black)
                     .padding(.horizontal, 6)
@@ -1040,6 +1127,8 @@ private struct SimilarShotsCompareStageView: View {
     let onQueueToTrash: ([String]) -> Void
     let onKeepAllSafe: (Bool) -> Void
     let onDismiss: () -> Void
+
+    @EnvironmentObject private var languageManager: AppLanguageManager
 
     @State private var keptIDs: Set<String>
     @State private var stageAssetIDs: [String]
@@ -1089,6 +1178,7 @@ private struct SimilarShotsCompareStageView: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             Color.black.ignoresSafeArea()
 
@@ -1200,13 +1290,13 @@ private struct SimilarShotsCompareStageView: View {
                     .background(OLEDTheme.elevatedSurface, in: Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Close Compare Stage")
+            .accessibilityLabel(L10n.pick("Close Compare Stage", ar: "إغلاق شاشة المقارنة"))
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("Sync Zoom Compare")
+                Text(L10n.pick("Sync Zoom Compare", ar: "مقارنة متزامنة"))
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.white)
-                Text("\(cluster.items.count) shots • \(cluster.formattedDateTime)")
+                Text("\(L10n.countShots(cluster.items.count)) • \(cluster.formattedDateTime)")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.58))
                     .lineLimit(1)
@@ -1229,14 +1319,14 @@ private struct SimilarShotsCompareStageView: View {
                         .background(OLEDTheme.elevatedSurface, in: Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Switch split orientation")
+                .accessibilityLabel(L10n.pick("Switch split orientation", ar: "تبديل اتجاه العرض"))
             }
 
             Button {
                 HapticsManager.shared.buttonTap()
                 resetTransform(animated: true)
             } label: {
-                Text(formatZoomMultiplier(zoomScale))
+                Text(L10n.zoomMultiplier(zoomScale))
                     .font(.caption.weight(.bold).monospacedDigit())
                     .foregroundStyle(zoomScale > 1.05 ? .black : .white.opacity(0.85))
                     .padding(.horizontal, 10)
@@ -1247,7 +1337,7 @@ private struct SimilarShotsCompareStageView: View {
                     )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Reset zoom to 1x")
+            .accessibilityLabel(L10n.pick("Reset zoom to 1x", ar: "إعادة التكبير إلى 1×"))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -1275,12 +1365,15 @@ private struct SimilarShotsCompareStageView: View {
     private var stagePickerStrip: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text("ON STAGE (\(stageAssetIDs.count) of 4 max) • TAP TO TOGGLE")
+                Text(L10n.pick(
+                    "ON STAGE (\(L10n.num(stageAssetIDs.count)) of 4 max) • TAP TO TOGGLE",
+                    ar: "المعروض للمقارنة (\(L10n.num(stageAssetIDs.count)) من 4) • اضغط للتبديل"
+                ))
                     .font(.system(size: 9.5, weight: .bold))
-                    .tracking(0.5)
+                    .tracking(L10n.isArabic ? 0 : 0.5)
                     .foregroundStyle(.white.opacity(0.52))
                 Spacer()
-                Text("\(keptIDs.count) kept")
+                Text(L10n.pick("\(L10n.num(keptIDs.count)) kept", ar: "تم إبقاء \(L10n.num(keptIDs.count))"))
                     .font(.caption2.weight(.bold).monospacedDigit())
                     .foregroundStyle(OLEDTheme.emeraldAccent)
             }
@@ -1316,7 +1409,7 @@ private struct SimilarShotsCompareStageView: View {
                             }
                             .overlay(alignment: .bottomLeading) {
                                 if item.isBestShot {
-                                    Text("Best")
+                                    Text(L10n.pick("Best", ar: "الأفضل"))
                                         .font(.system(size: 7.5, weight: .heavy))
                                         .foregroundStyle(.black)
                                         .padding(.horizontal, 4)
@@ -1376,7 +1469,11 @@ private struct SimilarShotsCompareStageView: View {
                     HStack(spacing: 6) {
                         Image(systemName: protectAllWhenKeepingAll ? "lock.shield.fill" : "checkmark.shield.fill")
                             .font(.caption.weight(.bold))
-                        Text(protectAllWhenKeepingAll ? "Keep All & Protect" : "Keep All Safe")
+                        Text(
+                            protectAllWhenKeepingAll
+                                ? L10n.pick("Keep All & Protect", ar: "إبقاء وحماية الكل")
+                                : L10n.pick("Keep All Safe", ar: "إبقاء الكل بأمان")
+                        )
                             .font(.caption.weight(.bold))
                             .lineLimit(1)
                     }
@@ -1398,7 +1495,7 @@ private struct SimilarShotsCompareStageView: View {
                     HStack(spacing: 5) {
                         Image(systemName: protectAllWhenKeepingAll ? "checkmark.circle.fill" : "circle")
                             .font(.caption.weight(.bold))
-                        Text("Protect All")
+                        Text(L10n.pick("Protect All", ar: "حماية الكل"))
                             .font(.caption.weight(.bold))
                             .lineLimit(1)
                     }
@@ -1415,7 +1512,7 @@ private struct SimilarShotsCompareStageView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Protect all photos in this cluster when keeping all safe")
+                .accessibilityLabel(L10n.pick("Protect all photos in this cluster when keeping all safe", ar: "حماية جميع صور هذه المجموعة"))
             }
         }
         .padding(.horizontal, 14)
@@ -1428,19 +1525,25 @@ private struct SimilarShotsCompareStageView: View {
     // MARK: - Stage Logic
 
     private func queueButtonTitle(trashCount: Int, bytes: Int64) -> String {
-        guard trashCount > 0 else { return "All Selected to Keep" }
+        guard trashCount > 0 else { return L10n.pick("All Selected to Keep", ar: "تم اختيار إبقاء الكل") }
         if bytes > 0 {
-            return "Keep Selected & Queue Rest to Trash (\(trashCount) • \(ByteSizeFormatter.format(bytes)))"
+            return L10n.pick(
+                "Keep Selected & Queue Rest to Trash (\(L10n.num(trashCount)) • \(ByteSizeFormatter.format(bytes)))",
+                ar: "إبقاء المختار ونقل البقية للسلة (\(L10n.num(trashCount)) • \(ByteSizeFormatter.format(bytes)))"
+            )
         }
-        return "Keep Selected & Queue Rest to Trash (\(trashCount))"
+        return L10n.pick(
+            "Keep Selected & Queue Rest to Trash (\(L10n.num(trashCount)))",
+            ar: "إبقاء المختار ونقل البقية للسلة (\(L10n.num(trashCount)))"
+        )
     }
 
     private func toggleKeep(for candidate: SimilarShotCandidate) {
         if candidate.isLockedSafe {
             HapticsManager.shared.selectionTick()
             let reason = candidate.isFavorite
-                ? "Favorited photos are locked as Keep and cannot be trashed."
-                : "Keep Safe photos are locked as Keep and cannot be trashed."
+                ? L10n.pick("Favorited photos are locked as Keep and cannot be trashed.", ar: "الصور المفضلة محمية تلقائياً ولا يمكن نقلها للسلة.")
+                : L10n.pick("Keep Safe photos are locked as Keep and cannot be trashed.", ar: "الصور المحمية مقفلة على الإبقاء ولا يمكن نقلها للسلة.")
             withAnimation(.easeInOut(duration: 0.18)) {
                 lockNoticeMessage = reason
             }
@@ -1501,11 +1604,6 @@ private struct SimilarShotsCompareStageView: View {
             panOffset = .zero
             committedPanOffset = .zero
         }
-    }
-
-    private func formatZoomMultiplier(_ scale: CGFloat) -> String {
-        let safe = scale.isFinite ? max(1.0, min(5.0, scale)) : 1.0
-        return String(format: "%.1f×", safe)
     }
 
     private func preloadStageImages(for ids: [String]) async {
@@ -1600,7 +1698,7 @@ private struct SynchronizedComparePane: View {
         .overlay(alignment: .topLeading) {
             HStack(spacing: 4) {
                 if candidate.isBestShot {
-                    Text("Best")
+                    Text(L10n.pick("Best", ar: "الأفضل"))
                         .font(.system(size: 10, weight: .heavy, design: .rounded))
                         .foregroundStyle(.black)
                         .padding(.horizontal, 7)
@@ -1611,7 +1709,7 @@ private struct SynchronizedComparePane: View {
                     HStack(spacing: 3) {
                         Image(systemName: "heart.fill")
                             .font(.system(size: 9, weight: .bold))
-                        Text("Favorite")
+                        Text(L10n.pick("Favorite", ar: "مفضلة"))
                             .font(.system(size: 9.5, weight: .bold))
                     }
                     .foregroundStyle(.white)
@@ -1622,7 +1720,7 @@ private struct SynchronizedComparePane: View {
                     HStack(spacing: 3) {
                         Image(systemName: "lock.shield.fill")
                             .font(.system(size: 9, weight: .bold))
-                        Text("Safe")
+                        Text(L10n.pick("Safe", ar: "محمي"))
                             .font(.system(size: 9.5, weight: .bold))
                     }
                     .foregroundStyle(.black)
@@ -1640,7 +1738,7 @@ private struct SynchronizedComparePane: View {
                 HStack(spacing: 4) {
                     Image(systemName: candidate.isLockedSafe ? "lock.fill" : (isKept ? "checkmark.circle.fill" : "circle"))
                         .font(.system(size: 15, weight: .bold))
-                    Text(isKept ? "Keep" : "Trash")
+                    Text(isKept ? L10n.t("Keep") : L10n.pick("Trash", ar: "حذف"))
                         .font(.system(size: 10.5, weight: .heavy, design: .rounded))
                 }
                 .foregroundStyle(isKept ? .black : .white)
@@ -1657,7 +1755,7 @@ private struct SynchronizedComparePane: View {
             }
             .buttonStyle(.plain)
             .padding(7)
-            .accessibilityLabel(isKept ? "Keep photo selected" : "Marked for Trash, tap to Keep")
+            .accessibilityLabel(isKept ? L10n.pick("Keep photo selected", ar: "محدد للإبقاء") : L10n.pick("Marked for Trash, tap to Keep", ar: "محدد للحذف، اضغط للإبقاء"))
         }
         // Bottom-left: File size & megapixels pill
         .overlay(alignment: .bottomLeading) {

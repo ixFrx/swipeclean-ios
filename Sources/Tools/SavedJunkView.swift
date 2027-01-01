@@ -13,9 +13,9 @@ enum NoGPSFilterMode: String, CaseIterable, Identifiable, Hashable, Sendable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .allNoGPS: return "All Saved"
-        case .excludeScreenshots: return "No Screenshots"
-        case .videosOnly: return "Videos Only"
+        case .allNoGPS: return L10n.pick("All Saved", ar: "كل المحفوظات")
+        case .excludeScreenshots: return L10n.pick("No Screenshots", ar: "بدون لقطات الشاشة")
+        case .videosOnly: return L10n.pick("Videos Only", ar: "الفيديوهات فقط")
         }
     }
 
@@ -30,16 +30,19 @@ enum NoGPSFilterMode: String, CaseIterable, Identifiable, Hashable, Sendable {
 struct SavedJunkView: View {
     let libraryStore: PhotoLibraryStore
 
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
     @State private var filterMode: NoGPSFilterMode = .allNoGPS
     @State private var activeBucket: MediaBucket?
     @State private var isScanning = true
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             OLEDTheme.canvas.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                Picker("Filter Saved Items", selection: $filterMode) {
+                Picker(L10n.pick("Filter Saved Items", ar: "تصفية المحفوظات"), selection: $filterMode) {
                     ForEach(NoGPSFilterMode.allCases) { mode in
                         Text(mode.title).tag(mode)
                     }
@@ -52,7 +55,7 @@ struct SavedJunkView: View {
                 if isScanning {
                     VStack(spacing: 14) {
                         ProgressView().tint(OLEDTheme.amberAccent)
-                        Text("Finding saved and downloaded items…")
+                        Text(L10n.pick("Finding saved and downloaded items…", ar: "جارٍ البحث عن المحفوظات والتنزيلات…"))
                             .font(.subheadline)
                             .foregroundStyle(.white.opacity(0.62))
                     }
@@ -62,7 +65,7 @@ struct SavedJunkView: View {
                 }
             }
         }
-        .navigationTitle("Saved & Downloaded")
+        .navigationTitle(L10n.pick("Saved & Downloaded", ar: "المحفوظات والتنزيلات"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -126,7 +129,9 @@ struct SavedJunkView: View {
 
         let bucket = MediaBucket.savedJunkBucket(
             modeKey: filterMode.rawValue,
-            title: filterMode == .allNoGPS ? "Saved & Downloaded" : "Saved • \(filterMode.title)",
+            title: filterMode == .allNoGPS
+                ? L10n.pick("Saved & Downloaded", ar: "المحفوظات والتنزيلات")
+                : L10n.pick("Saved • \(filterMode.title)", ar: "المحفوظات • \(filterMode.title)"),
             count: ids.count,
             mediaScopeHint: filterMode.mediaScope
         )

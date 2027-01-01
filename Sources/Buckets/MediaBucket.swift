@@ -13,11 +13,11 @@ enum SegregationDimension: String, Codable, CaseIterable, Identifiable, Hashable
 
     var title: String {
         switch self {
-        case .quality: return "Quality"
-        case .fileSize: return "File Size"
-        case .yearMonth: return "Year / Month"
-        case .length: return "Length"
-        case .status: return "Status"
+        case .quality: return L10n.t("Quality")
+        case .fileSize: return L10n.t("File Size")
+        case .yearMonth: return L10n.t("Year / Month")
+        case .length: return L10n.t("Length")
+        case .status: return L10n.t("Status")
         }
     }
 
@@ -203,6 +203,23 @@ struct MediaBucket: Identifiable, Hashable, Sendable {
         Color(hex: accentHex)
     }
 
+    /// Live-localized title safe for cached buckets and static definitions.
+    var displayTitle: String {
+        L10n.localizeBucketTitle(title)
+    }
+
+    /// Live-localized subtitle safe for cached buckets and static definitions.
+    var displaySubtitle: String {
+        L10n.t(subtitle)
+    }
+
+    /// Live-localized breadcrumb trail respecting RTL/LTR separators.
+    var displayBreadcrumb: String? {
+        guard let breadcrumb else { return nil }
+        let parts = breadcrumb.components(separatedBy: " › ").map { L10n.localizeBucketTitle($0) }
+        return parts.joined(separator: L10n.isArabic ? " ‹ " : " › ")
+    }
+
     var effectiveMediaScope: CompressionMediaScope {
         mediaScopeHint ?? bucketKind.defaultMediaScope
     }
@@ -220,32 +237,49 @@ struct MediaBucket: Identifiable, Hashable, Sendable {
         bucketKind == .onThisDay && id.contains(":all")
     }
 
-    /// Plain-English primary button title for `BucketDetailView` (e.g., "Shrink Videos", "Shrink Photos").
+    /// Plain-English / Arabic primary button title for `BucketDetailView` (e.g., "Shrink Videos", "ضغط الفيديوهات").
     func shrinkActionTitle(videoCount: Int, photoCount: Int, screenRecordingCount: Int) -> String {
         switch bucketKind {
         case .videos, .slomoVideos, .timelapses, .cinematic:
-            return "Shrink Videos"
+            return L10n.t("Shrink Videos")
         case .screenRecordings:
-            return "Shrink Recordings"
+            return L10n.t("Shrink Recordings")
         case .screenshots:
-            return "Shrink Screenshots"
+            return L10n.t("Shrink Screenshots")
         case .rawPhotos:
-            return "Shrink RAW Photos"
+            return L10n.t("Shrink RAW Photos")
         case .photos, .livePhotos, .portraits, .panoramas, .bursts:
-            return "Shrink Photos"
+            return L10n.t("Shrink Photos")
         default:
             if videoCount > 0 && photoCount == 0 {
-                return screenRecordingCount == videoCount ? "Shrink Recordings" : "Shrink Videos"
+                return screenRecordingCount == videoCount ? L10n.t("Shrink Recordings") : L10n.t("Shrink Videos")
             }
             if photoCount > 0 && videoCount == 0 {
-                return "Shrink Photos"
+                return L10n.t("Shrink Photos")
             }
-            return "Shrink Media"
+            return L10n.t("Shrink Media")
         }
     }
 
-    /// Plain-English media noun used inside Shrink confirmation buttons (e.g., "Shrink 50 Photos").
+    /// Localized media noun used inside Shrink confirmation buttons (e.g., "Shrink 50 Photos").
     func itemNoun(count: Int, scope: CompressionMediaScope) -> String {
+        if L10n.isArabic {
+            switch bucketKind {
+            case .screenshots:
+                return count == 1 ? "لقطة شاشة" : "لقطة شاشة"
+            case .screenRecordings:
+                return count == 1 ? "تسجيل شاشة" : "تسجيل شاشة"
+            case .rawPhotos:
+                return "صورة RAW"
+            default:
+                switch scope {
+                case .screenRecordingsOnly: return "تسجيل شاشة"
+                case .videosOnly: return (3...10).contains(count) ? "فيديوهات" : "فيديو"
+                case .photosOnly: return (3...10).contains(count) ? "صور" : "صورة"
+                case .mixed: return (3...10).contains(count) ? "عناصر" : "عنصر"
+                }
+            }
+        }
         let singular = (count == 1)
         switch bucketKind {
         case .screenshots:
@@ -446,12 +480,12 @@ struct MediaBucket: Identifiable, Hashable, Sendable {
     static let moreMediaTypeBuckets: [MediaBucket] = specialMediaTypeBuckets.filter { $0.bucketKind != .rawPhotos }
 
     static func yearBucket(_ year: Int, count: Int, bytes: Int64) -> MediaBucket {
-        let yearStr = String(year)
+        let yearStr = L10n.year(year)
         let sizeLabel = bytes > 0 ? " • \(ByteSizeFormatter.formatGigabytes(bytes))" : ""
         return MediaBucket(
             id: "year:\(yearStr)",
             title: yearStr,
-            subtitle: "\(count.formatted()) items\(sizeLabel)",
+            subtitle: "\(L10n.countItems(count))\(sizeLabel)",
             icon: "calendar",
             accentHex: "#57DCFF",
             bucketKind: .year,
@@ -470,7 +504,7 @@ struct MediaBucket: Identifiable, Hashable, Sendable {
         MediaBucket(
             id: "album:\(localIdentifier)",
             title: title,
-            subtitle: "\(count.formatted()) \(count == 1 ? "item" : "items")",
+            subtitle: L10n.countItems(count),
             icon: icon,
             accentHex: accentHex,
             bucketKind: .userAlbum,
@@ -489,7 +523,7 @@ struct MediaBucket: Identifiable, Hashable, Sendable {
         return MediaBucket(
             id: "day:\(Int(startOfDay.timeIntervalSince1970))",
             title: formattedDate,
-            subtitle: "\(count.formatted()) items\(sizeLabel)",
+            subtitle: "\(L10n.countItems(count))\(sizeLabel)",
             icon: "flame.fill",
             accentHex: "#FF5C57",
             bucketKind: .heavyDay,
@@ -503,7 +537,7 @@ struct MediaBucket: Identifiable, Hashable, Sendable {
         MediaBucket(
             id: "place:\(cityName)",
             title: cityName,
-            subtitle: "\(count.formatted()) \(count == 1 ? "item" : "items")",
+            subtitle: L10n.countItems(count),
             icon: "mappin.and.ellipse",
             accentHex: "#38D6AD",
             bucketKind: .place,
@@ -517,8 +551,12 @@ struct MediaBucket: Identifiable, Hashable, Sendable {
         count: Int? = nil,
         mediaScopeHint: CompressionMediaScope = .mixed
     ) -> MediaBucket {
-        let sub = count.map { "\($0.formatted()) \($0 == 1 ? "item" : "items") without camera location" }
-            ?? "Downloads, memes & saves without camera location"
+        let sub = count.map {
+            L10n.pick(
+                "\(L10n.countItems($0)) without camera location",
+                ar: "\(L10n.countItems($0)) بدون موقع الكاميرا"
+            )
+        } ?? L10n.t("Downloads, memes & saves without camera location")
         return MediaBucket(
             id: "sniper:noGPSJunk:\(modeKey)",
             title: title,

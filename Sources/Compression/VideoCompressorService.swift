@@ -117,7 +117,7 @@ enum VideoCompressionPreset: String, CaseIterable, Identifiable, Sendable {
             settings: settings
         )
         let mbps = Double(plan.targetBps) / 1_000_000.0
-        return String(format: "~%.1f Mbps HEVC", mbps)
+        return L10n.ltr("~\(L10n.decimal(mbps, places: 1)) Mbps HEVC")
     }
 
     func isEnabled(for specs: VideoSourceSpecs, isTrimmed: Bool = false, settings: CompressionSettings = .default) -> Bool {
@@ -176,7 +176,7 @@ struct VideoSourceSpecs: Sendable {
         if abs(nominalFPS - rounded) < 0.2 {
             return "\(Int(rounded)) fps"
         }
-        return String(format: "%.1f fps", nominalFPS)
+        return L10n.ltr("\(L10n.decimal(nominalFPS, places: 1)) fps")
     }
 
     var summaryLine: String {
@@ -228,15 +228,15 @@ enum VideoCompressionError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .missingVideoTrack:
-            return "Could not read a valid video track from this asset."
+            return L10n.pick("Could not read a valid video track from this asset.", ar: "تعذر قراءة مسار فيديو صالح من هذا الملف.")
         case .unavailableAVAsset:
-            return "Unable to load this video from Photos or iCloud."
+            return L10n.pick("Unable to load this video from Photos or iCloud.", ar: "تعذر تحميل هذا الفيديو من الصور أو iCloud.")
         case .iCloudDownloadTimedOut:
-            return "iCloud video download timed out — skipped so the batch keeps moving."
+            return L10n.pick("iCloud video download timed out — skipped so the batch keeps moving.", ar: "انتهت مهلة تنزيل الفيديو من iCloud — تم تخطيه لاستمرار الدفعة.")
         case .failedToStartPipeline(let detail):
-            return "Could not initialize hardware encoder: \(detail)"
+            return L10n.pick("Could not initialize hardware encoder: \(detail)", ar: "تعذر تشغيل محرك الضغط العتادي: \(detail)")
         case .transcodingFailed(let detail):
-            return "Video compression failed: \(detail)"
+            return L10n.pick("Video compression failed: \(detail)", ar: "فشل ضغط الفيديو: \(detail)")
         }
     }
 }
@@ -765,9 +765,9 @@ enum VideoCompressorService {
                 || Double(bitratePlan.targetBps) >= sourceBitrateBps * 0.95
             )
         {
-            let mbpsString = String(format: "%.1f", sourceBitrateBps / 1_000_000.0)
-            let floorMbps = String(format: "%.1f", bitratePlan.floorBps / 1_000_000.0)
-            let detail = isSourceHEVC ? "\(mbpsString) Mbps HEVC" : "\(mbpsString) Mbps"
+            let mbpsString = L10n.decimal(sourceBitrateBps / 1_000_000.0, places: 1)
+            let floorMbps = L10n.decimal(bitratePlan.floorBps / 1_000_000.0, places: 1)
+            let detail = L10n.ltr(isSourceHEVC ? "\(mbpsString) Mbps HEVC" : "\(mbpsString) Mbps")
             let reasonText = CompressionSkipReason.alreadyLean(detail: detail).runnerLabel
             let origSnapshot = reclaimableOriginalBytes
             Task.detached(priority: .utility) {

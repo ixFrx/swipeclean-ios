@@ -562,7 +562,7 @@ final class ChunkedBatchEngine {
     private(set) var totalAfterBytes: Int64 = 0
 
     private(set) var currentItemProgress: Double = 0
-    private(set) var currentPhaseLabel: String = "Preparing…"
+    private(set) var currentPhaseLabel: String = L10n.pick("Preparing…", ar: "جارٍ التحضير…")
     private(set) var currentItemMetaTag: String = ""
     private(set) var isTakingBreather: Bool = false
     private(set) var isFlushingOriginals: Bool = false
@@ -642,11 +642,11 @@ final class ChunkedBatchEngine {
 
     var mediaNounPlural: String {
         switch category {
-        case .screenRecordings: return "Recordings"
-        case .videos: return "Videos"
-        case .screenshots: return "Screenshots"
-        case .photosAndRAW: return "Photos"
-        case .files: return "Items"
+        case .screenRecordings: return L10n.pick("Recordings", ar: "تسجيلات الشاشة")
+        case .videos: return L10n.pick("Videos", ar: "الفيديوهات")
+        case .screenshots: return L10n.pick("Screenshots", ar: "لقطات الشاشة")
+        case .photosAndRAW: return L10n.pick("Photos", ar: "الصور")
+        case .files: return L10n.pick("Items", ar: "العناصر")
         }
     }
 
@@ -661,13 +661,15 @@ final class ChunkedBatchEngine {
         }
         let totalMinutes = Int((seconds / 60.0).rounded())
         if totalMinutes < 1 {
-            return "<1m left"
+            return L10n.pick("<1m left", ar: "أقل من دقيقة")
         } else if totalMinutes < 60 {
-            return "~\(totalMinutes)m left"
+            return L10n.pick("~\(totalMinutes)m left", ar: "متبقي ~\(totalMinutes) د")
         } else {
             let h = totalMinutes / 60
             let m = totalMinutes % 60
-            return m == 0 ? "~\(h)h left" : "~\(h)h \(m)m left"
+            return m == 0
+                ? L10n.pick("~\(h)h left", ar: "متبقي ~\(h) س")
+                : L10n.pick("~\(h)h \(m)m left", ar: "متبقي ~\(h) س \(m) د")
         }
     }
 
@@ -885,7 +887,10 @@ final class ChunkedBatchEngine {
             hasFlushedCurrentOriginals = true
             shrunkSinceFlushPrompt = 0
             let sizeStr = diskBytes > 0 ? " (\(ByteSizeFormatter.format(diskBytes)))" : ""
-            flushStatusMessage = "Flushed \(count.formatted()) originals\(sizeStr) to Recently Deleted! Net savings counted once."
+            flushStatusMessage = L10n.pick(
+                "Flushed \(L10n.num(count)) originals\(sizeStr) to Recently Deleted! Net savings counted once.",
+                ar: "تم نقل \(L10n.countOriginals(count))\(sizeStr) إلى المحذوفة مؤخراً! تم احتساب التوفير مرة واحدة فقط."
+            )
             await queuePersistence.replaceOriginalsLog(with: [])
             HapticsManager.shared.celebrationSequence()
 
@@ -895,14 +900,14 @@ final class ChunkedBatchEngine {
             flushableOriginalsBytes = 0
             hasFlushedCurrentOriginals = true
             shrunkSinceFlushPrompt = 0
-            flushStatusMessage = "Originals already cleared."
+            flushStatusMessage = L10n.pick("Originals already cleared.", ar: "تم حذف الأصول المضغوطة مسبقاً.")
             await queuePersistence.replaceOriginalsLog(with: [])
 
         case .cancelled:
             break
 
         case .failed(let err):
-            flushStatusMessage = "Could not flush originals: \(err)"
+            flushStatusMessage = L10n.pick("Could not flush originals: \(err)", ar: "تعذر حذف الأصول: \(err)")
         }
     }
 
@@ -954,7 +959,12 @@ final class ChunkedBatchEngine {
         hasSummaryAvailable = false
 
         currentItemProgress = 0
-        currentPhaseLabel = isFreshStart ? "Preparing batch…" : "Resuming from #\(min(totalCount, currentIndex + 1))…"
+        currentPhaseLabel = isFreshStart
+            ? L10n.pick("Preparing batch…", ar: "جارٍ تجهيز الدفعة…")
+            : L10n.pick(
+                "Resuming from #\(L10n.num(min(totalCount, currentIndex + 1)))…",
+                ar: "جارٍ الاستئناف من #\(L10n.num(min(totalCount, currentIndex + 1)))…"
+            )
         currentItemMetaTag = ""
         isTakingBreather = false
         stopMode = .none
@@ -1035,7 +1045,7 @@ final class ChunkedBatchEngine {
             if pendingMemoryWarningRecovery {
                 pendingMemoryWarningRecovery = false
                 isTakingBreather = true
-                currentPhaseLabel = "Freeing memory (3s breather)…"
+                currentPhaseLabel = L10n.pick("Freeing memory (3s breather)…", ar: "تفريغ الذاكرة (استراحة 3 ثوانٍ)…")
                 MediaCacheManager.shared.purgeAllCaches()
                 PhotoCompressorService.clearGPUCaches()
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -1048,7 +1058,7 @@ final class ChunkedBatchEngine {
                 paceMode: paceMode,
                 guardEnabled: activeSettings.thermalCooldownGuard,
                 onCooldownTick: { [weak self] in
-                    self?.currentPhaseLabel = "Cooling down to stay smooth…"
+                    self?.currentPhaseLabel = L10n.pick("Cooling down to stay smooth…", ar: "جارٍ التبريد للحفاظ على السلاسة…")
                     self?.updateBackgroundLiveActivity(forceTitleUpdate: true)
                 }
             )
@@ -1073,7 +1083,7 @@ final class ChunkedBatchEngine {
             let cachedMeta = libraryStore?.cachedMetadata(for: nextID)
             let knownBytes = cachedMeta?.fileSizeBytes ?? LibraryIndexEngine.computeAssetByteSize(asset)
             let isScreenRec = libraryStore?.isScreenRecording(asset) ?? false
-            let resTag = cachedMeta?.resolutionTag ?? (isVideo ? "Video" : "Photo")
+            let resTag = cachedMeta?.resolutionTag ?? (isVideo ? L10n.pick("Video", ar: "فيديو") : L10n.pick("Photo", ar: "صورة"))
             let itemCategory: StorageCategory = {
                 if isScreenRec { return .screenRecordings }
                 if isVideo { return .videos }
@@ -1083,14 +1093,16 @@ final class ChunkedBatchEngine {
 
             currentItemProgress = 0
             currentItemMetaTag = "\(resTag) • \(knownBytes > 0 ? ByteSizeFormatter.format(knownBytes) : "iCloud")"
-            currentPhaseLabel = isVideo ? "Checking video…" : "Checking photo…"
+            currentPhaseLabel = isVideo
+                ? L10n.pick("Checking video…", ar: "جارٍ فحص الفيديو…")
+                : L10n.pick("Checking photo…", ar: "جارٍ فحص الصورة…")
             updateBackgroundLiveActivity(forceTitleUpdate: false)
 
             // ZERO-DOWNLOAD PRE-SKIP GATE:
             // Check Trash Queue membership, Already-Shrunk IDs, Live Photo policy, and enriched CompressionPlanner
             // BEFORE ever asking PhotoKit to download an asset over Wi-Fi / cellular from iCloud!
             if libraryStore?.trashQueueSet.contains(nextID) == true {
-                let reasonLabel = "Already in Trash Queue"
+                let reasonLabel = L10n.pick("Already in Trash Queue", ar: "موجود في سلة المحذوفات")
                 skippedCount += 1
                 currentIndex += 1
                 completedCount += 1
@@ -1159,7 +1171,9 @@ final class ChunkedBatchEngine {
                 continue
             }
 
-            currentPhaseLabel = isVideo ? "Loading video…" : "Loading photo…"
+            currentPhaseLabel = isVideo
+                ? L10n.pick("Loading video…", ar: "جارٍ تحميل الفيديو…")
+                : L10n.pick("Loading photo…", ar: "جارٍ تحميل الصورة…")
 
             let handle = CompressionCancellationHandle()
             activeHandle = handle
@@ -1188,13 +1202,15 @@ final class ChunkedBatchEngine {
                             guard let self, self.isRunning else { return }
                             switch progress {
                             case .downloadingFromCloud(let p):
-                                self.currentPhaseLabel = "Downloading video from iCloud…"
+                                self.currentPhaseLabel = L10n.pick("Downloading video from iCloud…", ar: "جارٍ تنزيل الفيديو من iCloud…")
                                 self.currentItemProgress = p * 0.40
                             case .transcoding(let p):
-                                self.currentPhaseLabel = isScreenRec ? "Shrinking Screen Recording…" : "Shrinking Video (HEVC)…"
+                                self.currentPhaseLabel = isScreenRec
+                                    ? L10n.pick("Shrinking Screen Recording…", ar: "جارٍ ضغط تسجيل الشاشة…")
+                                    : L10n.pick("Shrinking Video (HEVC)…", ar: "جارٍ ضغط الفيديو (HEVC)…")
                                 self.currentItemProgress = 0.40 + p * 0.56
                             case .savingToLibrary:
-                                self.currentPhaseLabel = "Saving copy & preserving albums…"
+                                self.currentPhaseLabel = L10n.pick("Saving copy & preserving albums…", ar: "جارٍ حفظ النسخة والألبومات…")
                                 self.currentItemProgress = 0.98
                             }
                             self.updateBackgroundLiveActivity(forceTitleUpdate: false)
@@ -1259,13 +1275,13 @@ final class ChunkedBatchEngine {
                             guard let self, self.isRunning else { return }
                             switch progress {
                             case .downloadingFromCloud(let p):
-                                self.currentPhaseLabel = "Downloading photo from iCloud…"
+                                self.currentPhaseLabel = L10n.pick("Downloading photo from iCloud…", ar: "جارٍ تنزيل الصورة من iCloud…")
                                 self.currentItemProgress = p * 0.50
                             case .encoding:
-                                self.currentPhaseLabel = "Encoding Display-P3 HEIC…"
+                                self.currentPhaseLabel = L10n.pick("Encoding Display-P3 HEIC…", ar: "جارٍ ضغط الصورة بصيغة HEIC…")
                                 self.currentItemProgress = 0.74
                             case .savingToLibrary:
-                                self.currentPhaseLabel = "Saving HEIC & organizing albums…"
+                                self.currentPhaseLabel = L10n.pick("Saving HEIC & organizing albums…", ar: "جارٍ حفظ الصورة والألبومات…")
                                 self.currentItemProgress = 0.96
                             }
                             self.updateBackgroundLiveActivity(forceTitleUpdate: false)
@@ -1525,7 +1541,7 @@ final class ChunkedBatchEngine {
 
             if paceMode == .steady {
                 isTakingBreather = true
-                currentPhaseLabel = "Memory & thermal settle (2s)…"
+                currentPhaseLabel = L10n.pick("Memory & thermal settle (2s)…", ar: "استراحة ذاكرة وحرارة (2 ث)…")
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 isTakingBreather = false
                 return
@@ -1547,10 +1563,11 @@ final class ChunkedBatchEngine {
 
         if breatherSec >= 1.0 {
             isTakingBreather = true
-            let labelSec = String(format: "%.1fs", breatherSec)
+            let labelSec = "\(L10n.decimal(breatherSec, places: 1))s"
+            let labelSecAr = "\(L10n.decimal(breatherSec, places: 1)) ث"
             currentPhaseLabel = thermalGuard.isWarm
-                ? "Warm — cooling breather (\(labelSec))…"
-                : "Steady breather (\(labelSec))…"
+                ? L10n.pick("Warm — cooling breather (\(labelSec))…", ar: "دافئ — استراحة تبريد (\(labelSecAr))…")
+                : L10n.pick("Steady breather (\(labelSec))…", ar: "استراحة هادئة (\(labelSecAr))…")
         }
 
         // Sleep in 250ms slices so Pause / Cancel responds immediately

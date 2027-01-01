@@ -11,9 +11,9 @@ private enum StaticVideoTabFilter: String, CaseIterable, Identifiable, Sendable 
 
     var title: String {
         switch self {
-        case .all: return "All Static"
-        case .musicOrCover: return "Music / Cover"
-        case .slidesOrLecture: return "Slides / Lectures"
+        case .all: return L10n.pick("All Static", ar: "الكل")
+        case .musicOrCover: return L10n.pick("Music / Cover", ar: "موسيقى / أغلفة")
+        case .slidesOrLecture: return L10n.pick("Slides / Lectures", ar: "شرائح / محاضرات")
         }
     }
 }
@@ -25,6 +25,8 @@ private enum StaticVideoTabFilter: String, CaseIterable, Identifiable, Sendable 
 @MainActor
 struct StaticVideoRadarView: View {
     let libraryStore: PhotoLibraryStore
+
+    @EnvironmentObject private var languageManager: AppLanguageManager
 
     @State private var yearFilter: RadarYearFilter = .allYears
     @State private var minDuration: StaticVideoMinDuration = .min1
@@ -83,6 +85,7 @@ struct StaticVideoRadarView: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             OLEDTheme.canvas.ignoresSafeArea()
 
@@ -94,7 +97,7 @@ struct StaticVideoRadarView: View {
                 setupView
             }
         }
-        .navigationTitle("Static Video Radar")
+        .navigationTitle(L10n.t("Static-Background Video Radar"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -109,7 +112,7 @@ struct StaticVideoRadarView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.85))
                     }
-                    .accessibilityLabel("Adjust Scan Filters")
+                    .accessibilityLabel(L10n.pick("Adjust Scan Filters", ar: "تعديل فلاتر الفحص"))
                 }
 
                 Button {
@@ -119,7 +122,7 @@ struct StaticVideoRadarView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "trash.fill")
                             .font(.caption2.weight(.bold))
-                        Text("\(libraryStore.trashCount)")
+                        Text(L10n.num(libraryStore.trashCount))
                             .font(.caption.weight(.bold).monospacedDigit())
                     }
                     .foregroundStyle(libraryStore.trashCount > 0 ? .white : .white.opacity(0.60))
@@ -152,20 +155,23 @@ struct StaticVideoRadarView: View {
                     queueAssetsToManualTrash([assetID])
                 }
             )
+            .applyAppLanguage()
         }
         .sheet(isPresented: $showTrashSheet) {
             TrashReviewSheet(libraryStore: libraryStore)
+                .applyAppLanguage()
         }
         .sheet(isPresented: $showProtectedSheet) {
             ProtectedItemsSheet(libraryStore: libraryStore)
+                .applyAppLanguage()
         }
         .alert(
-            "Scan Error",
+            L10n.pick("Scan Error", ar: "خطأ في الفحص"),
             isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
         ) {
-            Button("OK", role: .cancel) { errorMessage = nil }
+            Button(L10n.t("OK"), role: .cancel) { errorMessage = nil }
         } message: {
-            Text(errorMessage ?? "Something went wrong.")
+            Text(errorMessage ?? L10n.pick("Something went wrong.", ar: "حدث خطأ ما."))
         }
     }
 
@@ -186,10 +192,13 @@ struct StaticVideoRadarView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Static-Background Video Radar")
+                        Text(L10n.t("Static-Background Video Radar"))
                             .font(.headline.weight(.bold))
                             .foregroundStyle(.white)
-                        Text("Catches long music/lyric album-cover videos and static lecture recordings hogging gigabytes by sampling 6 instant keyframes across the timeline.")
+                        Text(L10n.pick(
+                            "Catches long music/lyric album-cover videos and static lecture recordings hogging gigabytes by sampling 6 instant keyframes across the timeline.",
+                            ar: "يكتشف فيديوهات الأغاني ذات الصورة الثابتة وتسجيلات المحاضرات الطويلة التي تستهلك الجيجابايتات بفحص 6 لقطات سريعة عبر المقطع."
+                        ))
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.64))
                             .fixedSize(horizontal: false, vertical: true)
@@ -211,11 +220,11 @@ struct StaticVideoRadarView: View {
 
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Label("Minimum Video Length", systemImage: "timer")
+                            Label(L10n.pick("Minimum Video Length", ar: "أقل مدة للفيديو"), systemImage: "timer")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(.white.opacity(0.68))
                             Spacer()
-                            Text("\(scopeVideoCount.formatted()) matching videos")
+                            Text(L10n.pick("\(L10n.num(scopeVideoCount)) matching videos", ar: "\(L10n.num(scopeVideoCount)) فيديو مطابق"))
                                 .font(.caption.weight(.bold).monospacedDigit())
                                 .foregroundStyle(OLEDTheme.violetAccent)
                         }
@@ -253,10 +262,13 @@ struct StaticVideoRadarView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Toggle(isOn: $includeCloudVideos) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Include iCloud Videos")
+                            Text(L10n.pick("Include iCloud Videos", ar: "تضمين فيديوهات iCloud"))
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
-                            Text("Off by default so local videos scan in seconds without triggering gigabytes of iCloud downloads.")
+                            Text(L10n.pick(
+                                "Off by default so local videos scan in seconds without triggering gigabytes of iCloud downloads.",
+                                ar: "متوقف افتراضياً لفحص الفيديوهات المحلية في ثوانٍ دون استهلاك تنزيلات iCloud."
+                            ))
                                 .font(.caption2)
                                 .foregroundStyle(.white.opacity(0.55))
                         }
@@ -268,12 +280,15 @@ struct StaticVideoRadarView: View {
                     HStack(spacing: 10) {
                         Image(systemName: "lock.shield.fill")
                             .foregroundStyle(OLEDTheme.emeraldAccent)
-                        Text("Favorites & \(libraryStore.protectedAssetIDs.count) Keep Safe items are automatically excluded.")
+                        Text(L10n.pick(
+                            "Favorites & \(L10n.num(libraryStore.protectedAssetIDs.count)) Keep Safe items are automatically excluded.",
+                            ar: "يتم استبعاد المفضلة و\(L10n.num(libraryStore.protectedAssetIDs.count)) عنصر محمي تلقائياً."
+                        ))
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.62))
                         Spacer()
                         if !libraryStore.protectedAssetIDs.isEmpty {
-                            Button("Manage") {
+                            Button(L10n.pick("Manage", ar: "إدارة")) {
                                 HapticsManager.shared.buttonTap()
                                 showProtectedSheet = true
                             }
@@ -296,7 +311,7 @@ struct StaticVideoRadarView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "waveform.and.magnifyingglass")
                             .font(.body.weight(.bold))
-                        Text("Scan \(scopeVideoCount.formatted()) Long Videos")
+                        Text(L10n.pick("Scan \(L10n.num(scopeVideoCount)) Long Videos", ar: "فحص \(L10n.num(scopeVideoCount)) فيديو طويل"))
                             .font(.headline.weight(.bold).monospacedDigit())
                     }
                     .foregroundStyle(.black)
@@ -331,14 +346,24 @@ struct StaticVideoRadarView: View {
             }
 
             VStack(spacing: 6) {
-                Text(scanProgress.isCoolingDown ? "Cooling Down Briefly…" : "Analyzing Video Timelines…")
+                Text(
+                    scanProgress.isCoolingDown
+                        ? L10n.pick("Cooling Down Briefly…", ar: "تبريد سريع للجهاز…")
+                        : L10n.pick("Analyzing Video Timelines…", ar: "جارٍ تحليل الفيديوهات…")
+                )
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.white)
-                Text("Scanned \(scanProgress.scanned.formatted()) of \(scanProgress.total.formatted()) • Found \(scanProgress.foundCount.formatted())")
+                Text(L10n.pick(
+                    "Scanned \(L10n.num(scanProgress.scanned)) of \(L10n.num(scanProgress.total)) • Found \(L10n.num(scanProgress.foundCount))",
+                    ar: "تم فحص \(L10n.num(scanProgress.scanned)) من \(L10n.num(scanProgress.total)) • عُثر على \(L10n.num(scanProgress.foundCount))"
+                ))
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.70))
                 if scanProgress.skippedCloudCount > 0 {
-                    Text("\(scanProgress.skippedCloudCount.formatted()) iCloud videos skipped (local-only)")
+                    Text(L10n.pick(
+                        "\(L10n.num(scanProgress.skippedCloudCount)) iCloud videos skipped (local-only)",
+                        ar: "تم تخطي \(L10n.num(scanProgress.skippedCloudCount)) فيديو في iCloud (محلي فقط)"
+                    ))
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.48))
                 }
@@ -351,7 +376,7 @@ struct StaticVideoRadarView: View {
             Button {
                 cancelScanCompletely()
             } label: {
-                Text("Cancel Scan")
+                Text(L10n.pick("Cancel Scan", ar: "إلغاء الفحص"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(OLEDTheme.coralAccent)
                     .padding(.horizontal, 22)
@@ -372,14 +397,20 @@ struct StaticVideoRadarView: View {
             if !isScanning && allItems.isEmpty {
                 VStack(spacing: 18) {
                     ContentUnavailableView(
-                        "No Static Long Videos Found",
+                        L10n.pick("No Static Long Videos Found", ar: "لم يُعثر على فيديوهات بخلفية ثابتة"),
                         systemImage: "checkmark.seal.fill",
-                        description: Text("No static music/cover videos or static slide recordings (\(minDuration.chipTitle)) matched in \(yearFilter.chipTitle).")
+                        description: Text(L10n.pick(
+                            "No static music/cover videos or static slide recordings (\(minDuration.chipTitle)) matched in \(yearFilter.chipTitle).",
+                            ar: "لا توجد فيديوهات أغاني بصورة ثابتة أو تسجيلات شرائح (\(minDuration.chipTitle)) في \(yearFilter.chipTitle)."
+                        ))
                     )
                     .foregroundStyle(.white)
 
                     if skippedCloudCount > 0 && !includeCloudVideos {
-                        Text("\(skippedCloudCount.formatted()) iCloud videos skipped • Turn on iCloud scan if needed")
+                        Text(L10n.pick(
+                            "\(L10n.num(skippedCloudCount)) iCloud videos skipped • Turn on iCloud scan if needed",
+                            ar: "تم تخطي \(L10n.num(skippedCloudCount)) فيديو في iCloud • فعّل فحص iCloud عند الحاجة"
+                        ))
                             .font(.caption)
                             .foregroundStyle(OLEDTheme.amberAccent)
                             .multilineTextAlignment(.center)
@@ -390,7 +421,7 @@ struct StaticVideoRadarView: View {
                         HapticsManager.shared.buttonTap()
                         resetToSetup()
                     } label: {
-                        Text("Adjust Filters")
+                        Text(L10n.pick("Adjust Filters", ar: "تعديل الفلاتر"))
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(.black)
                             .padding(.horizontal, 22)
@@ -411,7 +442,7 @@ struct StaticVideoRadarView: View {
                         filterTabBar
 
                         if filteredItems.isEmpty {
-                            Text("No videos in this category.")
+                            Text(L10n.pick("No videos in this category.", ar: "لا توجد فيديوهات في هذا التصنيف."))
                                 .font(.subheadline)
                                 .foregroundStyle(.white.opacity(0.55))
                                 .frame(maxWidth: .infinity, alignment: .center)
@@ -442,10 +473,20 @@ struct StaticVideoRadarView: View {
                     .controlSize(.small)
                     .tint(scanProgress.isCoolingDown ? OLEDTheme.amberAccent : OLEDTheme.violetAccent)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(scanProgress.isCoolingDown ? "Cooling down iPhone…" : "Scanned \(scanProgress.scanned.formatted()) of \(scanProgress.total.formatted()) videos")
+                    Text(
+                        scanProgress.isCoolingDown
+                            ? L10n.pick("Cooling down iPhone…", ar: "جارٍ تبريد الآيفون…")
+                            : L10n.pick(
+                                "Scanned \(L10n.num(scanProgress.scanned)) of \(L10n.num(scanProgress.total)) videos",
+                                ar: "تم فحص \(L10n.num(scanProgress.scanned)) من \(L10n.num(scanProgress.total)) فيديو"
+                            )
+                    )
                         .font(.subheadline.weight(.bold).monospacedDigit())
                         .foregroundStyle(.white)
-                    Text("Found \(scanProgress.foundCount.formatted()) static • \(ByteSizeFormatter.format(scanProgress.foundBytes))")
+                    Text(L10n.pick(
+                        "Found \(L10n.num(scanProgress.foundCount)) static • \(ByteSizeFormatter.format(scanProgress.foundBytes))",
+                        ar: "عُثر على \(L10n.num(scanProgress.foundCount)) ثابت • \(ByteSizeFormatter.format(scanProgress.foundBytes))"
+                    ))
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(OLEDTheme.violetAccent)
                 }
@@ -453,7 +494,7 @@ struct StaticVideoRadarView: View {
                 Button {
                     stopAndReviewNow()
                 } label: {
-                    Text("Stop & Review")
+                    Text(L10n.pick("Stop & Review", ar: "إيقاف ومراجعة"))
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.black)
                         .padding(.horizontal, 12)
@@ -478,19 +519,28 @@ struct StaticVideoRadarView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("\(allItems.count.formatted()) Static Videos • \(ByteSizeFormatter.format(totalFoundBytes))")
+                    Text(L10n.pick(
+                        "\(L10n.num(allItems.count)) Static Videos • \(ByteSizeFormatter.format(totalFoundBytes))",
+                        ar: "\(L10n.num(allItems.count)) فيديو بخلفية ثابتة • \(ByteSizeFormatter.format(totalFoundBytes))"
+                    ))
                         .font(.headline.weight(.bold).monospacedDigit())
                         .foregroundStyle(.white)
                     Text(wasStoppedEarly
-                         ? "Stopped early • Sorted Largest File First. Tap any filmstrip to play."
-                         : "Sorted Largest File First • Tap any filmstrip to play with audio.")
+                         ? L10n.pick(
+                            "Stopped early • Sorted Largest File First. Tap any filmstrip to play.",
+                            ar: "توقف مبكر • مرتبة حسب الأكبر حجماً. اضغط الشريط للتشغيل."
+                         )
+                         : L10n.pick(
+                            "Sorted Largest File First • Tap any filmstrip to play with audio.",
+                            ar: "مرتبة حسب الأكبر حجماً • اضغط أي شريط للتشغيل مع الصوت."
+                         ))
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.60))
                 }
                 Spacer()
                 let visIDs = Set(filteredItems.map(\.id))
                 let allSelected = !visIDs.isEmpty && visIDs.isSubset(of: selectedIDs)
-                Button(allSelected ? "Clear" : "Select All") {
+                Button(allSelected ? L10n.pick("Clear", ar: "إلغاء") : L10n.t("Select All")) {
                     HapticsManager.shared.buttonTap()
                     if allSelected {
                         selectedIDs.subtract(visIDs)
@@ -504,7 +554,10 @@ struct StaticVideoRadarView: View {
             }
 
             if skippedCloudCount > 0 && !includeCloudVideos {
-                Text("\(skippedCloudCount.formatted()) iCloud videos skipped • Turn on iCloud scan if needed")
+                Text(L10n.pick(
+                    "\(L10n.num(skippedCloudCount)) iCloud videos skipped • Turn on iCloud scan if needed",
+                    ar: "تم تخطي \(L10n.num(skippedCloudCount)) فيديو في iCloud • فعّل فحص iCloud عند الحاجة"
+                ))
                     .font(.caption2)
                     .foregroundStyle(OLEDTheme.amberAccent.opacity(0.92))
             }
@@ -529,10 +582,10 @@ struct StaticVideoRadarView: View {
                     HapticsManager.shared.buttonTap()
                     selectedTab = tab
                 } label: {
-                    Text("\(tab.title) (\(count))")
+                    Text("\(tab.title) (\(L10n.num(count)))")
                         .font(.caption.weight(.bold).monospacedDigit())
                         .lineLimit(1)
-                        .minimumScaleFactor(0.82)
+                        .minimumScaleFactor(0.75)
                         .foregroundStyle(isSelected ? .black : .white.opacity(0.84))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
@@ -571,7 +624,7 @@ struct StaticVideoRadarView: View {
                             .background(accent.opacity(0.16), in: Capsule())
 
                         if let date = item.creationDate {
-                            Text(date.formatted(date: .abbreviated, time: .omitted))
+                            Text(L10n.formatDate(date, dateStyle: .medium, timeStyle: .none))
                                 .font(.caption2)
                                 .foregroundStyle(.white.opacity(0.48))
                         }
@@ -596,7 +649,7 @@ struct StaticVideoRadarView: View {
                         .background(OLEDTheme.emeraldAccent.opacity(0.16), in: Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Keep video safe")
+                .accessibilityLabel(L10n.pick("Keep video safe", ar: "حماية الفيديو"))
 
                 Button {
                     queueAssetsToManualTrash([item.id])
@@ -608,19 +661,20 @@ struct StaticVideoRadarView: View {
                         .background(OLEDTheme.coralAccent.opacity(0.16), in: Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Queue video to Trash")
+                .accessibilityLabel(L10n.pick("Queue video to Trash", ar: "نقل الفيديو للسلة"))
             }
 
-            // 3-Frame Filmstrip (Start • Mid • End) — tap anywhere on strip to play inline/sheet video preview
+            // 3-Frame Filmstrip (Start • Mid • End) — strictly LTR timeline progression!
             Button {
                 openVideoPreview(item)
             } label: {
                 ZStack {
                     HStack(spacing: 5) {
-                        FilmstripFrameCell(jpegData: item.startFrameJPEG, label: "Start")
-                        FilmstripFrameCell(jpegData: item.midFrameJPEG, label: "Mid")
-                        FilmstripFrameCell(jpegData: item.endFrameJPEG, label: "End")
+                        FilmstripFrameCell(jpegData: item.startFrameJPEG, label: L10n.pick("Start", ar: "البداية"))
+                        FilmstripFrameCell(jpegData: item.midFrameJPEG, label: L10n.pick("Mid", ar: "المنتصف"))
+                        FilmstripFrameCell(jpegData: item.endFrameJPEG, label: L10n.pick("End", ar: "النهاية"))
                     }
+                    .environment(\.layoutDirection, .leftToRight)
 
                     Image(systemName: "play.circle.fill")
                         .font(.system(size: 32))
@@ -652,9 +706,14 @@ struct StaticVideoRadarView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "lock.shield.fill")
                             .font(.caption.weight(.bold))
-                        Text(count > 0 ? "Keep Safe (\(count))" : "Keep Safe")
+                        Text(
+                            count > 0
+                                ? L10n.pick("Keep Safe (\(L10n.num(count)))", ar: "حماية (\(L10n.num(count)))")
+                                : L10n.t("Keep Safe")
+                        )
                             .font(.subheadline.weight(.bold).monospacedDigit())
                             .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                     .foregroundStyle(count > 0 ? .black : .white.opacity(0.42))
                     .frame(maxWidth: .infinity)
@@ -676,7 +735,7 @@ struct StaticVideoRadarView: View {
                         Text(queueLabel(count: count, bytes: selectedVisibleBytes))
                             .font(.subheadline.weight(.bold).monospacedDigit())
                             .lineLimit(1)
-                            .minimumScaleFactor(0.84)
+                            .minimumScaleFactor(0.78)
                     }
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
@@ -698,11 +757,14 @@ struct StaticVideoRadarView: View {
     }
 
     private func queueLabel(count: Int, bytes: Int64) -> String {
-        guard count > 0 else { return "Queue to Trash" }
+        guard count > 0 else { return L10n.pick("Queue to Trash", ar: "نقل للسلة") }
         if bytes > 0 {
-            return "Trash \(count) • \(ByteSizeFormatter.format(bytes))"
+            return L10n.pick(
+                "Trash \(L10n.num(count)) • \(ByteSizeFormatter.format(bytes))",
+                ar: "سلة (\(L10n.num(count))) • \(ByteSizeFormatter.format(bytes))"
+            )
         }
-        return "Trash \(count)"
+        return L10n.pick("Trash \(L10n.num(count))", ar: "نقل للسلة (\(L10n.num(count)))")
     }
 
     // MARK: - Actions
@@ -741,7 +803,7 @@ struct StaticVideoRadarView: View {
             foundCount: 0,
             foundBytes: 0,
             skippedCloudCount: 0,
-            phaseTitle: "Starting Static Video Radar…",
+            phaseTitle: L10n.pick("Starting Static Video Radar…", ar: "جارٍ بدء رادار الفيديوهات الثابتة…"),
             isCoolingDown: false
         )
 
@@ -839,7 +901,10 @@ struct StaticVideoRadarView: View {
         var badges: [String: String] = [:]
         var details: [String: String] = [:]
         for entry in items {
-            badges[entry.id] = "\(entry.kind.title) • \(entry.staticScorePercent)% static"
+            badges[entry.id] = L10n.pick(
+                "\(entry.kind.title) • \(entry.staticScorePercent)% static",
+                ar: "\(entry.kind.title) • ثبات \(entry.staticScorePercent)%"
+            )
             details[entry.id] = entry.summaryTelemetryLine
         }
         previewContext = RadarPreviewContext(
@@ -859,7 +924,10 @@ struct StaticVideoRadarView: View {
         selectedIDs.subtract(removed)
         allItems.removeAll { removed.contains($0.id) }
         libraryStore.showDeletionBanner(
-            "Locked \(ids.count) \(ids.count == 1 ? "video" : "videos") in Keep Safe."
+            L10n.pick(
+                "Locked \(L10n.countVideos(ids.count)) in Keep Safe.",
+                ar: "تمت حماية \(L10n.countVideos(ids.count))."
+            )
         )
     }
 
@@ -872,7 +940,10 @@ struct StaticVideoRadarView: View {
         selectedIDs.subtract(removed)
         allItems.removeAll { removed.contains($0.id) }
         libraryStore.showDeletionBanner(
-            "Queued \(ids.count) static \(ids.count == 1 ? "video" : "videos") to Trash (Manual)."
+            L10n.pick(
+                "Queued \(L10n.countVideos(ids.count)) to Trash (Manual).",
+                ar: "تمت إضافة \(L10n.countVideos(ids.count)) إلى سلة المحذوفات."
+            )
         )
     }
 }

@@ -3,15 +3,17 @@ import SwiftUI
 /// Chronological scrollable log of every completed Wave, Batch Shrink, Single Shrink, and Trash Flush.
 struct CleanupLedgerView: View {
     let entries: [CleanupLedgerEntry]
+    @EnvironmentObject private var languageManager: AppLanguageManager
 
     var body: some View {
+        let _ = languageManager.language
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Cleanup History")
+                Text(L10n.pick("Cleanup History", ar: "سجل التنظيف"))
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.white)
                 Spacer()
-                Text("\(entries.count) \(entries.count == 1 ? "session" : "sessions")")
+                Text(L10n.countSessions(entries.count))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.46))
             }
@@ -22,10 +24,13 @@ struct CleanupLedgerView: View {
                     Image(systemName: "clock.arrow.circlepath")
                         .font(.title3)
                         .foregroundStyle(.white.opacity(0.35))
-                    Text("No Cleanup Sessions Yet")
+                    Text(L10n.pick("No Cleanup Sessions Yet", ar: "لا توجد عمليات تنظيف بعد"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.75))
-                    Text("Every completed shrink batch and trash deletion will show exact before and after savings here.")
+                    Text(L10n.pick(
+                        "Every completed shrink batch and trash deletion will show exact before and after savings here.",
+                        ar: "ستظهر هنا كل عملية ضغط أو حذف مع المقارنة الدقيقة قبل وبعد."
+                    ))
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.48))
                         .multilineTextAlignment(.center)
@@ -64,18 +69,18 @@ struct CleanupLedgerView: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(entry.title)
+                Text(L10n.localizeBucketTitle(entry.title))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
 
                 HStack(spacing: 5) {
-                    Text("\(entry.itemCount.formatted()) \(entry.itemCount == 1 ? "item" : "items")")
+                    Text(L10n.countItems(entry.itemCount))
                     Text("•")
                     if entry.kind == .shrink && entry.afterBytes > 0 {
-                        Text("\(ByteSizeFormatter.format(entry.beforeBytes)) → \(ByteSizeFormatter.format(entry.afterBytes))")
+                        Text(L10n.sizeArrow(before: entry.beforeBytes, after: entry.afterBytes))
                     } else {
-                        Text("Deleted")
+                        Text(L10n.t("Deleted"))
                     }
                 }
                 .font(.caption2.monospacedDigit())
@@ -86,10 +91,10 @@ struct CleanupLedgerView: View {
             Spacer(minLength: 6)
 
             VStack(alignment: .trailing, spacing: 2) {
-                Text("+\(ByteSizeFormatter.format(entry.netSavedBytes))")
+                Text(L10n.ltr("+\(ByteSizeFormatter.format(entry.netSavedBytes))"))
                     .font(.caption.weight(.bold).monospacedDigit())
                     .foregroundStyle(OLEDTheme.emeraldAccent)
-                Text(entry.date.formatted(date: .abbreviated, time: .shortened))
+                Text(L10n.formatDate(entry.date, dateStyle: .medium, timeStyle: .short))
                     .font(.system(size: 9.5))
                     .foregroundStyle(.white.opacity(0.42))
             }

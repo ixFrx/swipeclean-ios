@@ -12,11 +12,11 @@ enum StorageCategory: String, Codable, CaseIterable, Identifiable, Hashable, Sen
 
     var title: String {
         switch self {
-        case .videos: return "Videos"
-        case .screenRecordings: return "Screen Recordings"
-        case .photosAndRAW: return "Photos & RAW"
-        case .screenshots: return "Screenshots"
-        case .files: return "Files & Downloads"
+        case .videos: return L10n.t("Videos")
+        case .screenRecordings: return L10n.t("Screen Recordings")
+        case .photosAndRAW: return L10n.pick("Photos & RAW", ar: "الصور و RAW")
+        case .screenshots: return L10n.t("Screenshots")
+        case .files: return L10n.pick("Files & Downloads", ar: "الملفات والتنزيلات")
         }
     }
 
@@ -201,15 +201,15 @@ enum HomeHeroDisplayMode: String, Codable, CaseIterable, Identifiable, Hashable,
 
     var title: String {
         switch self {
-        case .verifiedOnly: return "Verified v5+ (Default)"
-        case .combinedWithLegacyEstimate: return "Combined Total (Est.)"
+        case .verifiedOnly: return L10n.pick("Verified v5+ (Default)", ar: "الموثّق v5+ (الافتراضي)")
+        case .combinedWithLegacyEstimate: return L10n.pick("Combined Total (Est.)", ar: "الإجمالي الكلي (تقديري)")
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .verifiedOnly: return "Verified v5+"
-        case .combinedWithLegacyEstimate: return "Combined"
+        case .verifiedOnly: return L10n.pick("Verified v5+", ar: "موثّق v5+")
+        case .combinedWithLegacyEstimate: return L10n.pick("Combined", ar: "الإجمالي")
         }
     }
 }

@@ -43,9 +43,9 @@ enum CacheCleanPhase: String, Sendable {
 
     var label: String {
         switch self {
-        case .allocating: return "Triggering iOS CacheDelete…"
-        case .releasingAndWaiting: return "Releasing scratch & waiting for eviction…"
-        case .measuring: return "Measuring reclaimed raw free space…"
+        case .allocating: return L10n.pick("Triggering iOS CacheDelete…", ar: "جارٍ تحفيز تنظيف كاش iOS…")
+        case .releasingAndWaiting: return L10n.pick("Releasing scratch & waiting for eviction…", ar: "جارٍ تحرير الملفات المؤقتة وانتظار الإخلاء…")
+        case .measuring: return L10n.pick("Measuring reclaimed raw free space…", ar: "جارٍ قياس المساحة المحرّرة…")
         }
     }
 }

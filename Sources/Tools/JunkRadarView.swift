@@ -10,6 +10,8 @@ import SwiftUI
 struct JunkRadarView: View {
     let libraryStore: PhotoLibraryStore
 
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
     @State private var yearFilter: RadarYearFilter = .allYears
     @State private var includeCloudThumbnails: Bool = false
     @State private var scopePhotoCount: Int = 0
@@ -78,6 +80,7 @@ struct JunkRadarView: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             OLEDTheme.canvas.ignoresSafeArea()
 
@@ -89,7 +92,7 @@ struct JunkRadarView: View {
                 setupView
             }
         }
-        .navigationTitle("Junk & Utility Radar")
+        .navigationTitle(L10n.t("Junk & Utility Radar"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -104,7 +107,7 @@ struct JunkRadarView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.85))
                     }
-                    .accessibilityLabel("Adjust Scan Filters")
+                    .accessibilityLabel(L10n.pick("Adjust Scan Filters", ar: "تعديل فلاتر الفحص"))
                 }
 
                 Button {
@@ -114,7 +117,7 @@ struct JunkRadarView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "trash.fill")
                             .font(.caption2.weight(.bold))
-                        Text("\(libraryStore.trashCount)")
+                        Text(L10n.num(libraryStore.trashCount))
                             .font(.caption.weight(.bold).monospacedDigit())
                     }
                     .foregroundStyle(libraryStore.trashCount > 0 ? .white : .white.opacity(0.60))
@@ -146,20 +149,23 @@ struct JunkRadarView: View {
                     queueAssetsToManualTrash([assetID])
                 }
             )
+            .applyAppLanguage()
         }
         .sheet(isPresented: $showTrashSheet) {
             TrashReviewSheet(libraryStore: libraryStore)
+                .applyAppLanguage()
         }
         .sheet(isPresented: $showProtectedSheet) {
             ProtectedItemsSheet(libraryStore: libraryStore)
+                .applyAppLanguage()
         }
         .alert(
-            "Scan Error",
+            L10n.pick("Scan Error", ar: "خطأ في الفحص"),
             isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
         ) {
-            Button("OK", role: .cancel) { errorMessage = nil }
+            Button(L10n.t("OK"), role: .cancel) { errorMessage = nil }
         } message: {
-            Text(errorMessage ?? "Something went wrong.")
+            Text(errorMessage ?? L10n.pick("Something went wrong.", ar: "حدث خطأ ما."))
         }
     }
 
@@ -180,13 +186,19 @@ struct JunkRadarView: View {
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
-                            Text("Junk & Utility Photo Radar")
+                            Text(L10n.t("Junk & Utility Radar"))
                                 .font(.headline.weight(.bold))
                                 .foregroundStyle(.white)
                         }
                         Text(JunkRadarService.supportsIOS18NeuralAesthetics
-                             ? "Uses Apple Vision Neural Aesthetics & Face Quality on-device to flag pitch-black pocket shots, heavily blurred photos, and clutter receipts/documents."
-                             : "Uses Accelerate sharpness, luminance & Face Quality on-device to catch pitch-black pocket shots, blurred photos, and document snaps.")
+                             ? L10n.pick(
+                                "Uses Apple Vision Neural Aesthetics & Face Quality on-device to flag pitch-black pocket shots, heavily blurred photos, and clutter receipts/documents.",
+                                ar: "يستخدم محرك Apple الذكي على الجهاز لاكتشاف الصور المعتمة والضبابية والفواتير والمستندات الزائدة."
+                             )
+                             : L10n.pick(
+                                "Uses Accelerate sharpness, luminance & Face Quality on-device to catch pitch-black pocket shots, blurred photos, and document snaps.",
+                                ar: "يفحص الحدة والإضاءة وجودة الوجوه على الجهاز لاكتشاف الصور المعتمة والضبابية والمستندات الزائدة."
+                             ))
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.64))
                             .fixedSize(horizontal: false, vertical: true)
@@ -207,11 +219,18 @@ struct JunkRadarView: View {
                     Divider().background(Color.white.opacity(0.08))
 
                     HStack {
-                        Label("\(scopePhotoCount.formatted()) photos in range", systemImage: "photo.on.rectangle.angled")
+                        Label(
+                            L10n.pick("\(L10n.num(scopePhotoCount)) photos in range", ar: "\(L10n.num(scopePhotoCount)) صورة في النطاق"),
+                            systemImage: "photo.on.rectangle.angled"
+                        )
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.75))
                         Spacer()
-                        Text(JunkRadarService.supportsIOS18NeuralAesthetics ? "Neural Engine" : "Accelerate Engine")
+                        Text(
+                            JunkRadarService.supportsIOS18NeuralAesthetics
+                                ? L10n.pick("Neural Engine", ar: "المحرك العصبي")
+                                : L10n.pick("Accelerate Engine", ar: "محرك التحليل")
+                        )
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(OLEDTheme.amberAccent)
                             .padding(.horizontal, 8)
@@ -227,10 +246,13 @@ struct JunkRadarView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Toggle(isOn: $includeCloudThumbnails) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Include iCloud Thumbnails")
+                            Text(L10n.pick("Include iCloud Thumbnails", ar: "تضمين مصغّرات iCloud"))
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
-                            Text("Off by default so scans run locally at high speed without network waits.")
+                            Text(L10n.pick(
+                                "Off by default so scans run locally at high speed without network waits.",
+                                ar: "متوقف افتراضياً للفحص المحلي السريع دون انتظار الشبكة."
+                            ))
                                 .font(.caption2)
                                 .foregroundStyle(.white.opacity(0.55))
                         }
@@ -242,12 +264,15 @@ struct JunkRadarView: View {
                     HStack(spacing: 10) {
                         Image(systemName: "lock.shield.fill")
                             .foregroundStyle(OLEDTheme.emeraldAccent)
-                        Text("Favorites & \(libraryStore.protectedAssetIDs.count) Keep Safe items are automatically excluded.")
+                        Text(L10n.pick(
+                            "Favorites & \(L10n.num(libraryStore.protectedAssetIDs.count)) Keep Safe items are automatically excluded.",
+                            ar: "يتم استبعاد المفضلة و\(L10n.num(libraryStore.protectedAssetIDs.count)) عنصر محمي تلقائياً."
+                        ))
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.62))
                         Spacer()
                         if !libraryStore.protectedAssetIDs.isEmpty {
-                            Button("Manage") {
+                            Button(L10n.pick("Manage", ar: "إدارة")) {
                                 HapticsManager.shared.buttonTap()
                                 showProtectedSheet = true
                             }
@@ -270,8 +295,13 @@ struct JunkRadarView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "sparkle.magnifyingglass")
                             .font(.body.weight(.bold))
-                        Text("Scan \(scopePhotoCount.formatted()) Photos (\(yearFilter.chipTitle))")
+                        Text(L10n.pick(
+                            "Scan \(L10n.num(scopePhotoCount)) Photos (\(yearFilter.chipTitle))",
+                            ar: "فحص \(L10n.num(scopePhotoCount)) صورة (\(yearFilter.chipTitle))"
+                        ))
                             .font(.headline.weight(.bold).monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                     .foregroundStyle(.black)
                     .frame(maxWidth: .infinity)
@@ -305,14 +335,26 @@ struct JunkRadarView: View {
             }
 
             VStack(spacing: 6) {
-                Text(scanProgress.isCoolingDown ? "Cooling Down Briefly…" : (scanProgress.phaseTitle.isEmpty ? "Scoring Photos…" : scanProgress.phaseTitle))
+                Text(
+                    scanProgress.isCoolingDown
+                        ? L10n.pick("Cooling Down Briefly…", ar: "تبريد سريع للجهاز…")
+                        : (scanProgress.phaseTitle.isEmpty
+                            ? L10n.pick("Scoring Photos…", ar: "جارٍ تقييم الصور…")
+                            : scanProgress.phaseTitle)
+                )
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.white)
-                Text("Scanned \(scanProgress.scanned.formatted()) of \(scanProgress.total.formatted()) • Found \(scanProgress.totalFound.formatted())")
+                Text(L10n.pick(
+                    "Scanned \(L10n.num(scanProgress.scanned)) of \(L10n.num(scanProgress.total)) • Found \(L10n.num(scanProgress.totalFound))",
+                    ar: "تم فحص \(L10n.num(scanProgress.scanned)) من \(L10n.num(scanProgress.total)) • عُثر على \(L10n.num(scanProgress.totalFound))"
+                ))
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.70))
                 if scanProgress.skippedCloudCount > 0 {
-                    Text("\(scanProgress.skippedCloudCount.formatted()) iCloud photos skipped (local-only)")
+                    Text(L10n.pick(
+                        "\(L10n.num(scanProgress.skippedCloudCount)) iCloud photos skipped (local-only)",
+                        ar: "تم تخطي \(L10n.num(scanProgress.skippedCloudCount)) صورة في iCloud (محلي فقط)"
+                    ))
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.48))
                 }
@@ -325,7 +367,7 @@ struct JunkRadarView: View {
             Button {
                 cancelScanCompletely()
             } label: {
-                Text("Cancel Scan")
+                Text(L10n.pick("Cancel Scan", ar: "إلغاء الفحص"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(OLEDTheme.coralAccent)
                     .padding(.horizontal, 22)
@@ -346,14 +388,20 @@ struct JunkRadarView: View {
             if !isScanning && allItems.isEmpty {
                 VStack(spacing: 18) {
                     ContentUnavailableView(
-                        "Library Looks Clean",
+                        L10n.pick("Library Looks Clean", ar: "المكتبة تبدو نظيفة"),
                         systemImage: "checkmark.seal.fill",
-                        description: Text("No pitch-black shots, severely blurred photos, or utility receipts/docs matched in \(yearFilter.chipTitle).")
+                        description: Text(L10n.pick(
+                            "No pitch-black shots, severely blurred photos, or utility receipts/docs matched in \(yearFilter.chipTitle).",
+                            ar: "لم يُعثر على صور معتمة أو ضبابية أو فواتير ومستندات في \(yearFilter.chipTitle)."
+                        ))
                     )
                     .foregroundStyle(.white)
 
                     if skippedCloudCount > 0 && !includeCloudThumbnails {
-                        Text("\(skippedCloudCount.formatted()) iCloud photos skipped • Turn on iCloud scan if needed")
+                        Text(L10n.pick(
+                            "\(L10n.num(skippedCloudCount)) iCloud photos skipped • Turn on iCloud scan if needed",
+                            ar: "تم تخطي \(L10n.num(skippedCloudCount)) صورة في iCloud • فعّل فحص iCloud عند الحاجة"
+                        ))
                             .font(.caption)
                             .foregroundStyle(OLEDTheme.amberAccent)
                             .multilineTextAlignment(.center)
@@ -364,7 +412,7 @@ struct JunkRadarView: View {
                         HapticsManager.shared.buttonTap()
                         resetToSetup()
                     } label: {
-                        Text("Adjust Year Range")
+                        Text(L10n.pick("Adjust Year Range", ar: "تعديل نطاق السنوات"))
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(.black)
                             .padding(.horizontal, 22)
@@ -396,7 +444,10 @@ struct JunkRadarView: View {
                             Image(systemName: selectedCategory.systemImage)
                                 .font(.system(size: 28))
                                 .foregroundStyle(.white.opacity(0.4))
-                            Text("No items in \(selectedCategory.title)")
+                            Text(L10n.pick(
+                                "No items in \(selectedCategory.title)",
+                                ar: "لا توجد عناصر في \(selectedCategory.title)"
+                            ))
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.65))
                             Spacer()
@@ -443,10 +494,20 @@ struct JunkRadarView: View {
                     .controlSize(.small)
                     .tint(OLEDTheme.amberAccent)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(scanProgress.isCoolingDown ? "Cooling down iPhone…" : "Scanned \(scanProgress.scanned.formatted()) of \(scanProgress.total.formatted())")
+                    Text(
+                        scanProgress.isCoolingDown
+                            ? L10n.pick("Cooling down iPhone…", ar: "جارٍ تبريد الآيفون…")
+                            : L10n.pick(
+                                "Scanned \(L10n.num(scanProgress.scanned)) of \(L10n.num(scanProgress.total))",
+                                ar: "تم فحص \(L10n.num(scanProgress.scanned)) من \(L10n.num(scanProgress.total))"
+                            )
+                    )
                         .font(.caption.weight(.bold).monospacedDigit())
                         .foregroundStyle(.white)
-                    Text("Found \(scanProgress.totalFound.formatted()) • \(ByteSizeFormatter.format(scanProgress.foundBytes))")
+                    Text(L10n.pick(
+                        "Found \(L10n.num(scanProgress.totalFound)) • \(ByteSizeFormatter.format(scanProgress.foundBytes))",
+                        ar: "عُثر على \(L10n.num(scanProgress.totalFound)) • \(ByteSizeFormatter.format(scanProgress.foundBytes))"
+                    ))
                         .font(.caption2.weight(.semibold).monospacedDigit())
                         .foregroundStyle(OLEDTheme.amberAccent)
                 }
@@ -454,7 +515,7 @@ struct JunkRadarView: View {
                 Button {
                     stopAndReviewNow()
                 } label: {
-                    Text("Stop & Review")
+                    Text(L10n.pick("Stop & Review", ar: "إيقاف ومراجعة"))
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.black)
                         .padding(.horizontal, 11)
@@ -477,7 +538,10 @@ struct JunkRadarView: View {
     private var summaryStrip: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("\(allItems.count.formatted()) Flagged • \(ByteSizeFormatter.format(totalFoundBytes))")
+                Text(L10n.pick(
+                    "\(L10n.num(allItems.count)) Flagged • \(ByteSizeFormatter.format(totalFoundBytes))",
+                    ar: "\(L10n.num(allItems.count)) عنصر مُرَشَّح • \(ByteSizeFormatter.format(totalFoundBytes))"
+                ))
                     .font(.subheadline.weight(.bold).monospacedDigit())
                     .foregroundStyle(.white)
                 Spacer()
@@ -489,11 +553,17 @@ struct JunkRadarView: View {
                     .background(OLEDTheme.amberAccent.opacity(0.15), in: Capsule())
             }
             if skippedCloudCount > 0 && !includeCloudThumbnails {
-                Text("\(skippedCloudCount.formatted()) iCloud photos skipped • Turn on iCloud scan if needed")
+                Text(L10n.pick(
+                    "\(L10n.num(skippedCloudCount)) iCloud photos skipped • Turn on iCloud scan if needed",
+                    ar: "تم تخطي \(L10n.num(skippedCloudCount)) صورة في iCloud • فعّل فحص iCloud عند الحاجة"
+                ))
                     .font(.caption2)
                     .foregroundStyle(OLEDTheme.amberAccent.opacity(0.88))
             } else if wasStoppedEarly {
-                Text("Stopped early — tap any tile to inspect before deciding.")
+                Text(L10n.pick(
+                    "Stopped early — tap any tile to inspect before deciding.",
+                    ar: "توقف مبكر — اضغط أي صورة للمعاينة قبل اتخاذ القرار."
+                ))
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.55))
             }
@@ -514,10 +584,10 @@ struct JunkRadarView: View {
                     HStack(spacing: 5) {
                         Image(systemName: cat.systemImage)
                             .font(.caption2.weight(.bold))
-                        Text("\(cat.title) (\(count.formatted()))")
+                        Text("\(cat.title) (\(L10n.num(count)))")
                             .font(.caption.weight(.bold).monospacedDigit())
                             .lineLimit(1)
-                            .minimumScaleFactor(0.82)
+                            .minimumScaleFactor(0.75)
                     }
                     .foregroundStyle(isSelected ? .black : .white.opacity(0.82))
                     .frame(maxWidth: .infinity)
@@ -560,7 +630,7 @@ struct JunkRadarView: View {
             let visIDs = Set(displayedItems.map(\.id))
             let allSelected = !visIDs.isEmpty && visIDs.isSubset(of: selectedIDs)
             if !visIDs.isEmpty {
-                Button(allSelected ? "Clear" : "Select All") {
+                Button(allSelected ? L10n.pick("Clear", ar: "إلغاء") : L10n.t("Select All")) {
                     HapticsManager.shared.buttonTap()
                     if allSelected {
                         selectedIDs.subtract(visIDs)
@@ -585,9 +655,14 @@ struct JunkRadarView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "lock.shield.fill")
                             .font(.caption.weight(.bold))
-                        Text(count > 0 ? "Keep Safe (\(count))" : "Keep Safe")
+                        Text(
+                            count > 0
+                                ? L10n.pick("Keep Safe (\(L10n.num(count)))", ar: "حماية (\(L10n.num(count)))")
+                                : L10n.t("Keep Safe")
+                        )
                             .font(.subheadline.weight(.bold).monospacedDigit())
                             .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                     .foregroundStyle(count > 0 ? .black : .white.opacity(0.42))
                     .frame(maxWidth: .infinity)
@@ -609,7 +684,7 @@ struct JunkRadarView: View {
                         Text(queueLabel(count: count, bytes: selectedVisibleBytes))
                             .font(.subheadline.weight(.bold).monospacedDigit())
                             .lineLimit(1)
-                            .minimumScaleFactor(0.84)
+                            .minimumScaleFactor(0.78)
                     }
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
@@ -631,11 +706,14 @@ struct JunkRadarView: View {
     }
 
     private func queueLabel(count: Int, bytes: Int64) -> String {
-        guard count > 0 else { return "Queue to Trash" }
+        guard count > 0 else { return L10n.pick("Queue to Trash", ar: "نقل للسلة") }
         if bytes > 0 {
-            return "Trash \(count) • \(ByteSizeFormatter.format(bytes))"
+            return L10n.pick(
+                "Trash \(L10n.num(count)) • \(ByteSizeFormatter.format(bytes))",
+                ar: "سلة (\(L10n.num(count))) • \(ByteSizeFormatter.format(bytes))"
+            )
         }
-        return "Trash \(count)"
+        return L10n.pick("Trash \(L10n.num(count))", ar: "نقل للسلة (\(L10n.num(count)))")
     }
 
     // MARK: - Actions
@@ -669,7 +747,7 @@ struct JunkRadarView: View {
             foundReceiptsDocs: 0,
             foundBytes: 0,
             skippedCloudCount: 0,
-            phaseTitle: "Starting Junk & Utility Radar…",
+            phaseTitle: L10n.pick("Starting Junk & Utility Radar…", ar: "جارٍ بدء رادار الصور غير المهمة…"),
             isCoolingDown: false
         )
 
@@ -794,7 +872,10 @@ struct JunkRadarView: View {
         selectedIDs.subtract(removed)
         allItems.removeAll { removed.contains($0.id) }
         libraryStore.showDeletionBanner(
-            "Locked \(ids.count) \(ids.count == 1 ? "photo" : "photos") in Keep Safe."
+            L10n.pick(
+                "Locked \(L10n.countPhotos(ids.count)) in Keep Safe.",
+                ar: "تمت حماية \(L10n.countPhotos(ids.count))."
+            )
         )
     }
 
@@ -807,7 +888,10 @@ struct JunkRadarView: View {
         selectedIDs.subtract(removed)
         allItems.removeAll { removed.contains($0.id) }
         libraryStore.showDeletionBanner(
-            "Queued \(ids.count) \(ids.count == 1 ? "photo" : "photos") to Trash (Manual)."
+            L10n.pick(
+                "Queued \(L10n.countPhotos(ids.count)) to Trash (Manual).",
+                ar: "تمت إضافة \(L10n.countPhotos(ids.count)) إلى سلة المحذوفات."
+            )
         )
     }
 }

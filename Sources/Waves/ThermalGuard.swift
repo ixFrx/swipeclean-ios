@@ -62,22 +62,24 @@ final class ThermalGuard {
         Self.label(for: currentThermalState)
     }
 
-    /// Plain-English live telemetry pill label combining pace mode and thermal state.
+    /// Plain-language live telemetry pill label combining pace mode and thermal state.
     func telemetryPillTitle(paceMode: CompressionPaceMode) -> String {
         if isCoolingDown {
-            return "Cooling down…"
+            return L10n.pick("Cooling down…", ar: "جارٍ التبريد…")
         }
         switch currentThermalState {
         case .nominal:
-            return "\(paceMode.title) Pace • Cool"
+            return L10n.pick("\(paceMode.title) Pace • Cool", ar: "\(paceMode.title) • بارد")
         case .fair:
-            return paceMode == .steady ? "Steady Pace • Warm (pacing)" : "Fast Pace • Warm"
+            return paceMode == .steady
+                ? L10n.pick("Steady Pace • Warm (pacing)", ar: "هادئ وآمن • دافئ (تخفيف تلقائي)")
+                : L10n.pick("Fast Pace • Warm", ar: "سريع • دافئ")
         case .serious:
-            return "Hot • Cooling soon"
+            return L10n.pick("Hot • Cooling soon", ar: "ساخن • سيبرد قريباً")
         case .critical:
-            return "Very Hot • Cooldown active"
+            return L10n.pick("Very Hot • Cooldown active", ar: "ساخن جداً • التبريد نشط")
         @unknown default:
-            return "\(paceMode.title) Pace"
+            return L10n.pick("\(paceMode.title) Pace", ar: paceMode.title)
         }
     }
 

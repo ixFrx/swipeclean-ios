@@ -7,8 +7,8 @@ private enum ShrinkHubMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .quickShrink: return "Quick Shrink"
-        case .splitIntoWaves: return "Split Into Waves"
+        case .quickShrink: return L10n.t("Quick Shrink")
+        case .splitIntoWaves: return L10n.t("Split Into Waves")
         }
     }
 }
@@ -68,6 +68,7 @@ struct ShrinkHubSheet: View {
     let onDidFinishWork: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var languageManager: AppLanguageManager
 
     @State private var backgroundManager = BatchBackgroundManager.shared
     @State private var mode: ShrinkHubMode = .quickShrink
@@ -186,20 +187,34 @@ struct ShrinkHubSheet: View {
     private var excludedSummaryCaption: String? {
         var parts: [String] = []
         if excludedLivePhotoCount > 0 {
-            let label = excludedLivePhotoCount == 1 ? "1 Live Photo" : "\(excludedLivePhotoCount.formatted()) Live Photos"
-            parts.append("\(label) excluded by setting")
+            parts.append(
+                L10n.pick(
+                    "\(L10n.countLivePhotos(excludedLivePhotoCount)) excluded by setting",
+                    ar: "تم استبعاد \(L10n.countLivePhotos(excludedLivePhotoCount)) حسب الإعداد"
+                )
+            )
         }
         if excludedAlreadyLeanCount > 0 {
-            parts.append("\(excludedAlreadyLeanCount.formatted()) already lean")
+            parts.append(
+                L10n.pick(
+                    "\(L10n.num(excludedAlreadyLeanCount)) already lean",
+                    ar: "\(L10n.num(excludedAlreadyLeanCount)) بحجم مثالي مسبقاً"
+                )
+            )
         }
         if excludedAlreadyShrunkCount > 0 {
-            parts.append("\(excludedAlreadyShrunkCount.formatted()) already shrunk")
+            parts.append(
+                L10n.pick(
+                    "\(L10n.num(excludedAlreadyShrunkCount)) already shrunk",
+                    ar: "\(L10n.num(excludedAlreadyShrunkCount)) مضغوط مسبقاً"
+                )
+            )
         }
         guard !parts.isEmpty else { return nil }
         if excludedLivePhotoCount > 0 {
-            return parts.joined(separator: " • ") + " • Change below"
+            return parts.joined(separator: " • ") + L10n.pick(" • Change below", ar: " • غيّر الإعداد أدناه")
         }
-        return parts.joined(separator: " • ") + " excluded automatically"
+        return parts.joined(separator: " • ") + L10n.pick(" excluded automatically", ar: " — مستبعد تلقائياً")
     }
 
     private var settingsBinding: Binding<CompressionSettings> {
@@ -243,13 +258,14 @@ struct ShrinkHubSheet: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         NavigationStack {
             ZStack {
                 OLEDTheme.canvas.ignoresSafeArea()
 
                 VStack(spacing: 0) {
                     // Clean 2-segment switcher at the top
-                    Picker("Shrink Mode", selection: $mode) {
+                    Picker(L10n.pick("Shrink Mode", ar: "وضع الضغط"), selection: $mode) {
                         ForEach(ShrinkHubMode.allCases) { tab in
                             Text(tab.title).tag(tab)
                         }
@@ -272,13 +288,13 @@ struct ShrinkHubSheet: View {
                     }
                 }
             }
-            .navigationTitle("Shrink \(bucket.title)")
+            .navigationTitle(L10n.pick("Shrink \(bucket.displayTitle)", ar: "ضغط \(bucket.displayTitle)"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Close") { dismiss() }
+                    Button(L10n.t("Close")) { dismiss() }
                         .fontWeight(.semibold)
                         .foregroundStyle(.white)
                 }
@@ -286,38 +302,44 @@ struct ShrinkHubSheet: View {
         }
         .preferredColorScheme(.dark)
         .presentationDetents([.large])
-        .alert("Custom Item Count", isPresented: $showCustomQuickCountAlert) {
-            TextField("e.g. 320", text: $customQuickCountText)
+        .alert(L10n.pick("Custom Item Count", ar: "عدد عناصر مخصص"), isPresented: $showCustomQuickCountAlert) {
+            TextField(L10n.pick("e.g. 320", ar: "مثال: 320"), text: $customQuickCountText)
                 .keyboardType(.numberPad)
-            Button("Apply") {
-                if let val = Int(customQuickCountText.trimmingCharacters(in: .whitespacesAndNewlines)), val > 0 {
+            Button(L10n.t("Apply")) {
+                let normalized = L10n.westernDigits(customQuickCountText).trimmingCharacters(in: .whitespacesAndNewlines)
+                if let val = Int(normalized), val > 0 {
                     let clamped = min(val, max(1, sortedEligibleIDs.count))
                     selectedChoice = .custom(clamped)
                     applyRecommendedPaceIfNotOverridden()
                 }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(L10n.t("Cancel"), role: .cancel) {}
         } message: {
-            Text("Type how many of the largest items (up to \(sortedEligibleIDs.count.formatted())) to shrink.")
+            Text(L10n.pick(
+                "Type how many of the largest items (up to \(L10n.num(sortedEligibleIDs.count))) to shrink.",
+                ar: "أدخل عدد أكبر العناصر التي تريد ضغطها (حتى \(L10n.num(sortedEligibleIDs.count)))."
+            ))
         }
-        .alert("Custom Items Per Wave", isPresented: $showCustomWaveCountAlert) {
-            TextField("e.g. 200", text: $customWaveCountText)
+        .alert(L10n.pick("Custom Items Per Wave", ar: "عدد العناصر لكل دفعة"), isPresented: $showCustomWaveCountAlert) {
+            TextField(L10n.pick("e.g. 200", ar: "مثال: 200"), text: $customWaveCountText)
                 .keyboardType(.numberPad)
-            Button("Apply") {
-                if let val = Int(customWaveCountText.trimmingCharacters(in: .whitespacesAndNewlines)), val > 0 {
+            Button(L10n.t("Apply")) {
+                let normalized = L10n.westernDigits(customWaveCountText).trimmingCharacters(in: .whitespacesAndNewlines)
+                if let val = Int(normalized), val > 0 {
                     waveChip = .customCount(val)
                     Task { await buildWavePlan() }
                 }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(L10n.t("Cancel"), role: .cancel) {}
         } message: {
-            Text("Type how many items each wave should process.")
+            Text(L10n.pick("Type how many items each wave should process.", ar: "أدخل عدد العناصر التي تُعالج في كل دفعة."))
         }
         .sheet(isPresented: $showFullTuningSheet) {
             CompressionTuningSheet(
                 settings: settingsBinding,
                 mediaScope: mediaScope
             )
+            .applyAppLanguage()
         }
         .fullScreenCover(item: $activeLaunch) { launch in
             ActiveWaveRunnerView(
@@ -335,6 +357,7 @@ struct ShrinkHubSheet: View {
                     }
                 }
             )
+            .applyAppLanguage()
         }
         .task {
             skipAlreadyShrunk = libraryStore.compressionSettings.excludeAlreadyShrunkByDefault
@@ -376,11 +399,11 @@ struct ShrinkHubSheet: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Live Photo Handling", systemImage: currentMode.systemImage)
+                Label(L10n.pick("Live Photo Handling", ar: "التعامل مع الصور الحية"), systemImage: currentMode.systemImage)
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.white)
                 Spacer()
-                Text("\(totalBucketLivePhotoCount.formatted()) in folder")
+                Text(L10n.pick("\(L10n.num(totalBucketLivePhotoCount)) in folder", ar: "\(L10n.num(totalBucketLivePhotoCount)) في المجلد"))
                     .font(.caption2.weight(.bold).monospacedDigit())
                     .foregroundStyle(accent)
                     .padding(.horizontal, 8)
@@ -388,7 +411,7 @@ struct ShrinkHubSheet: View {
                     .background(accent.opacity(0.15), in: Capsule())
             }
 
-            Picker("Live Photo Handling", selection: livePhotoModeBinding) {
+            Picker(L10n.pick("Live Photo Handling", ar: "التعامل مع الصور الحية"), selection: livePhotoModeBinding) {
                 ForEach(LivePhotoHandlingMode.allCases) { mode in
                     Text(mode.shortTitle).tag(mode)
                 }
@@ -401,7 +424,10 @@ struct ShrinkHubSheet: View {
                         .font(.caption2)
                         .foregroundStyle(OLEDTheme.amberAccent)
                         .padding(.top, 1)
-                    Text("Converts Live Photos to crisp still HEIC (max savings, often -75%). Motion clips are omitted on the new copy; originals stay safe until flushed.")
+                    Text(L10n.pick(
+                        "Converts Live Photos to crisp still HEIC (max savings, often -75%). Motion clips are omitted on the new copy; originals stay safe until flushed.",
+                        ar: "يحوّل الصور الحية إلى صور HEIC ثابتة واضحة (توفير أقصى يصل إلى 75%). لا تشمل النسخة الجديدة الحركة، وتبقى الأصول آمنة حتى تحذفها."
+                    ))
                         .font(.caption2)
                         .foregroundStyle(OLEDTheme.amberAccent.opacity(0.95))
                         .fixedSize(horizontal: false, vertical: true)
@@ -426,12 +452,12 @@ struct ShrinkHubSheet: View {
     private var compressionPaceCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Compression Pace")
+                Text(L10n.pick("Compression Pace", ar: "سرعة الضغط"))
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.white)
                 Spacer()
                 if isLargeBatchSelected && selectedPace == .steady {
-                    Text("Auto-selected for large batch")
+                    Text(L10n.pick("Auto-selected for large batch", ar: "اختيار تلقائي للدفعات الكبيرة"))
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(OLEDTheme.emeraldAccent)
                         .padding(.horizontal, 8)
@@ -443,15 +469,15 @@ struct ShrinkHubSheet: View {
             HStack(spacing: 10) {
                 paceOptionCard(
                     pace: .steady,
-                    title: "Steady",
-                    badge: "Recommended",
-                    detail: "Cooler & safer • Smart breathers"
+                    title: L10n.pick("Steady", ar: "هادئ وآمن"),
+                    badge: L10n.pick("Recommended", ar: "موصى به"),
+                    detail: L10n.pick("Cooler & safer • Smart breathers", ar: "أبرد وأكثر أماناً • فترات راحة ذكية")
                 )
                 paceOptionCard(
                     pace: .fast,
-                    title: "Fast",
-                    badge: "Full Speed",
-                    detail: "Best for small 10–50 batches"
+                    title: L10n.pick("Fast", ar: "سريع"),
+                    badge: L10n.pick("Full Speed", ar: "أقصى سرعة"),
+                    detail: L10n.pick("Best for small 10–50 batches", ar: "مثالي للدفعات الصغيرة (10–50)")
                 )
             }
         }
@@ -486,6 +512,8 @@ struct ShrinkHubSheet: View {
                     Text(title)
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                     Spacer(minLength: 0)
                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                         .font(.subheadline)
@@ -531,9 +559,9 @@ struct ShrinkHubSheet: View {
         let visibleCountChips = Self.presetQuickCounts.filter { $0 <= total }
         let customLabel: String = {
             if case .custom(let n) = selectedChoice {
-                return "Custom: \(n.formatted())"
+                return L10n.pick("Custom: \(L10n.num(n))", ar: "مخصص: \(L10n.num(n))")
             }
-            return "Custom…"
+            return L10n.pick("Custom…", ar: "مخصص…")
         }()
         let isCustomSelected: Bool = {
             if case .custom = selectedChoice { return true }
@@ -545,11 +573,21 @@ struct ShrinkHubSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
-                        Text(count > 0 ? "\(count.formatted()) shrinkable \(noun.lowercased()) selected" : "No shrinkable \(noun.lowercased()) available")
+                        Text(
+                            count > 0
+                                ? L10n.pick(
+                                    "\(L10n.num(count)) shrinkable \(noun.lowercased()) selected",
+                                    ar: "تم اختيار \(L10n.num(count)) قابلة للضغط"
+                                )
+                                : L10n.pick(
+                                    "No shrinkable \(noun.lowercased()) available",
+                                    ar: "لا توجد عناصر قابلة للضغط"
+                                )
+                        )
                             .font(.subheadline.weight(.bold).monospacedDigit())
                             .foregroundStyle(.white)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.85)
+                            .minimumScaleFactor(0.8)
                         Spacer(minLength: 4)
                         if mediaScope != .photosOnly {
                             Menu {
@@ -568,8 +606,10 @@ struct ShrinkHubSheet: View {
                                 }
                             } label: {
                                 HStack(spacing: 4) {
-                                    Text(quickSortMode == .bloatRateFirst ? "MB/min" : quickSortMode.title)
+                                    Text(quickSortMode == .bloatRateFirst ? L10n.pick("MB/min", ar: "MB/دقيقة") : quickSortMode.title)
                                         .font(.caption2.weight(.bold))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.78)
                                     Image(systemName: "chevron.up.chevron.down")
                                         .font(.system(size: 9, weight: .bold))
                                 }
@@ -582,7 +622,7 @@ struct ShrinkHubSheet: View {
                                 )
                             }
                         } else {
-                            Text("\(total.formatted()) shrinkable")
+                            Text(L10n.pick("\(L10n.num(total)) shrinkable", ar: "\(L10n.num(total)) قابل للضغط"))
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(OLEDTheme.emeraldAccent)
                         }
@@ -598,14 +638,14 @@ struct ShrinkHubSheet: View {
 
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 8) {
                     ForEach(visibleCountChips, id: \.self) { n in
-                        quickChoiceChip("\(n.formatted())", choice: .count(n), disabled: total == 0)
+                        quickChoiceChip(L10n.num(n), choice: .count(n), disabled: total == 0)
                     }
 
                     if total >= 4 {
-                        quickChoiceChip("25% (\(quarter.formatted()))", choice: .percent(25), disabled: total == 0)
+                        quickChoiceChip("25% (\(L10n.num(quarter)))", choice: .percent(25), disabled: total == 0)
                     }
 
-                    quickChoiceChip("All (\(total.formatted()))", choice: .all, disabled: total == 0)
+                    quickChoiceChip(L10n.pick("All (\(L10n.num(total)))", ar: "الكل (\(L10n.num(total)))"), choice: .all, disabled: total == 0)
 
                     Button {
                         HapticsManager.shared.buttonTap()
@@ -651,10 +691,13 @@ struct ShrinkHubSheet: View {
             // Skip already shrunk toggle
             Toggle(isOn: $skipAlreadyShrunk) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Skip already shrunk")
+                    Text(L10n.pick("Skip already shrunk", ar: "تخطي المضغوط مسبقاً"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
-                    Text("Avoids re-compressing items SwipeClean already shrank.")
+                    Text(L10n.pick(
+                        "Avoids re-compressing items SwipeClean already shrank.",
+                        ar: "يتجنب إعادة ضغط العناصر التي ضغطها SwipeClean مسبقاً."
+                    ))
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.54))
                 }
@@ -672,22 +715,45 @@ struct ShrinkHubSheet: View {
                 if count > 0 && est.currentBytes > 0 {
                     VStack(spacing: 4) {
                         if est.estimatedSaveBytes > 500_000 {
-                            Text("\(ByteSizeFormatter.format(est.currentBytes)) now → ~\(ByteSizeFormatter.format(estAfter)) est.")
+                            Text(
+                                L10n.pick(
+                                    "\(ByteSizeFormatter.format(est.currentBytes)) now → ~\(ByteSizeFormatter.format(estAfter)) est.",
+                                    ar: L10n.ltr("\(ByteSizeFormatter.format(est.currentBytes)) → ~\(ByteSizeFormatter.format(estAfter))")
+                                )
+                            )
                                 .font(.subheadline.weight(.bold).monospacedDigit())
                                 .foregroundStyle(.white)
-                            Text("Estimated savings: ~\(ByteSizeFormatter.format(est.estimatedSaveBytes))")
+                            Text(
+                                L10n.pick(
+                                    "Estimated savings: ~\(ByteSizeFormatter.format(est.estimatedSaveBytes))",
+                                    ar: "التوفير المتوقع: ~\(ByteSizeFormatter.format(est.estimatedSaveBytes))"
+                                )
+                            )
                                 .font(.caption.weight(.bold).monospacedDigit())
                                 .foregroundStyle(OLEDTheme.emeraldAccent)
                             if quickSortMode == .bloatRateFirst, let avgRate = est.averageVideoBloatRate {
-                                Text("Avg. video bloat rate: \(AssetMetadataRecord.formatBloatRate(avgRate))")
+                                Text(
+                                    L10n.pick(
+                                        "Avg. video bloat rate: \(AssetMetadataRecord.formatBloatRate(avgRate))",
+                                        ar: "متوسط معدل حجم الفيديو: \(AssetMetadataRecord.formatBloatRate(avgRate))"
+                                    )
+                                )
                                     .font(.caption2.weight(.bold).monospacedDigit())
                                     .foregroundStyle(OLEDTheme.amberAccent)
                             }
                         } else {
-                            Text("Current size: \(ByteSizeFormatter.format(est.currentBytes))")
+                            Text(
+                                L10n.pick(
+                                    "Current size: \(ByteSizeFormatter.format(est.currentBytes))",
+                                    ar: "الحجم الحالي: \(ByteSizeFormatter.format(est.currentBytes))"
+                                )
+                            )
                                 .font(.subheadline.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(.white.opacity(0.84))
-                            Text("Already-optimal items are skipped automatically.")
+                            Text(L10n.pick(
+                                "Already-optimal items are skipped automatically.",
+                                ar: "العناصر ذات الحجم المثالي يتم تخطيها تلقائياً."
+                            ))
                                 .font(.caption2)
                                 .foregroundStyle(.white.opacity(0.52))
                         }
@@ -704,8 +770,14 @@ struct ShrinkHubSheet: View {
                     HStack(spacing: 8) {
                         Image(systemName: "sparkles")
                             .font(.body.weight(.bold))
-                        Text(count > 0 ? "Shrink \(count.formatted()) \(noun)" : "Nothing Left to Shrink")
+                        Text(
+                            count > 0
+                                ? L10n.pick("Shrink \(L10n.num(count)) \(noun)", ar: "ضغط \(L10n.num(count)) \(noun)")
+                                : L10n.pick("Nothing Left to Shrink", ar: "لا يوجد ما يحتاج للضغط")
+                        )
                             .font(.headline.weight(.bold).monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                     .foregroundStyle(.black)
                     .frame(maxWidth: .infinity)
@@ -747,8 +819,8 @@ struct ShrinkHubSheet: View {
     private var splitIntoWavesContent: some View {
         let eligibleTotal = sortedEligibleIDs.count
         let customWaveLabel: String = {
-            if case .customCount(let n) = waveChip { return "Custom: \(n.formatted())" }
-            return "Custom…"
+            if case .customCount(let n) = waveChip { return L10n.pick("Custom: \(L10n.num(n))", ar: "مخصص: \(L10n.num(n))") }
+            return L10n.pick("Custom…", ar: "مخصص…")
         }()
         let isCustomWaveSelected: Bool = {
             if case .customCount = waveChip { return true }
@@ -759,7 +831,7 @@ struct ShrinkHubSheet: View {
             // 1-tap Split Chips (explicit WavePresetChip equality!)
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("Wave Size")
+                    Text(L10n.pick("Wave Size", ar: "حجم الدفعة"))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
                     Spacer()
@@ -781,6 +853,8 @@ struct ShrinkHubSheet: View {
                         HStack(spacing: 4) {
                             Text(waveSortMode.title)
                                 .font(.caption.weight(.bold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.78)
                             Image(systemName: "chevron.up.chevron.down")
                                 .font(.caption2)
                         }
@@ -800,12 +874,12 @@ struct ShrinkHubSheet: View {
                         waveChipButton("20%", chip: .percent(20))
                         waveChipButton("25%", chip: .percent(25))
                         if eligibleTotal == 0 || eligibleTotal >= 100 {
-                            waveChipButton("100 items", chip: .count(100))
+                            waveChipButton(L10n.countItems(100), chip: .count(100))
                         }
                         if eligibleTotal == 0 || eligibleTotal >= 250 {
-                            waveChipButton("250 items", chip: .count(250))
+                            waveChipButton(L10n.countItems(250), chip: .count(250))
                         }
-                        waveChipButton("5 GB / wave", chip: .storageGB(5.0))
+                        waveChipButton(L10n.pick("5 GB / wave", ar: "5 GB / دفعة"), chip: .storageGB(5.0))
 
                         Button {
                             HapticsManager.shared.buttonTap()
@@ -818,6 +892,8 @@ struct ShrinkHubSheet: View {
                         } label: {
                             Text(customWaveLabel)
                                 .font(.caption.weight(.bold).monospacedDigit())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                                 .foregroundStyle(isCustomWaveSelected ? .black : OLEDTheme.cyanAccent)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
@@ -832,21 +908,21 @@ struct ShrinkHubSheet: View {
 
                 Divider().background(Color.white.opacity(0.08))
 
-                Toggle("Skip already shrunk", isOn: $skipAlreadyShrunk)
+                Toggle(L10n.pick("Skip already shrunk", ar: "تخطي المضغوط مسبقاً"), isOn: $skipAlreadyShrunk)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .tint(OLEDTheme.emeraldAccent)
 
                 Divider().background(Color.white.opacity(0.08))
 
-                Toggle("Keep running in background", isOn: keepRunningBinding)
+                Toggle(L10n.pick("Keep running in background", ar: "متابعة العمل في الخلفية"), isOn: keepRunningBinding)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .tint(OLEDTheme.cyanAccent)
 
                 Divider().background(Color.white.opacity(0.08))
 
-                Toggle("Pause briefly if iPhone warms up", isOn: thermalGuardBinding)
+                Toggle(L10n.pick("Pause briefly if iPhone warms up", ar: "توقف مؤقت عند سخونة الآيفون"), isOn: thermalGuardBinding)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .tint(OLEDTheme.amberAccent)
@@ -868,12 +944,15 @@ struct ShrinkHubSheet: View {
             // Interactive Wave Checklist
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("Your Waves")
+                    Text(L10n.pick("Your Waves", ar: "الدفعات"))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
                     Spacer()
                     if let plan = activePlan {
-                        Text("\(plan.completedWaveCount) of \(plan.chunks.count) done")
+                        Text(L10n.pick(
+                            "\(L10n.num(plan.completedWaveCount)) of \(L10n.num(plan.chunks.count)) done",
+                            ar: "اكتمل \(L10n.num(plan.completedWaveCount)) من \(L10n.num(plan.chunks.count))"
+                        ))
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(OLEDTheme.emeraldAccent)
                     }
@@ -883,7 +962,7 @@ struct ShrinkHubSheet: View {
                 if isBuildingPlan {
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small).tint(OLEDTheme.cyanAccent)
-                        Text("Splitting into balanced waves…")
+                        Text(L10n.pick("Splitting into balanced waves…", ar: "جارٍ التقسيم إلى دفعات متوازنة…"))
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.62))
                     }
@@ -896,7 +975,10 @@ struct ShrinkHubSheet: View {
                         }
                     }
                 } else {
-                    Text("All items here are already shrunk. Turn off \"Skip already shrunk\" to include them.")
+                    Text(L10n.pick(
+                        "All items here are already shrunk. Turn off \"Skip already shrunk\" to include them.",
+                        ar: "كل العناصر هنا مضغوطة مسبقاً. أوقف خيار «تخطي المضغوط مسبقاً» لتضمينها."
+                    ))
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.56))
                         .padding(14)
@@ -936,12 +1018,15 @@ struct ShrinkHubSheet: View {
                     .foregroundStyle(isDone ? OLEDTheme.emeraldAccent : OLEDTheme.cyanAccent)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Wave \(chunk.index) of \(totalWaves)")
+                    Text(L10n.pick(
+                        "Wave \(L10n.num(chunk.index)) of \(L10n.num(totalWaves))",
+                        ar: "الدفعة \(L10n.num(chunk.index)) من \(L10n.num(totalWaves))"
+                    ))
                         .font(.subheadline.weight(.bold).monospacedDigit())
                         .foregroundStyle(.white)
 
                     HStack(spacing: 6) {
-                        Text("\(chunk.assetIDs.count.formatted()) items")
+                        Text(L10n.countItems(chunk.assetIDs.count))
                         if chunk.totalBytes > 0 {
                             Text("•")
                             Text(ByteSizeFormatter.format(chunk.totalBytes))
@@ -952,24 +1037,32 @@ struct ShrinkHubSheet: View {
                                 .foregroundStyle(OLEDTheme.amberAccent)
                         } else if isDone, chunk.status.savedBytes > 0 {
                             Text("•")
-                            Text("Saved \(ByteSizeFormatter.format(chunk.status.savedBytes))")
+                            Text(L10n.pick(
+                                "Saved \(ByteSizeFormatter.format(chunk.status.savedBytes))",
+                                ar: "وفّر \(ByteSizeFormatter.format(chunk.status.savedBytes))"
+                            ))
                                 .foregroundStyle(OLEDTheme.emeraldAccent)
                         } else if chunk.estimatedSavingsBytes > 1_000_000 {
                             Text("•")
-                            Text("Save ~\(ByteSizeFormatter.format(chunk.estimatedSavingsBytes))")
+                            Text(L10n.pick(
+                                "Save ~\(ByteSizeFormatter.format(chunk.estimatedSavingsBytes))",
+                                ar: "توفير ~\(ByteSizeFormatter.format(chunk.estimatedSavingsBytes))"
+                            ))
                                 .foregroundStyle(OLEDTheme.emeraldAccent)
                         }
                     }
                     .font(.caption.monospacedDigit().weight(.medium))
                     .foregroundStyle(.white.opacity(0.65))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .minimumScaleFactor(0.82)
                 }
 
                 Spacer(minLength: 4)
 
-                Text(isDone ? "Re-Run" : "Run")
+                Text(isDone ? L10n.pick("Re-Run", ar: "إعادة") : L10n.pick("Run", ar: "بدء"))
                     .font(.caption.weight(.bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .foregroundStyle(isDone ? .white.opacity(0.82) : .black)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
@@ -1001,7 +1094,7 @@ struct ShrinkHubSheet: View {
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(OLEDTheme.cyanAccent)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Quality & Safety")
+                        Text(L10n.pick("Quality & Safety", ar: "الجودة والأمان"))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                         Text(libraryStore.compressionSettings.summaryTag(for: mediaScope))
@@ -1023,11 +1116,11 @@ struct ShrinkHubSheet: View {
 
                 if mediaScope.showsPhotoControls {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Photo Quality")
+                        Text(L10n.pick("Photo Quality", ar: "جودة الصور"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.68))
 
-                        Picker("Photo Preset", selection: Binding(
+                        Picker(L10n.pick("Photo Preset", ar: "إعداد الصور"), selection: Binding(
                             get: { libraryStore.compressionSettings.photoPreset },
                             set: { preset in
                                 var copy = libraryStore.compressionSettings
@@ -1050,11 +1143,11 @@ struct ShrinkHubSheet: View {
 
                 if mediaScope.showsVideoControls {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Video Resolution Cap")
+                        Text(L10n.pick("Video Resolution Cap", ar: "حد دقة الفيديو"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.68))
 
-                        Picker("Video Cap", selection: Binding(
+                        Picker(L10n.pick("Video Cap", ar: "حد الفيديو"), selection: Binding(
                             get: { libraryStore.compressionSettings.videoPreset },
                             set: { preset in
                                 var copy = libraryStore.compressionSettings
@@ -1085,10 +1178,13 @@ struct ShrinkHubSheet: View {
                         }
                     )) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Cap Screen Recordings at 30fps")
+                            Text(L10n.pick("Cap Screen Recordings at 30fps", ar: "تحديد تسجيلات الشاشة على 30fps"))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.white)
-                            Text("Off keeps smooth 60fps; On saves an extra ~40%.")
+                            Text(L10n.pick(
+                                "Off keeps smooth 60fps; On saves an extra ~40%.",
+                                ar: "الإيقاف يحافظ على سلاسة 60fps؛ والتفعيل يوفّر ~40% إضافية."
+                            ))
                                 .font(.caption2)
                                 .foregroundStyle(.white.opacity(0.54))
                         }
@@ -1100,18 +1196,21 @@ struct ShrinkHubSheet: View {
 
                 // Optional Safe Auto-Stop Limit to prevent filling temporary phone storage on huge batches
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Pause & Prompt to Flush Originals")
+                    Text(L10n.pick("Pause & Prompt to Flush Originals", ar: "إيقاف مؤقت لتفريغ الأصول المضغوطة"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.75))
 
-                    Picker("Auto-Pause Flush", selection: autoPauseFlushBinding) {
+                    Picker(L10n.pick("Auto-Pause Flush", ar: "توقف التفريغ التلقائي"), selection: autoPauseFlushBinding) {
                         ForEach(AutoPauseFlushInterval.allCases) { interval in
                             Text(interval.title).tag(interval)
                         }
                     }
                     .pickerStyle(.segmented)
 
-                    Text("Prevents temporary storage from filling up during huge multi-thousand-item batches.")
+                    Text(L10n.pick(
+                        "Prevents temporary storage from filling up during huge multi-thousand-item batches.",
+                        ar: "يمنع امتلاء المساحة المؤقتة أثناء الدفعات الكبيرة جداً."
+                    ))
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.52))
                 }
@@ -1121,11 +1220,11 @@ struct ShrinkHubSheet: View {
                     showFullTuningSheet = true
                 } label: {
                     HStack {
-                        Text("Advanced Quality Options")
+                        Text(L10n.pick("Advanced Quality Options", ar: "خيارات الجودة المتقدمة"))
                             .font(.caption.weight(.bold))
                             .foregroundStyle(OLEDTheme.cyanAccent)
                         Spacer()
-                        Image(systemName: "chevron.right")
+                        Image(systemName: "chevron.forward")
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(OLEDTheme.cyanAccent)
                     }
@@ -1305,7 +1404,7 @@ struct ShrinkHubSheet: View {
         guard !ids.isEmpty else { return }
         HapticsManager.shared.buttonTap()
         activeLaunch = ActiveWaveLaunch(
-            title: "Shrink \(bucket.title)",
+            title: L10n.pick("Shrink \(bucket.displayTitle)", ar: "ضغط \(bucket.displayTitle)"),
             assetIDs: ids,
             category: bucket.bucketKind.defaultStorageCategory,
             targetAlbumID: bucket.albumIdentifier,
@@ -1323,7 +1422,7 @@ struct ShrinkHubSheet: View {
             ? selectedPace
             : CompressionPaceMode.recommended(forItemCount: chunk.assetIDs.count, isVideoHeavy: isVideoHeavyScope)
         activeLaunch = ActiveWaveLaunch(
-            title: "\(bucket.title) • \(chunk.title)",
+            title: "\(bucket.displayTitle) • \(chunk.displayTitle)",
             assetIDs: chunk.assetIDs,
             category: plan.category,
             targetAlbumID: plan.targetAlbumID,

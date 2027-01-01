@@ -40,19 +40,26 @@ struct SweepBotCelebrationOverlay: View {
     let onDismiss: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @EnvironmentObject private var languageManager: AppLanguageManager
 
     @State private var displayedBytes: Int64 = 0
     @State private var appeared = false
 
     private var headlineLabel: String {
         if displayedBytes > 0 {
-            return "+\(ByteSizeFormatter.formatHero(displayedBytes)) Reclaimed!"
+            return L10n.pick(
+                "+\(ByteSizeFormatter.formatHero(displayedBytes)) Reclaimed!",
+                ar: "تم استعادة \(L10n.ltr("+\(ByteSizeFormatter.formatHero(displayedBytes))"))!"
+            )
         }
-        let noun = itemCount == 1 ? "Item" : "Items"
-        return "\(itemCount.formatted()) \(noun) Cleaned!"
+        return L10n.pick(
+            "\(L10n.countItems(itemCount)) Cleaned!",
+            ar: "تم تنظيف \(L10n.countItems(itemCount))!"
+        )
     }
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             Color.black.opacity(0.90)
                 .background(.ultraThinMaterial)
@@ -77,21 +84,28 @@ struct SweepBotCelebrationOverlay: View {
                         .contentTransition(.numericText())
                         .multilineTextAlignment(.center)
 
-                    let noun = itemCount == 1 ? "item" : "items"
-                    Text("\(itemCount.formatted()) \(noun) moved to iOS Recently Deleted")
+                    Text(L10n.pick(
+                        "\(L10n.countItems(itemCount)) moved to iOS Recently Deleted",
+                        ar: "تم نقل \(L10n.countItems(itemCount)) إلى «المحذوفة مؤخراً» في الصور"
+                    ))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.86))
 
                     if shrunkOriginalsCleared > 0 {
-                        let origNoun = shrunkOriginalsCleared == 1 ? "shrunk original" : "shrunk originals"
-                        Text("Includes \(shrunkOriginalsCleared) \(origNoun) (net savings already counted once in Verified Storage Freed).")
+                        Text(L10n.pick(
+                            "Includes \(L10n.countOriginals(shrunkOriginalsCleared)) (net savings already counted once in Verified Storage Freed).",
+                            ar: "يشمل \(L10n.countOriginals(shrunkOriginalsCleared)) مضغوطة (تم احتساب صافي التوفير مسبقاً مرة واحدة بدقة)."
+                        ))
                             .font(.caption)
                             .foregroundStyle(OLEDTheme.cyanAccent.opacity(0.88))
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 12)
                     }
 
-                    Text("Empty Recently Deleted in Apple Photos to free storage on disk immediately.")
+                    Text(L10n.pick(
+                        "Empty Recently Deleted in Apple Photos to free storage on disk immediately.",
+                        ar: "أفرغ «المحذوفة مؤخراً» في تطبيق الصور لاستعادة المساحة فوراً."
+                    ))
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.54))
                         .multilineTextAlignment(.center)
@@ -103,7 +117,7 @@ struct SweepBotCelebrationOverlay: View {
                     HapticsManager.shared.buttonTap()
                     onDismiss()
                 } label: {
-                    Text("Awesome")
+                    Text(L10n.pick("Awesome", ar: "رائع"))
                         .font(.headline.weight(.bold))
                         .foregroundStyle(.black)
                         .frame(maxWidth: 240)

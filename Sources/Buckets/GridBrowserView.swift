@@ -11,21 +11,21 @@ private enum GridSortMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .largest: return "Largest"
-        case .bloatRate: return "Bloat Rate (MB/min)"
-        case .highestBloat: return "Biggest Savings"
-        case .newest: return "Newest"
-        case .oldest: return "Oldest"
+        case .largest: return L10n.t("Largest")
+        case .bloatRate: return L10n.t("Bloat Rate (MB/min)")
+        case .highestBloat: return L10n.pick("Biggest Savings", ar: "الأعلى توفيراً")
+        case .newest: return L10n.t("Newest")
+        case .oldest: return L10n.t("Oldest")
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .largest: return "Largest"
-        case .bloatRate: return "MB/min"
-        case .highestBloat: return "Savings"
-        case .newest: return "Newest"
-        case .oldest: return "Oldest"
+        case .largest: return L10n.t("Largest")
+        case .bloatRate: return L10n.isArabic ? "MB/دقيقة" : "MB/min"
+        case .highestBloat: return L10n.pick("Savings", ar: "التوفير")
+        case .newest: return L10n.t("Newest")
+        case .oldest: return L10n.t("Oldest")
         }
     }
 }
@@ -44,6 +44,8 @@ struct GridBrowserView: View {
     let libraryStore: PhotoLibraryStore
 
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.layoutDirection) private var layoutDirection
+    @EnvironmentObject private var languageManager: AppLanguageManager
     @AppStorage("swipeclean_gridShowInfoBadges") private var showInfoBadges: Bool = true
 
     @State private var orderedIDs: [String] = []
@@ -81,21 +83,22 @@ struct GridBrowserView: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             OLEDTheme.canvas.ignoresSafeArea()
 
             if isLoading {
                 VStack(spacing: 12) {
                     ProgressView().tint(bucket.accentColor)
-                    Text("Loading grid…")
+                    Text(L10n.pick("Loading grid…", ar: "جارٍ تحميل الشبكة…"))
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.6))
                 }
             } else if orderedIDs.isEmpty {
                 ContentUnavailableView(
-                    "No Media Items",
+                    L10n.t("No Media Found"),
                     systemImage: bucket.icon,
-                    description: Text("This bucket has no remaining photos or videos.")
+                    description: Text(L10n.pick("This bucket has no remaining photos or videos.", ar: "لا توجد صور أو فيديوهات متبقية في هذا المجلد."))
                 )
                 .foregroundStyle(.white)
             } else {
@@ -156,13 +159,13 @@ struct GridBrowserView: View {
                 }
             }
         }
-        .navigationTitle(bucket.title)
+        .navigationTitle(bucket.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button(isSelecting ? "Done" : "Select") {
+                Button(isSelecting ? L10n.t("Done") : L10n.t("Select")) {
                     HapticsManager.shared.buttonTap()
                     withAnimation(.easeInOut(duration: 0.18)) {
                         isSelecting.toggle()
@@ -186,10 +189,12 @@ struct GridBrowserView: View {
         ) {
             if let asset = assetForXRay {
                 MediaXRayInspectorView(asset: asset, libraryStore: libraryStore)
+                    .applyAppLanguage()
             }
         }
         .sheet(isPresented: $showTrashSheet) {
             TrashReviewSheet(libraryStore: libraryStore)
+                .applyAppLanguage()
         }
         .fullScreenCover(item: $waveLaunchForSelected) { launch in
             ActiveWaveRunnerView(
@@ -201,6 +206,7 @@ struct GridBrowserView: View {
                     isSelecting = false
                 }
             )
+            .applyAppLanguage()
         }
         .task(id: "\(bucket.id)|\(sortMode.rawValue)|\(libraryStore.libraryChangeRevision)") {
             await loadAndSortIDs()
@@ -256,8 +262,9 @@ struct GridBrowserView: View {
                     HStack(spacing: 4) {
                         Image(systemName: showInfoBadges ? "tag.fill" : "tag")
                             .font(.system(size: 10, weight: .bold))
-                        Text("Badges")
+                        Text(L10n.pick("Badges", ar: "الشارات"))
                             .font(.caption2.weight(.bold))
+                            .lineLimit(1)
                     }
                     .foregroundStyle(showInfoBadges ? .black : .white.opacity(0.75))
                     .padding(.horizontal, 9)
@@ -269,7 +276,7 @@ struct GridBrowserView: View {
                 }
                 .buttonStyle(.plain)
 
-                Text("\(orderedIDs.count.formatted())")
+                Text(L10n.num(orderedIDs.count))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.55))
                     .lineLimit(1)
@@ -306,7 +313,7 @@ struct GridBrowserView: View {
                 let total = orderedIDs.count
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
-                        Label("Drag across to select", systemImage: "hand.draw")
+                        Label(L10n.pick("Drag across to select", ar: "اسحب للتحديد"), systemImage: "hand.draw")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(OLEDTheme.cyanAccent.opacity(0.92))
                             .padding(.horizontal, 9)
@@ -314,17 +321,17 @@ struct GridBrowserView: View {
                             .background(OLEDTheme.cyanAccent.opacity(0.12), in: Capsule())
 
                         ForEach([25, 50, 100].filter { $0 <= total }, id: \.self) { n in
-                            quickSelectPill("Top \(n)", choice: .top(n)) {
+                            quickSelectPill(L10n.pick("Top \(L10n.num(n))", ar: "أكبر \(L10n.num(n))"), choice: .top(n)) {
                                 selectTop(n)
                                 activeQuickSelect = .top(n)
                             }
                         }
-                        quickSelectPill("All (\(total.formatted()))", choice: .all) {
+                        quickSelectPill(L10n.pick("All (\(L10n.num(total)))", ar: "الكل (\(L10n.num(total)))"), choice: .all) {
                             selectedIDs = Set(orderedIDs)
                             activeQuickSelect = .all
                         }
                         if !selectedIDs.isEmpty {
-                            Button("Clear") {
+                            Button(L10n.t("Clear")) {
                                 HapticsManager.shared.buttonTap()
                                 selectedIDs.removeAll()
                                 activeQuickSelect = nil
@@ -365,7 +372,7 @@ struct GridBrowserView: View {
     private var multiSelectActionFooter: some View {
         VStack(spacing: 8) {
             HStack {
-                Text("\(selectedIDs.count.formatted()) selected")
+                Text(L10n.pick("\(L10n.num(selectedIDs.count)) selected", ar: "تم تحديد \(L10n.num(selectedIDs.count))"))
                     .font(.caption.weight(.bold).monospacedDigit())
                     .foregroundStyle(.white)
                 Spacer()
@@ -380,8 +387,10 @@ struct GridBrowserView: View {
                 Button {
                     shrinkSelected()
                 } label: {
-                    Label("Shrink Selected", systemImage: "sparkles")
+                    Label(L10n.t("Shrink Selected"), systemImage: "sparkles")
                         .font(.subheadline.weight(.bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .foregroundStyle(.black)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
@@ -396,8 +405,10 @@ struct GridBrowserView: View {
                 Button {
                     trashSelected()
                 } label: {
-                    Label("Trash Selected", systemImage: "trash.fill")
+                    Label(L10n.pick("Trash Selected", ar: "نقل المحدد للسلة"), systemImage: "trash.fill")
                         .font(.subheadline.weight(.bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
@@ -479,7 +490,8 @@ struct GridBrowserView: View {
         guard side > 1, point.x >= 0, point.x <= containerWidth, point.y >= 0 else { return nil }
         let stride = side + gridSpacing
         guard stride > 0 else { return nil }
-        let col = min(max(0, Int(floor(point.x / stride))), columnCount - 1)
+        let rawCol = min(max(0, Int(floor(point.x / stride))), columnCount - 1)
+        let col = (layoutDirection == .rightToLeft) ? (columnCount - 1 - rawCol) : rawCol
         let row = Int(floor(point.y / stride))
         guard row >= 0 else { return nil }
         let idx = row * columnCount + col
@@ -562,7 +574,12 @@ struct GridBrowserView: View {
         guard !ids.isEmpty else { return }
         HapticsManager.shared.buttonTap()
         libraryStore.queueAssetsForTrash(ids)
-        libraryStore.showDeletionBanner("Queued \(ids.count.formatted()) items into Trash Queue.")
+        libraryStore.showDeletionBanner(
+            L10n.pick(
+                "Queued \(L10n.countItems(ids.count)) into Trash Queue.",
+                ar: "تم نقل \(L10n.countItems(ids.count)) إلى سلة المحذوفات."
+            )
+        )
         selectedIDs.removeAll()
         isSelecting = false
         resetDragSelectState()
@@ -572,14 +589,19 @@ struct GridBrowserView: View {
         let trashed = libraryStore.trashQueueSet
         let ids = orderedIDs.filter { selectedIDs.contains($0) && !trashed.contains($0) }
         guard !ids.isEmpty else {
-            libraryStore.showDeletionBanner("Selected items are already queued in Trash.")
+            libraryStore.showDeletionBanner(
+                L10n.pick(
+                    "Selected items are already queued in Trash.",
+                    ar: "العناصر المحددة موجودة بالفعل في سلة المحذوفات."
+                )
+            )
             return
         }
         HapticsManager.shared.buttonTap()
         let isVideoHeavy = (bucket.effectiveMediaScope == .videosOnly || bucket.effectiveMediaScope == .screenRecordingsOnly)
         let recommendedPace = CompressionPaceMode.recommended(forItemCount: ids.count, isVideoHeavy: isVideoHeavy)
         waveLaunchForSelected = ActiveWaveLaunch(
-            title: "Grid Shrink • \(bucket.title)",
+            title: L10n.pick("Grid Shrink • \(bucket.displayTitle)", ar: "ضغط المحدد • \(bucket.displayTitle)"),
             assetIDs: ids,
             category: bucket.bucketKind.defaultStorageCategory,
             targetAlbumID: bucket.albumIdentifier,

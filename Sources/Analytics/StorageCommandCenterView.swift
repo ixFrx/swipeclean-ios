@@ -9,6 +9,7 @@ import SwiftUI
 struct StorageCommandCenterView: View {
     let libraryStore: PhotoLibraryStore
 
+    @EnvironmentObject private var languageManager: AppLanguageManager
     @State private var bloatTargets: [BloatRadarTarget] = []
     @State private var isLoadingRadar = true
     @State private var showBaselineAlert = false
@@ -19,6 +20,7 @@ struct StorageCommandCenterView: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             OLEDTheme.canvas.ignoresSafeArea()
 
@@ -33,7 +35,7 @@ struct StorageCommandCenterView: View {
                         manualBaselineBytes: libraryStore.compressionSettings.manualBaselineBytes,
                         onEditBaseline: {
                             if let existing = libraryStore.compressionSettings.manualBaselineBytes {
-                                baselineGBText = String(format: "%.0f", Double(existing) / 1_000_000_000.0)
+                                baselineGBText = L10n.decimal(Double(existing) / 1_000_000_000.0, places: 0)
                             } else {
                                 baselineGBText = ""
                             }
@@ -53,15 +55,15 @@ struct StorageCommandCenterView: View {
                 await reloadTargets()
             }
         }
-        .navigationTitle("Storage Report")
+        .navigationTitle(L10n.pick("Storage Report", ar: "تقرير التخزين"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .alert("Starting Library Size (GB)", isPresented: $showBaselineAlert) {
-            TextField("e.g. 160", text: $baselineGBText)
+        .alert(L10n.pick("Starting Library Size (GB)", ar: "حجم المكتبة الابتدائي (GB)"), isPresented: $showBaselineAlert) {
+            TextField(L10n.pick("e.g. 160", ar: "مثال: 160"), text: $baselineGBText)
                 .keyboardType(.decimalPad)
-            Button("Save Baseline") {
-                let cleaned = baselineGBText
+            Button(L10n.pick("Save Baseline", ar: "حفظ الحجم الابتدائي")) {
+                let cleaned = L10n.westernDigits(baselineGBText)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                     .replacingOccurrences(of: ",", with: ".")
                 if cleaned.isEmpty {
@@ -71,16 +73,22 @@ struct StorageCommandCenterView: View {
                 }
             }
             if libraryStore.compressionSettings.manualBaselineBytes != nil {
-                Button("Clear Baseline", role: .destructive) {
+                Button(L10n.pick("Clear Baseline", ar: "مسح الحجم الابتدائي"), role: .destructive) {
                     libraryStore.setManualBaselineBytes(nil)
                 }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(L10n.t("Cancel"), role: .cancel) {}
         } message: {
-            Text("Enter how many GB your Photo Library originally used before cleaning (e.g. 160) to track your total drop.")
+            Text(L10n.pick(
+                "Enter how many GB your Photo Library originally used before cleaning (e.g. 160) to track your total drop.",
+                ar: "أدخل حجم مكتبة الصور بالجيجابايت قبل البدء بالتنظيف (مثلاً 160) لتتبع إجمالي المساحة التي انخفضت."
+            ))
         }
         .task {
             await reloadTargets()
+        }
+        .onChange(of: languageManager.language) { _, _ in
+            Task { await reloadTargets() }
         }
     }
 
@@ -94,14 +102,14 @@ struct StorageCommandCenterView: View {
 
     private var beforeVsAfterComparisonCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Storage Savings Summary")
+            Text(L10n.pick("Storage Savings Summary", ar: "ملخص المساحة المُوفَّرة"))
                 .font(.headline.weight(.bold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 2)
 
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Earlier (v1–v4)", systemImage: "clock.arrow.2.circlepath")
+                    Label(L10n.pick("Earlier (v1–v4)", ar: "سابقاً (v1–v4)"), systemImage: "clock.arrow.2.circlepath")
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(OLEDTheme.amberAccent)
 
@@ -109,16 +117,16 @@ struct StorageCommandCenterView: View {
                         Text("~\(ByteSizeFormatter.formatHero(legacy.estimatedLegacyNetFreedBytes))")
                             .font(.title3.weight(.heavy).monospacedDigit())
                             .foregroundStyle(.white)
-                        Text("Estimated net freed")
+                        Text(L10n.pick("Estimated net freed", ar: "صافي التوفير التقديري"))
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(OLEDTheme.amberAccent.opacity(0.9))
 
                         Divider().background(Color.white.opacity(0.08))
 
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Deleted: \(ByteSizeFormatter.format(legacy.recordedLegacyDeletedBytes))")
-                            Text("Shrunk: \(ByteSizeFormatter.format(legacy.recordedLegacyShrunkBytes))")
-                            Text("Items: \(legacy.recordedLegacyItemsCleaned.formatted())")
+                            Text(L10n.pick("Deleted: \(ByteSizeFormatter.format(legacy.recordedLegacyDeletedBytes))", ar: "محذوف: \(ByteSizeFormatter.format(legacy.recordedLegacyDeletedBytes))"))
+                            Text(L10n.pick("Shrunk: \(ByteSizeFormatter.format(legacy.recordedLegacyShrunkBytes))", ar: "ضغط: \(ByteSizeFormatter.format(legacy.recordedLegacyShrunkBytes))"))
+                            Text(L10n.pick("Items: \(L10n.num(legacy.recordedLegacyItemsCleaned))", ar: "عناصر: \(L10n.num(legacy.recordedLegacyItemsCleaned))"))
                         }
                         .font(.system(size: 10, weight: .medium).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.55))
@@ -126,7 +134,7 @@ struct StorageCommandCenterView: View {
                         Text("0 MB")
                             .font(.title3.weight(.heavy).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.5))
-                        Text("No prior v1–v4 data")
+                        Text(L10n.pick("No prior v1–v4 data", ar: "لا توجد بيانات سابقة"))
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.48))
                     }
@@ -137,7 +145,7 @@ struct StorageCommandCenterView: View {
                 .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.amberAccent.opacity(0.28), lineWidth: 1))
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Verified Exact", systemImage: "checkmark.seal.fill")
+                    Label(L10n.pick("Verified Exact", ar: "موثّق بدقة"), systemImage: "checkmark.seal.fill")
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(OLEDTheme.emeraldAccent)
 
@@ -145,16 +153,16 @@ struct StorageCommandCenterView: View {
                         .font(.title3.weight(.heavy).monospacedDigit())
                         .foregroundStyle(.white)
                         .contentTransition(.numericText())
-                    Text("Exact net space freed")
+                    Text(L10n.pick("Exact net space freed", ar: "صافي المساحة المُوفَّرة فعلياً"))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(OLEDTheme.emeraldAccent)
 
                     Divider().background(Color.white.opacity(0.08))
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Deleted: \(ByteSizeFormatter.format(libraryStore.verifiedDeletedBytes))")
-                        Text("Shrunk: \(ByteSizeFormatter.format(libraryStore.verifiedShrunkNetBytes))")
-                        Text("Cleaned: \(libraryStore.verifiedItemsCleaned.formatted())")
+                        Text(L10n.pick("Deleted: \(ByteSizeFormatter.format(libraryStore.verifiedDeletedBytes))", ar: "محذوف: \(ByteSizeFormatter.format(libraryStore.verifiedDeletedBytes))"))
+                        Text(L10n.pick("Shrunk: \(ByteSizeFormatter.format(libraryStore.verifiedShrunkNetBytes))", ar: "ضغط: \(ByteSizeFormatter.format(libraryStore.verifiedShrunkNetBytes))"))
+                        Text(L10n.pick("Cleaned: \(L10n.num(libraryStore.verifiedItemsCleaned))", ar: "تم تنظيف: \(L10n.num(libraryStore.verifiedItemsCleaned))"))
                     }
                     .font(.system(size: 10, weight: .medium).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.75))
@@ -166,7 +174,10 @@ struct StorageCommandCenterView: View {
             }
 
             if libraryStore.legacyArchive != nil {
-                Text("Earlier versions counted both compression savings and deleted originals. Every savings figure since v5 is tracked strictly once.")
+                Text(L10n.pick(
+                    "Earlier versions counted both compression savings and deleted originals. Every savings figure since v5 is tracked strictly once.",
+                    ar: "الإصدارات السابقة كانت تحسب وفر الضغط وحذف الأصول معاً. منذ v5 تُحسب كل مساحة مُوفَّرة بدقة مرة واحدة فقط."
+                ))
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.50))
                     .padding(.horizontal, 4)
@@ -180,7 +191,7 @@ struct StorageCommandCenterView: View {
         let maxBytes = max(1, libraryStore.verifiedSavingsByCategory.values.max() ?? 1)
 
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Savings by Type")
+            Text(L10n.pick("Savings by Type", ar: "التوفير حسب النوع"))
                 .font(.headline.weight(.bold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 2)
@@ -225,7 +236,7 @@ struct StorageCommandCenterView: View {
     private var bloatRadarSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Biggest Space-Saving Opportunities")
+                Text(L10n.pick("Biggest Space-Saving Opportunities", ar: "أكبر فرص توفير المساحة"))
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.white)
                 Spacer()
@@ -240,7 +251,7 @@ struct StorageCommandCenterView: View {
             if isLoadingRadar {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small).tint(OLEDTheme.cyanAccent)
-                    Text("Looking for space-saving opportunities…")
+                    Text(L10n.pick("Looking for space-saving opportunities…", ar: "جارٍ البحث عن فرص توفير المساحة…"))
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.58))
                 }
@@ -251,7 +262,10 @@ struct StorageCommandCenterView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "checkmark.seal.fill")
                         .foregroundStyle(OLEDTheme.emeraldAccent)
-                    Text("Your library looks very lean — or is still measuring sizes in the background.")
+                    Text(L10n.pick(
+                        "Your library looks very lean — or is still measuring sizes in the background.",
+                        ar: "مكتبتك منظّمة وخفيفة بالفعل — أو ما زال قياس الأحجام جارياً في الخلفية."
+                    ))
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.65))
                 }
@@ -288,7 +302,7 @@ struct StorageCommandCenterView: View {
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.white)
                                         .lineLimit(1)
-                                    Text("\(target.itemCount.formatted()) items • \(ByteSizeFormatter.formatGigabytes(target.totalBytes))")
+                                    Text("\(L10n.countItems(target.itemCount)) • \(ByteSizeFormatter.formatGigabytes(target.totalBytes))")
                                         .font(.caption2.monospacedDigit())
                                         .foregroundStyle(.white.opacity(0.56))
                                 }
@@ -299,9 +313,13 @@ struct StorageCommandCenterView: View {
                                     Text("~\(ByteSizeFormatter.formatGigabytes(target.estimatedReclaimableBytes))")
                                         .font(.caption.weight(.heavy).monospacedDigit())
                                         .foregroundStyle(OLEDTheme.emeraldAccent)
-                                    Text("Open ›")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(OLEDTheme.cyanAccent)
+                                    HStack(spacing: 2) {
+                                        Text(L10n.t("Open"))
+                                            .font(.system(size: 10, weight: .bold))
+                                        Image(systemName: "chevron.forward")
+                                            .font(.system(size: 8.5, weight: .bold))
+                                    }
+                                    .foregroundStyle(OLEDTheme.cyanAccent)
                                 }
                             }
                             .padding(.horizontal, 14)

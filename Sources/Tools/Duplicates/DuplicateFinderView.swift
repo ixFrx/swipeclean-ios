@@ -8,6 +8,7 @@ struct DuplicateFinderView: View {
     let libraryStore: PhotoLibraryStore
 
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var languageManager: AppLanguageManager
 
     @State private var scopeKind: DuplicateScanScopeKind = .last30Days
     @State private var selectedYear: Int = Calendar.current.component(.year, from: Date())
@@ -55,6 +56,7 @@ struct DuplicateFinderView: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             Color.black.ignoresSafeArea()
 
@@ -66,7 +68,7 @@ struct DuplicateFinderView: View {
                 setupView
             }
         }
-        .navigationTitle("Near-Duplicate Finder")
+        .navigationTitle(L10n.t("Duplicates"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -74,7 +76,11 @@ struct DuplicateFinderView: View {
             if hasCompletedScan && !isScanning {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !clusters.isEmpty {
-                        Button(selectedIDs.isEmpty ? "Select All Duplicates" : "Clear All") {
+                        Button(
+                            selectedIDs.isEmpty
+                                ? L10n.pick("Select All Duplicates", ar: "تحديد كل المكرر")
+                                : L10n.pick("Clear All", ar: "إلغاء الكل")
+                        ) {
                             HapticsManager.shared.buttonTap()
                             if selectedIDs.isEmpty {
                                 selectedIDs = allDuplicateIDs
@@ -96,7 +102,7 @@ struct DuplicateFinderView: View {
                                 HapticsManager.shared.buttonTap()
                                 selectedIDs = allDuplicateIDs
                             } label: {
-                                Label("Select All Duplicates", systemImage: "checkmark.circle")
+                                Label(L10n.pick("Select All Duplicates", ar: "تحديد كل المكرر"), systemImage: "checkmark.circle")
                             }
                             .disabled(areAllDuplicatesSelected)
 
@@ -104,7 +110,7 @@ struct DuplicateFinderView: View {
                                 HapticsManager.shared.buttonTap()
                                 selectedIDs.removeAll()
                             } label: {
-                                Label("Clear All", systemImage: "xmark.circle")
+                                Label(L10n.pick("Clear All", ar: "إلغاء الكل"), systemImage: "xmark.circle")
                             }
                             .disabled(selectedIDs.isEmpty)
 
@@ -118,13 +124,13 @@ struct DuplicateFinderView: View {
                             selectedIDs = []
                             updateScopePreviewCount()
                         } label: {
-                            Label("New Scan", systemImage: "slider.horizontal.3")
+                            Label(L10n.pick("New Scan", ar: "فحص جديد"), systemImage: "slider.horizontal.3")
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                             .foregroundStyle(.white)
                     }
-                    .accessibilityLabel("Duplicate Scan Options")
+                    .accessibilityLabel(L10n.pick("Duplicate Scan Options", ar: "خيارات فحص المكررات"))
                 }
             }
         }
@@ -146,18 +152,19 @@ struct DuplicateFinderView: View {
         ) {
             if let assetID = inspectedAssetID {
                 DuplicateInspectSheet(assetID: assetID, libraryStore: libraryStore)
+                    .applyAppLanguage()
             }
         }
         .alert(
-            "Error",
+            L10n.pick("Error", ar: "خطأ"),
             isPresented: Binding(
                 get: { errorMessage != nil },
                 set: { if !$0 { errorMessage = nil } }
             )
         ) {
-            Button("OK", role: .cancel) { errorMessage = nil }
+            Button(L10n.t("OK"), role: .cancel) { errorMessage = nil }
         } message: {
-            Text(errorMessage ?? "Something went wrong.")
+            Text(errorMessage ?? L10n.pick("Something went wrong.", ar: "حدث خطأ ما."))
         }
     }
 
@@ -178,10 +185,13 @@ struct DuplicateFinderView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("Apple Vision Similarity")
+                        Text(L10n.pick("Apple Vision Similarity", ar: "اكتشاف الصور المكررة بذكاء Vision"))
                             .font(.headline)
                             .foregroundStyle(.white)
-                        Text("100% on-device visual matching with automatic sharpest Best Shot ranking.")
+                        Text(L10n.pick(
+                            "100% on-device visual matching with automatic sharpest Best Shot ranking.",
+                            ar: "مطابقة بصرية على الجهاز بنسبة 100% مع تحديد اللقطة الأوضح تلقائياً."
+                        ))
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.62))
                     }
@@ -197,11 +207,11 @@ struct DuplicateFinderView: View {
                 // Scope selection
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("Scan Scope")
+                        Text(L10n.pick("Scan Scope", ar: "نطاق الفحص"))
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.65))
                         Spacer()
-                        Text("\(scopePhotoCount.formatted()) photos")
+                        Text(L10n.countPhotos(scopePhotoCount))
                             .font(.caption.weight(.bold).monospacedDigit())
                             .foregroundStyle(Color(red: 0.22, green: 0.82, blue: 0.76))
                     }
@@ -257,7 +267,7 @@ struct DuplicateFinderView: View {
                                 }
                             } label: {
                                 HStack {
-                                    Text("Year: \(String(selectedYear))")
+                                    Text(L10n.pick("Year: \(L10n.year(selectedYear))", ar: "السنة: \(L10n.year(selectedYear))"))
                                         .font(.subheadline.weight(.semibold).monospacedDigit())
                                     Spacer()
                                     Image(systemName: "chevron.up.chevron.down")
@@ -269,7 +279,7 @@ struct DuplicateFinderView: View {
                             }
 
                             Menu {
-                                Button("All Months") { selectedMonth = nil }
+                                Button(L10n.pick("All Months", ar: "كل الأشهر")) { selectedMonth = nil }
                                 Divider()
                                 ForEach(1...12, id: \.self) { month in
                                     Button(TimeFilter.fullMonthName(month)) {
@@ -278,7 +288,7 @@ struct DuplicateFinderView: View {
                                 }
                             } label: {
                                 HStack {
-                                    Text(selectedMonth.map { TimeFilter.shortMonthName($0) } ?? "All Months")
+                                    Text(selectedMonth.map { TimeFilter.shortMonthName($0) } ?? L10n.pick("All Months", ar: "كل الأشهر"))
                                         .font(.subheadline.weight(.semibold))
                                     Spacer()
                                     Image(systemName: "chevron.up.chevron.down")
@@ -296,7 +306,7 @@ struct DuplicateFinderView: View {
                 // Strictness slider & picker
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("Match Strictness")
+                        Text(L10n.pick("Match Strictness", ar: "دقة المطابقة"))
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.65))
                         Spacer()
@@ -305,7 +315,7 @@ struct DuplicateFinderView: View {
                             .foregroundStyle(.white)
                     }
 
-                    Picker("Strictness", selection: $strictness) {
+                    Picker(L10n.pick("Strictness", ar: "الدقة"), selection: $strictness) {
                         ForEach(DuplicateStrictness.allCases) { level in
                             Text(level.title).tag(level)
                         }
@@ -329,7 +339,7 @@ struct DuplicateFinderView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "sparkle.magnifyingglass")
                             .font(.body.weight(.bold))
-                        Text("Scan \(scopePhotoCount.formatted()) Photos")
+                        Text(L10n.pick("Scan \(L10n.num(scopePhotoCount)) Photos", ar: "فحص \(L10n.num(scopePhotoCount)) صورة"))
                             .font(.headline.weight(.bold))
                             .monospacedDigit()
                     }
@@ -364,11 +374,11 @@ struct DuplicateFinderView: View {
             }
 
             VStack(spacing: 8) {
-                Text(scanProgress.phaseTitle.isEmpty ? "Analyzing Photos…" : scanProgress.phaseTitle)
+                Text(scanProgress.phaseTitle.isEmpty ? L10n.pick("Analyzing Photos…", ar: "جارٍ تحليل الصور…") : scanProgress.phaseTitle)
                     .font(.headline)
                     .foregroundStyle(.white)
 
-                Text("\(scanProgress.completed.formatted()) / \(scanProgress.total.formatted())")
+                Text("\(L10n.num(scanProgress.completed)) / \(L10n.num(scanProgress.total))")
                     .font(.subheadline.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.white.opacity(0.68))
             }
@@ -380,7 +390,7 @@ struct DuplicateFinderView: View {
             Button(role: .destructive) {
                 cancelScan()
             } label: {
-                Text("Cancel Scan")
+                Text(L10n.pick("Cancel Scan", ar: "إلغاء الفحص"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color(red: 1.0, green: 0.36, blue: 0.40))
                     .padding(.horizontal, 24)
@@ -401,16 +411,19 @@ struct DuplicateFinderView: View {
             if clusters.isEmpty {
                 VStack(spacing: 18) {
                     ContentUnavailableView(
-                        "No Near-Duplicates Found",
+                        L10n.pick("No Near-Duplicates Found", ar: "لم يُعثر على صور مكررة"),
                         systemImage: "checkmark.seal.fill",
-                        description: Text("No visually similar photo groups matched \(strictness.title) strictness in this scope.")
+                        description: Text(L10n.pick(
+                            "No visually similar photo groups matched \(strictness.title) strictness in this scope.",
+                            ar: "لا توجد صور مكررة مطابقة لدقة «\(strictness.title)» في هذا النطاق."
+                        ))
                     )
                     .foregroundStyle(.white)
 
                     Button {
                         hasCompletedScan = false
                     } label: {
-                        Text("Adjust Scope or Strictness")
+                        Text(L10n.pick("Adjust Scope or Strictness", ar: "تعديل النطاق أو الدقة"))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.black)
                             .padding(.horizontal, 20)
@@ -425,10 +438,16 @@ struct DuplicateFinderView: View {
                         // Summary pill
                         HStack(alignment: .center) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("\(clusters.count) Duplicate Groups • \(selectedIDs.count) Selected")
+                                Text(L10n.pick(
+                                    "\(L10n.num(clusters.count)) Duplicate Groups • \(L10n.num(selectedIDs.count)) Selected",
+                                    ar: "\(L10n.countGroups(clusters.count)) • محدد \(L10n.num(selectedIDs.count))"
+                                ))
                                     .font(.headline.monospacedDigit())
                                     .foregroundStyle(.white)
-                                Text("Nothing is pre-selected. Tap any photo to inspect, or select duplicates per group.")
+                                Text(L10n.pick(
+                                    "Nothing is pre-selected. Tap any photo to inspect, or select duplicates per group.",
+                                    ar: "لم يُحدَّد شيء تلقائياً. اضغط أي صورة للمعاينة أو حدد المكررات في كل مجموعة."
+                                ))
                                     .font(.caption)
                                     .foregroundStyle(.white.opacity(0.58))
                             }
@@ -458,12 +477,15 @@ struct DuplicateFinderView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(cluster.items.count) Similar Shots")
+                    Text(L10n.countSimilarShots(cluster.items.count))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
 
                     if cluster.potentialReclaimBytes > 0 {
-                        Text("Up to \(ByteSizeFormatter.format(cluster.potentialReclaimBytes)) reclaimable")
+                        Text(L10n.pick(
+                            "Up to \(ByteSizeFormatter.format(cluster.potentialReclaimBytes)) reclaimable",
+                            ar: "يمكن توفير حتى \(ByteSizeFormatter.format(cluster.potentialReclaimBytes))"
+                        ))
                             .font(.caption2.weight(.semibold).monospacedDigit())
                             .foregroundStyle(Color(red: 0.20, green: 0.86, blue: 0.48))
                     }
@@ -482,7 +504,11 @@ struct DuplicateFinderView: View {
                     HStack(spacing: 5) {
                         Image(systemName: allClusterDuplicatesSelected ? "checkmark.circle.fill" : "checkmark.circle")
                             .font(.caption2.weight(.bold))
-                        Text(allClusterDuplicatesSelected ? "Duplicates Selected" : "Select Duplicates")
+                        Text(
+                            allClusterDuplicatesSelected
+                                ? L10n.pick("Duplicates Selected", ar: "تم تحديد المكرر")
+                                : L10n.pick("Select Duplicates", ar: "تحديد المكرر")
+                        )
                             .font(.caption.weight(.bold))
                     }
                     .foregroundStyle(allClusterDuplicatesSelected ? .white : .black)
@@ -534,8 +560,10 @@ struct DuplicateFinderView: View {
                 Button {
                     addSelectedToTrashQueue()
                 } label: {
-                    Text("Add to Trash Queue")
+                    Text(L10n.pick("Add to Trash Queue", ar: "إضافة لسلة المحذوفات"))
                         .font(.subheadline.weight(.bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
@@ -557,6 +585,7 @@ struct DuplicateFinderView: View {
                         Text(deleteSelectedLabel)
                             .font(.subheadline.weight(.bold).monospacedDigit())
                             .lineLimit(1)
+                            .minimumScaleFactor(0.78)
                     }
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
@@ -587,11 +616,14 @@ struct DuplicateFinderView: View {
 
     private var deleteSelectedLabel: String {
         let count = selectedIDs.count
-        if count == 0 { return "Delete Selected" }
+        if count == 0 { return L10n.pick("Delete Selected", ar: "حذف المحدد") }
         if selectedTotalBytes > 0 {
-            return "Delete \(count) • \(ByteSizeFormatter.format(selectedTotalBytes))"
+            return L10n.pick(
+                "Delete \(L10n.num(count)) • \(ByteSizeFormatter.format(selectedTotalBytes))",
+                ar: "حذف \(L10n.num(count)) • \(ByteSizeFormatter.format(selectedTotalBytes))"
+            )
         }
-        return "Delete \(count)"
+        return L10n.pick("Delete \(L10n.num(count))", ar: "حذف \(L10n.num(count))")
     }
 
     // MARK: - Actions
@@ -618,7 +650,7 @@ struct DuplicateFinderView: View {
         hasCompletedScan = false
         clusters = []
         selectedIDs = []
-        scanProgress = DuplicateScanProgress(completed: 0, total: result.count, phaseTitle: "Starting Vision scan…")
+        scanProgress = DuplicateScanProgress(completed: 0, total: result.count, phaseTitle: L10n.pick("Starting Vision scan…", ar: "جارٍ بدء فحص المكررات…"))
 
         let level = strictness
         let cachedSizes = libraryStore.allCachedFileSizesSnapshot()
@@ -668,7 +700,10 @@ struct DuplicateFinderView: View {
         libraryStore.queueAssetsForTrash(ids)
         pruneHandledIDs(Set(ids))
         libraryStore.showDeletionBanner(
-            "Added \(ids.count) duplicate \(ids.count == 1 ? "photo" : "photos") to Trash Queue."
+            L10n.pick(
+                "Added \(L10n.countDuplicates(ids.count)) to Trash Queue.",
+                ar: "تمت إضافة \(L10n.countDuplicates(ids.count)) إلى سلة المحذوفات."
+            )
         )
     }
 
@@ -757,7 +792,7 @@ private struct DuplicateCandidateTile: View {
             }
             .overlay(alignment: .topLeading) {
                 if candidate.isBestShot {
-                    Text("BEST")
+                    Text(L10n.pick("BEST", ar: "الأفضل"))
                         .font(.system(size: 10, weight: .heavy, design: .rounded))
                         .foregroundStyle(.black)
                         .padding(.horizontal, 7)
@@ -778,7 +813,7 @@ private struct DuplicateCandidateTile: View {
                         .padding(6)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(isSelected ? "Unselect duplicate" : "Select for deletion")
+                .accessibilityLabel(isSelected ? L10n.pick("Unselect duplicate", ar: "إلغاء تحديد المكرر") : L10n.pick("Select for deletion", ar: "تحديد للحذف"))
             }
 
             HStack(spacing: 4) {
@@ -825,6 +860,7 @@ private struct DuplicateInspectSheet: View {
     let libraryStore: PhotoLibraryStore
 
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var languageManager: AppLanguageManager
     @State private var isZoomed = false
 
     private var asset: PHAsset? {
@@ -832,6 +868,7 @@ private struct DuplicateInspectSheet: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -849,16 +886,16 @@ private struct DuplicateInspectSheet: View {
                     }
                     .padding(10)
                 } else {
-                    ContentUnavailableView("Photo Unavailable", systemImage: "photo")
+                    ContentUnavailableView(L10n.pick("Photo Unavailable", ar: "الصورة غير متوفرة"), systemImage: "photo")
                 }
             }
-            .navigationTitle("Inspect Photo")
+            .navigationTitle(L10n.pick("Inspect Photo", ar: "معاينة الصورة"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    Button(L10n.t("Done")) { dismiss() }
                         .fontWeight(.semibold)
                         .foregroundStyle(.white)
                 }

@@ -9,21 +9,43 @@ struct PermissionView: View {
     let onRequestAccess: () -> Void
     let onOpenSettings: () -> Void
 
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
     private var isDeniedOrRestricted: Bool {
         status == .denied || status == .restricted
     }
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             Color.black.ignoresSafeArea()
 
             VStack(spacing: 28) {
+                HStack {
+                    Spacer()
+                    Button {
+                        languageManager.toggleLanguage()
+                    } label: {
+                        Text(languageManager.language.quickSwitchPillLabel)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(OLEDTheme.elevatedSurface, in: Capsule())
+                            .overlay(Capsule().strokeBorder(OLEDTheme.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(languageManager.language.quickSwitchAccessibilityLabel)
+                }
+
                 Spacer()
 
                 SweepBotView(mood: .idle, size: 150)
 
                 VStack(spacing: 10) {
-                    Text(isDeniedOrRestricted ? "Photo Access Required" : "SwipeClean Command Center")
+                    Text(isDeniedOrRestricted
+                        ? L10n.pick("Photo Access Required", ar: "مطلوب إذن الوصول للصور")
+                        : L10n.pick("SwipeClean Command Center", ar: "مرحباً بك في SwipeClean"))
                         .font(.title2.bold())
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
@@ -37,9 +59,18 @@ struct PermissionView: View {
                 }
 
                 VStack(spacing: 12) {
-                    featureRow(icon: "square.stack.3d.down.right.fill", text: "Divide & Conquer giant libraries in safe waves")
-                    featureRow(icon: "sparkles", text: "Shrink 4K60, Screen Recordings & ProRAW on-device")
-                    featureRow(icon: "lock.shield.fill", text: "100% private — your media never leaves iPhone")
+                    featureRow(
+                        icon: "square.stack.3d.down.right.fill",
+                        text: L10n.pick("Divide & Conquer giant libraries in safe waves", ar: "قسّم مكتبتك الكبيرة إلى دفعات آمنة وسهلة")
+                    )
+                    featureRow(
+                        icon: "sparkles",
+                        text: L10n.pick("Shrink 4K60, Screen Recordings & ProRAW on-device", ar: "اضغط فيديوهات 4K وتسجيلات الشاشة و ProRAW على جهازك")
+                    )
+                    featureRow(
+                        icon: "lock.shield.fill",
+                        text: L10n.pick("100% private — your media never leaves iPhone", ar: "خصوصية 100% — ملفاتك لا تغادر الآيفون أبداً")
+                    )
                 }
                 .padding(18)
                 .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -49,11 +80,14 @@ struct PermissionView: View {
 
                 VStack(spacing: 12) {
                     if status == .restricted {
-                        Text("Photo Library access is restricted by Screen Time or device management.")
+                        Text(L10n.pick(
+                            "Photo Library access is restricted by Screen Time or device management.",
+                            ar: "الوصول إلى مكتبة الصور مقيّد عبر مدة استخدام الجهاز أو إدارة الجهاز."
+                        ))
                             .font(.footnote).foregroundStyle(.white.opacity(0.58)).multilineTextAlignment(.center)
                     } else if status == .denied {
                         Button(action: onOpenSettings) {
-                            Label("Open iOS Settings", systemImage: "gear")
+                            Label(L10n.pick("Open iOS Settings", ar: "فتح إعدادات الآيفون"), systemImage: "gear")
                                 .font(.headline).foregroundStyle(.black)
                                 .frame(maxWidth: .infinity).padding(.vertical, 16)
                                 .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -61,7 +95,7 @@ struct PermissionView: View {
                         .buttonStyle(.plain)
                     } else {
                         Button(action: onRequestAccess) {
-                            Text("Allow Photo Library Access")
+                            Text(L10n.t("Allow Photo Library Access"))
                                 .font(.headline).foregroundStyle(.black)
                                 .frame(maxWidth: .infinity).padding(.vertical, 16)
                                 .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -77,11 +111,20 @@ struct PermissionView: View {
     private var descriptionText: String {
         switch status {
         case .denied:
-            return "SwipeClean needs Read & Write access to inspect sizes, run hardware HEIC/HEVC compression, and batch-delete queued items."
+            return L10n.pick(
+                "SwipeClean needs Read & Write access to inspect sizes, run hardware HEIC/HEVC compression, and batch-delete queued items.",
+                ar: "يحتاج SwipeClean لصلاحية القراءة والكتابة لفحص الأحجام وضغط الصور والفيديوهات وحذف العناصر التي تختارها."
+            )
         case .restricted:
-            return "Access to the Photo Library is currently restricted on this device."
+            return L10n.pick(
+                "Access to the Photo Library is currently restricted on this device.",
+                ar: "الوصول لمكتبة الصور مقيّد حالياً على هذا الجهاز."
+            )
         default:
-            return "Grant Photo Library access to unlock Universal Buckets, Divide & Conquer Waves, Media X-Ray, and 120Hz swiping."
+            return L10n.pick(
+                "Grant Photo Library access to unlock Universal Buckets, Divide & Conquer Waves, Media X-Ray, and 120Hz swiping.",
+                ar: "امنح صلاحية الوصول للصور للاستفادة من المجلدات الذكية وضغط الدفعات وفحص الملفات والتنظيف السريع بالسحب."
+            )
         }
     }
 
@@ -131,15 +174,18 @@ extension View {
 
 struct LimitedAccessBanner: View {
     let onManageSelection: () -> Void
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
     var body: some View {
+        let _ = languageManager.language
         HStack(spacing: 12) {
             Image(systemName: "photo.badge.plus").font(.body.weight(.semibold)).foregroundStyle(OLEDTheme.amberAccent)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Limited Photo Access").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                Text("Only selected items are visible to SwipeClean.").font(.caption).foregroundStyle(.white.opacity(0.68))
+                Text(L10n.t("Limited Photo Access")).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                Text(L10n.pick("Only selected items are visible to SwipeClean.", ar: "العناصر المحددة فقط هي الظاهرة في SwipeClean.")).font(.caption).foregroundStyle(.white.opacity(0.68))
             }
             Spacer(minLength: 8)
-            Button("Select More", action: onManageSelection)
+            Button(L10n.pick("Select More", ar: "اختر المزيد"), action: onManageSelection)
                 .font(.caption.weight(.semibold)).foregroundStyle(.black)
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .background(OLEDTheme.amberAccent, in: Capsule())

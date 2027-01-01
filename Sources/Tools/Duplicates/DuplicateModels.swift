@@ -14,15 +14,15 @@ enum DuplicateScanScopeKind: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .last30Days:
-            return "Last 30 Days"
+            return L10n.pick("Last 30 Days", ar: "آخر 30 يوماً")
         case .last90Days:
-            return "Last 90 Days"
+            return L10n.pick("Last 90 Days", ar: "آخر 90 يوماً")
         case .latest500:
-            return "Latest 500"
+            return L10n.pick("Latest 500", ar: "أحدث 500")
         case .latest1000:
-            return "Latest 1,000"
+            return L10n.pick("Latest 1,000", ar: "أحدث 1,000")
         case .yearMonth:
-            return "Year / Month"
+            return L10n.pick("Year / Month", ar: "السنة / الشهر")
         }
     }
 
@@ -54,22 +54,22 @@ enum DuplicateStrictness: Int, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .strict:
-            return "Strict"
+            return L10n.pick("Strict", ar: "دقيق")
         case .balanced:
-            return "Balanced"
+            return L10n.pick("Balanced", ar: "متوازن")
         case .loose:
-            return "Loose"
+            return L10n.pick("Loose", ar: "واسع")
         }
     }
 
     var subtitle: String {
         switch self {
         case .strict:
-            return "Nearly identical photos & re-saves"
+            return L10n.pick("Nearly identical photos & re-saves", ar: "صور شبه متطابقة تماماً أو محفوظة مرتين")
         case .balanced:
-            return "Recommended — bursts & near-duplicates"
+            return L10n.pick("Recommended — bursts & near-duplicates", ar: "موصى به — اللقطات المتتابعة والمكررة")
         case .loose:
-            return "Similar scenes, angles & lighting"
+            return L10n.pick("Similar scenes, angles & lighting", ar: "مشاهد وزوايا وإضاءة متقاربة")
         }
     }
 

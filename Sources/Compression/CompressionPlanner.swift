@@ -12,13 +12,15 @@ enum CompressionSkipReason: Equatable, Hashable, Sendable {
     var runnerLabel: String {
         switch self {
         case .livePhotoProtected:
-            return "Live Photo (Protected)"
+            return L10n.pick("Live Photo (Protected)", ar: "صورة حية (محمية)")
         case .alreadyShrunkBySwipeClean:
-            return "Already Shrunk Previously"
+            return L10n.pick("Already Shrunk Previously", ar: "مضغوط مسبقاً")
         case .alreadyLean(let detail):
-            return detail.isEmpty ? "Already Lean" : "Already Lean (\(detail))"
+            return detail.isEmpty
+                ? L10n.pick("Already Lean", ar: "حجمه مثالي بالفعل")
+                : L10n.pick("Already Lean (\(detail))", ar: "حجمه مثالي بالفعل (\(L10n.t(detail)))")
         case .outputWithinThreshold(let pct):
-            return "Output Within \(pct)% of Original"
+            return L10n.pick("Output Within \(pct)% of Original", ar: "التوفير أقل من \(pct)% من الأصل")
         }
     }
 
@@ -26,29 +28,41 @@ enum CompressionSkipReason: Equatable, Hashable, Sendable {
     var xrayBadgeTitle: String {
         switch self {
         case .livePhotoProtected:
-            return "Skipped in Batch (Live Photo)"
+            return L10n.pick("Skipped in Batch (Live Photo)", ar: "يُتخطى في الدفعات (صورة حية)")
         case .alreadyShrunkBySwipeClean:
-            return "Compressed by SwipeClean ✓"
+            return L10n.pick("Compressed by SwipeClean ✓", ar: "مضغوط عبر SwipeClean ✓")
         case .alreadyLean:
-            return "Already Lean"
+            return L10n.pick("Already Lean", ar: "حجمه مثالي بالفعل")
         case .outputWithinThreshold:
-            return "Already Optimal"
+            return L10n.pick("Already Optimal", ar: "مضغوط بأفضل شكل بالفعل")
         }
     }
 
-    /// Plain-English explanation shown inside `MediaXRayInspectorView`.
+    /// Plain-English / Arabic explanation shown inside `MediaXRayInspectorView`.
     var xrayExplanation: String {
         switch self {
         case .livePhotoProtected:
-            return "Live Photo protection is ON — Batch Shrink skips this item. Change Live Photo mode in Shrink Settings, or tap Shrink Now below to shrink this one."
+            return L10n.pick(
+                "Live Photo protection is ON — Batch Shrink skips this item. Change Live Photo mode in Shrink Settings, or tap Shrink Now below to shrink this one.",
+                ar: "تخطي الصور الحية مفعّل في الدفعات. يمكنك تغيير خيار الصور الحية من إعدادات الضغط أو الضغط على «ضغط الآن» أدناه."
+            )
         case .alreadyShrunkBySwipeClean:
-            return "Already optimized by SwipeClean and skipped automatically in future batches."
+            return L10n.pick(
+                "Already optimized by SwipeClean and skipped automatically in future batches.",
+                ar: "تم ضغطه مسبقاً بواسطة SwipeClean ويُتخطى تلقائياً في الدفعات القادمة."
+            )
         case .alreadyLean(let detail):
             return detail.isEmpty
-                ? "Already lean under your current quality preset."
-                : "Already lean (\(detail)) under your current quality preset."
+                ? L10n.pick("Already lean under your current quality preset.", ar: "حجم الملف مثالي بالفعل وفق إعدادات الجودة الحالية.")
+                : L10n.pick(
+                    "Already lean (\(detail)) under your current quality preset.",
+                    ar: "حجم الملف مثالي بالفعل (\(L10n.t(detail))) وفق إعدادات الجودة الحالية."
+                )
         case .outputWithinThreshold(let pct):
-            return "Compressed output stayed within \(pct)% of the original at safe OLED quality."
+            return L10n.pick(
+                "Compressed output stayed within \(pct)% of the original at safe OLED quality.",
+                ar: "النسخة المضغوطة بقيت ضمن \(pct)% من حجم الأصل مع الحفاظ على الجودة."
+            )
         }
     }
 }
@@ -149,7 +163,7 @@ enum CompressionPlanner {
             return .willCompress(
                 estimatedOutputBytes: 0,
                 estimatedSavingsPercent: 30,
-                actionSummary: "Optimize Media"
+                actionSummary: L10n.pick("Optimize Media", ar: "تحسين وضغط الوسائط")
             )
         }
 
@@ -252,7 +266,7 @@ enum CompressionPlanner {
                 return .willCompress(
                     estimatedOutputBytes: 0,
                     estimatedSavingsPercent: 45,
-                    actionSummary: "Shrink Live Photo + Video (Keep Motion)"
+                    actionSummary: L10n.pick("Shrink Live Photo + Video (Keep Motion)", ar: "ضغط الصورة الحية مع إبقاء الحركة")
                 )
             }
 
@@ -298,7 +312,7 @@ enum CompressionPlanner {
             return .willCompress(
                 estimatedOutputBytes: estCombined,
                 estimatedSavingsPercent: pct,
-                actionSummary: "Shrink Live Photo + Video (Keep Motion)"
+                actionSummary: L10n.pick("Shrink Live Photo + Video (Keep Motion)", ar: "ضغط الصورة الحية مع إبقاء الحركة")
             )
         }
 
@@ -308,7 +322,7 @@ enum CompressionPlanner {
                 return .willCompress(
                     estimatedOutputBytes: 0,
                     estimatedSavingsPercent: 68,
-                    actionSummary: "Convert Live Photo → Still HEIC"
+                    actionSummary: L10n.pick("Convert Live Photo → Still HEIC", ar: "تحويل الصورة الحية إلى صورة HEIC ثابتة")
                 )
             }
             let resolvedStillBytes: Int64 = {
@@ -335,7 +349,7 @@ enum CompressionPlanner {
             return .willCompress(
                 estimatedOutputBytes: clampedOut,
                 estimatedSavingsPercent: max(pct, 10),
-                actionSummary: "Convert Live Photo → Still HEIC"
+                actionSummary: L10n.pick("Convert Live Photo → Still HEIC", ar: "تحويل الصورة الحية إلى صورة HEIC ثابتة")
             )
         }
 
@@ -344,7 +358,9 @@ enum CompressionPlanner {
 
         // Unindexed iCloud photo (size unknown yet): never falsely pre-skip
         if totalFileSizeBytes <= 0 {
-            let summary = isRAW ? "Convert ProRAW → Display-P3 HEIC" : "Encode Display-P3 HEIC"
+            let summary = isRAW
+                ? L10n.pick("Convert ProRAW → Display-P3 HEIC", ar: "تحويل ProRAW إلى HEIC بألوان P3")
+                : L10n.pick("Encode Display-P3 HEIC", ar: "ضغط HEIC بألوان Display-P3")
             return .willCompress(
                 estimatedOutputBytes: 0,
                 estimatedSavingsPercent: isRAW ? 85 : (willDownscale ? 55 : 30),
@@ -398,17 +414,27 @@ enum CompressionPlanner {
         }
 
         let summary: String = {
-            if isRAW { return "Convert ProRAW → Display-P3 HEIC" }
-            if isPNG || isScreenshot { return willDownscale ? "Resize & Convert to HEIC" : "Convert to Compact HEIC" }
+            if isRAW { return L10n.pick("Convert ProRAW → Display-P3 HEIC", ar: "تحويل ProRAW إلى HEIC بألوان P3") }
+            if isPNG || isScreenshot {
+                return willDownscale
+                    ? L10n.pick("Resize & Convert to HEIC", ar: "تحجيم وتحويل إلى HEIC")
+                    : L10n.pick("Convert to Compact HEIC", ar: "تحويل إلى HEIC مدمج")
+            }
             if willDownscale, let cap = maxLongEdge {
-                return "Downscale (\(cap)px Cap) • HEIC \(Int((quality * 100).rounded()))%"
+                return L10n.pick(
+                    "Downscale (\(cap)px Cap) • HEIC \(Int((quality * 100).rounded()))%",
+                    ar: "تصغير لحد \(cap)px • جودة HEIC \(Int((quality * 100).rounded()))%"
+                )
             }
             if activeStillBytes > 0 && Double(totalFileSizeBytes) > Double(activeStillBytes) * 1.12 {
-                return "Flatten Edited Bundle → HEIC \(Int((quality * 100).rounded()))%"
+                return L10n.pick(
+                    "Flatten Edited Bundle → HEIC \(Int((quality * 100).rounded()))%",
+                    ar: "تنظيف الأصل المخفي → HEIC \(Int((quality * 100).rounded()))%"
+                )
             }
             let bpm = Double(activeStillBytes) / sourceMP
             if bpm > photoAdaptiveBloatBytesPerMP {
-                return "Adaptive OLED HEIC Compression"
+                return L10n.pick("Adaptive OLED HEIC Compression", ar: "ضغط HEIC ذكي لشاشات OLED")
             }
             return "Display-P3 HEIC \(Int((quality * 100).rounded()))%"
         }()
@@ -486,20 +512,20 @@ enum CompressionPlanner {
         // AND NEVER promise savings when the target bitrate is already >= 95% of source bitrate!
         if !willDownscale && !willCapFPS && effectiveSourceBps > 0 {
             if isSourceHEVC == true && effectiveSourceBps <= bitratePlan.floorBps * videoLeanFloorMargin {
-                let mbps = String(format: "%.1f Mbps HEVC", effectiveSourceBps / 1_000_000.0)
+                let mbps = L10n.ltr("\(L10n.decimal(effectiveSourceBps / 1_000_000.0, places: 1)) Mbps HEVC")
                 return .willSkip(reason: .alreadyLean(detail: mbps))
             }
             // If target bitrate is already >= 95% of source bitrate (e.g. a very lean 1.4 Mbps H.264 clip
             // already below the 1080p HEVC quality floor), re-encoding cannot save >= 5% at safe quality.
             if Double(bitratePlan.targetBps) >= effectiveSourceBps * 0.95 {
                 let codecTag = (isSourceHEVC == true) ? " HEVC" : ""
-                let mbps = String(format: "%.1f Mbps%@", effectiveSourceBps / 1_000_000.0, codecTag)
+                let mbps = L10n.ltr("\(L10n.decimal(effectiveSourceBps / 1_000_000.0, places: 1)) Mbps\(codecTag)")
                 return .willSkip(reason: .alreadyLean(detail: mbps))
             }
             // Even when codec isn't loaded yet (cached index), if the TOTAL file video bitrate is ALREADY
             // below the encoder's lean floor (<= 0.92× floorBps), re-encoding cannot shrink it below 95%.
             if isSourceHEVC == nil && !isScreenRecording && fileDerivedVideoBps > 0 && fileDerivedVideoBps <= bitratePlan.floorBps * 0.92 {
-                let mbps = String(format: "%.1f Mbps", fileDerivedVideoBps / 1_000_000.0)
+                let mbps = L10n.ltr("\(L10n.decimal(fileDerivedVideoBps / 1_000_000.0, places: 1)) Mbps")
                 return .willSkip(reason: .alreadyLean(detail: mbps))
             }
         }
@@ -532,7 +558,7 @@ enum CompressionPlanner {
             minFraction: videoMinimumSavingsFraction
         ) {
             let codecTag = (isSourceHEVC == true) ? " HEVC" : ""
-            let mbps = String(format: "%.1f Mbps%@", effectiveSourceBps / 1_000_000.0, codecTag)
+            let mbps = L10n.ltr("\(L10n.decimal(effectiveSourceBps / 1_000_000.0, places: 1)) Mbps\(codecTag)")
             return .willSkip(reason: .alreadyLean(detail: mbps))
         }
 
@@ -612,7 +638,7 @@ enum CompressionPlanner {
         isScreenRecording: Bool,
         targetBps: Int
     ) -> String {
-        let mbps = String(format: "%.1f Mbps HEVC", Double(targetBps) / 1_000_000.0)
+        let mbps = "\(L10n.decimal(Double(targetBps) / 1_000_000.0, places: 1)) Mbps HEVC"
         let fpsTag = "\(Int(effectiveOutputFPS.rounded()))fps"
         let resTag: String = {
             if outputShortEdge >= 2000 { return "4K" }
@@ -622,10 +648,13 @@ enum CompressionPlanner {
             return "\(Int(outputShortEdge.rounded()))p"
         }()
         if isScreenRecording {
-            return "Screen Rec HEVC • \(fpsTag) • ~\(mbps)"
+            return L10n.pick(
+                "Screen Rec HEVC • \(fpsTag) • ~\(mbps)",
+                ar: "ضغط تسجيل شاشة HEVC • \(fpsTag) • ~\(mbps)"
+            )
         }
         return willDownscale
-            ? "Downscale → \(resTag) • \(fpsTag) • ~\(mbps)"
-            : "Smart HEVC \(resTag) • \(fpsTag) • ~\(mbps)"
+            ? L10n.pick("Downscale → \(resTag) • \(fpsTag) • ~\(mbps)", ar: "تصغير إلى \(resTag) • \(fpsTag) • ~\(mbps)")
+            : L10n.pick("Smart HEVC \(resTag) • \(fpsTag) • ~\(mbps)", ar: "ضغط ذكي HEVC \(resTag) • \(fpsTag) • ~\(mbps)")
     }
 }

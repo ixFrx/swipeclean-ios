@@ -5,6 +5,8 @@ import SwiftUI
 /// `Estimated Purgeable Space`) and runs a cancellable, safety-floored multi-pass `CacheDelete`
 /// trigger with honest Before/After measurements.
 struct CacheCleanerView: View {
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
     @State private var snapshot: DeviceStorageSnapshot = CacheCleanerService.readStorageSnapshot()
     @State private var isCleaning = false
     @State private var progress: CacheCleanProgress?
@@ -12,6 +14,7 @@ struct CacheCleanerView: View {
     @State private var activeTask: Task<Void, Never>?
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             OLEDTheme.canvas.ignoresSafeArea()
 
@@ -37,7 +40,7 @@ struct CacheCleanerView: View {
                 refreshSnapshot()
             }
         }
-        .navigationTitle("APFS Cache Cleaner")
+        .navigationTitle(L10n.t("Cache Cleaner"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -52,7 +55,7 @@ struct CacheCleanerView: View {
                         .foregroundStyle(.white.opacity(isCleaning ? 0.35 : 0.88))
                 }
                 .disabled(isCleaning)
-                .accessibilityLabel("Refresh storage readings")
+                .accessibilityLabel(L10n.pick("Refresh storage readings", ar: "تحديث قراءات التخزين"))
             }
         }
         .onAppear {
@@ -74,14 +77,17 @@ struct CacheCleanerView: View {
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("ESTIMATED PURGEABLE SPACE")
+                    Text(L10n.pick("ESTIMATED PURGEABLE SPACE", ar: "المساحة المؤقتة القابلة للتنظيف"))
                         .font(.system(size: 10, weight: .bold))
-                        .tracking(0.8)
+                        .tracking(L10n.isArabic ? 0 : 0.8)
                         .foregroundStyle(OLEDTheme.cyanAccent)
                     Text(ByteSizeFormatter.formatGigabytes(displaySnap.estimatedPurgeableBytes))
                         .font(.system(size: 32, weight: .heavy, design: .rounded).monospacedDigit())
                         .foregroundStyle(.white)
-                    Text("System caches iOS marks as reclaimable on demand")
+                    Text(L10n.pick(
+                        "System caches iOS marks as reclaimable on demand",
+                        ar: "ملفات كاش مؤقتة يسمح iOS بإخلائها عند الحاجة"
+                    ))
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.6))
                 }
@@ -127,23 +133,23 @@ struct CacheCleanerView: View {
             VStack(spacing: 9) {
                 metricRow(
                     dotColor: OLEDTheme.emeraldAccent,
-                    title: "Raw Free Space",
+                    title: L10n.pick("Raw Free Space", ar: "المساحة الفارغة الفعلية"),
                     value: ByteSizeFormatter.formatGigabytes(displaySnap.rawFreeBytes)
                 )
                 metricRow(
                     dotColor: OLEDTheme.cyanAccent,
-                    title: "Estimated Purgeable",
+                    title: L10n.pick("Estimated Purgeable", ar: "الكاش القابل للتنظيف"),
                     value: ByteSizeFormatter.formatGigabytes(displaySnap.estimatedPurgeableBytes)
                 )
                 metricRow(
                     dotColor: OLEDTheme.violetAccent,
-                    title: "Available (Free + Purgeable)",
+                    title: L10n.pick("Available (Free + Purgeable)", ar: "المتاح (فارغ + كاش)"),
                     value: ByteSizeFormatter.formatGigabytes(displaySnap.availableForImportantUsageBytes)
                 )
                 Divider().background(Color.white.opacity(0.08))
                 metricRow(
                     dotColor: Color.white.opacity(0.35),
-                    title: "Total Device Capacity",
+                    title: L10n.pick("Total Device Capacity", ar: "السعة الإجمالية للجهاز"),
                     value: ByteSizeFormatter.formatGigabytes(displaySnap.totalCapacityBytes)
                 )
             }
@@ -178,7 +184,10 @@ struct CacheCleanerView: View {
         return VStack(alignment: .leading, spacing: 11) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Pass \(p.currentPass) of \(p.maxPasses)")
+                    Text(L10n.pick(
+                        "Pass \(L10n.num(p.currentPass)) of \(L10n.num(p.maxPasses))",
+                        ar: "التمريرة \(L10n.num(p.currentPass)) من \(L10n.num(p.maxPasses))"
+                    ))
                         .font(.headline.weight(.bold).monospacedDigit())
                         .foregroundStyle(.white)
                     Text(p.phase.label)
@@ -194,12 +203,18 @@ struct CacheCleanerView: View {
                 .tint(OLEDTheme.cyanAccent)
 
             HStack {
-                Text("Current Raw Free: \(ByteSizeFormatter.formatGigabytes(p.currentSnapshot.rawFreeBytes))")
+                Text(L10n.pick(
+                    "Current Raw Free: \(ByteSizeFormatter.formatGigabytes(p.currentSnapshot.rawFreeBytes))",
+                    ar: "المساحة الفارغة الآن: \(ByteSizeFormatter.formatGigabytes(p.currentSnapshot.rawFreeBytes))"
+                ))
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.7))
                 Spacer()
                 if p.allocatedInPassBytes > 0 {
-                    Text("Pressure: \(ByteSizeFormatter.formatGigabytes(p.allocatedInPassBytes))")
+                    Text(L10n.pick(
+                        "Pressure: \(ByteSizeFormatter.formatGigabytes(p.allocatedInPassBytes))",
+                        ar: "الحجز المؤقت: \(ByteSizeFormatter.formatGigabytes(p.allocatedInPassBytes))"
+                    ))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.55))
                 }
@@ -228,16 +243,24 @@ struct CacheCleanerView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(
                         result.wasCancelled
-                            ? "Cleanup Cancelled (All Temp Files Removed)"
-                            : (meaningfulGain ? "Purgeable Cache Reclaimed!" : "Cache Check Complete")
+                            ? L10n.pick("Cleanup Cancelled (All Temp Files Removed)", ar: "تم إلغاء التنظيف (وحذف جميع الملفات المؤقتة)")
+                            : (meaningfulGain
+                                ? L10n.pick("Purgeable Cache Reclaimed!", ar: "تم تحرير الكاش المؤقت!")
+                                : L10n.pick("Cache Check Complete", ar: "اكتمل فحص الكاش"))
                     )
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.white)
 
                     Text(
                         meaningfulGain
-                            ? "Raw free space increased by \(ByteSizeFormatter.format(reclaimed)) across \(result.passes.count) \(result.passes.count == 1 ? "pass" : "passes")."
-                            : "iOS did not release significant additional purgeable cache right now (system caches are already lean or held by active apps)."
+                            ? L10n.pick(
+                                "Raw free space increased by \(ByteSizeFormatter.format(reclaimed)) across \(L10n.countPasses(result.passes.count)).",
+                                ar: "زادت المساحة الفارغة بمقدار \(ByteSizeFormatter.format(reclaimed)) خلال \(L10n.countPasses(result.passes.count))."
+                            )
+                            : L10n.pick(
+                                "iOS did not release significant additional purgeable cache right now (system caches are already lean or held by active apps).",
+                                ar: "لم يُحرّر iOS كاشاً إضافياً كبيراً الآن (الكاش منخفض مسبقاً أو تستخدمه تطبيقات مفتوحة)."
+                            )
                     )
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.68))
@@ -249,32 +272,32 @@ struct CacheCleanerView: View {
 
             HStack(spacing: 10) {
                 beforeAfterBox(
-                    label: "BEFORE RAW FREE",
+                    label: L10n.pick("BEFORE RAW FREE", ar: "المساحة الفارغة قبل"),
                     value: ByteSizeFormatter.formatGigabytes(result.before.rawFreeBytes),
                     accent: .white.opacity(0.85)
                 )
-                Image(systemName: "arrow.right")
+                Image(systemName: "arrow.forward")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.white.opacity(0.4))
                 beforeAfterBox(
-                    label: "AFTER RAW FREE",
+                    label: L10n.pick("AFTER RAW FREE", ar: "المساحة الفارغة بعد"),
                     value: ByteSizeFormatter.formatGigabytes(result.after.rawFreeBytes),
                     accent: meaningfulGain ? OLEDTheme.emeraldAccent : .white
                 )
             }
 
             HStack {
-                Text("Raw Free Gained")
+                Text(L10n.pick("Raw Free Gained", ar: "المساحة الفارغة المُكتسبة"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.7))
                 Spacer()
-                Text("+\(ByteSizeFormatter.format(reclaimed))")
+                Text(L10n.ltr("+\(ByteSizeFormatter.format(reclaimed))"))
                     .font(.subheadline.weight(.heavy).monospacedDigit())
                     .foregroundStyle(meaningfulGain ? OLEDTheme.emeraldAccent : .white.opacity(0.75))
             }
 
             HStack {
-                Text("Remaining Purgeable")
+                Text(L10n.pick("Remaining Purgeable", ar: "الكاش المتبقي"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.7))
                 Spacer()
@@ -321,7 +344,7 @@ struct CacheCleanerView: View {
                     HapticsManager.shared.buttonTap()
                     activeTask?.cancel()
                 } label: {
-                    Label("Cancel & Delete Scratch Files", systemImage: "stop.fill")
+                    Label(L10n.pick("Cancel & Delete Scratch Files", ar: "إلغاء وحذف الملفات المؤقتة"), systemImage: "stop.fill")
                         .font(.headline.weight(.bold))
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
@@ -333,7 +356,7 @@ struct CacheCleanerView: View {
                 Button {
                     startCleanup()
                 } label: {
-                    Label("Clean Purgeable Cache", systemImage: "sparkles")
+                    Label(L10n.pick("Clean Purgeable Cache", ar: "تنظيف الكاش المؤقت"), systemImage: "sparkles")
                         .font(.headline.weight(.bold))
                         .foregroundStyle(.black)
                         .frame(maxWidth: .infinity)
@@ -357,21 +380,30 @@ struct CacheCleanerView: View {
 
     private var safetyDetailsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Built-In APFS Safety Guarantees", systemImage: "shield.checkered")
+            Label(L10n.pick("Built-In APFS Safety Guarantees", ar: "ضمانات الأمان المدمجة"), systemImage: "shield.checkered")
                 .font(.subheadline.weight(.bold))
                 .foregroundStyle(.white)
 
             safetyRow(
                 icon: "gauge.with.dots.needle.bottom.50percent",
-                text: "Strict 150 MB raw-free floor — stops immediately before your device ever runs out of space."
+                text: L10n.pick(
+                    "Strict 150 MB raw-free floor — stops immediately before your device ever runs out of space.",
+                    ar: "حد أمان صارم عند 150 MB فارغة — يتوقف فوراً قبل أن تمتلئ ذاكرة الجهاز."
+                )
             )
             safetyRow(
                 icon: "bolt.shield.fill",
-                text: "Uses APFS F_PREALLOCATE first (minimal flash wear), deleting all temporary files immediately after every pass."
+                text: L10n.pick(
+                    "Uses APFS F_PREALLOCATE first (minimal flash wear), deleting all temporary files immediately after every pass.",
+                    ar: "يستخدم حجز APFS السريع أولاً لتقليل استهلاك الذاكرة، مع حذف كل الملفات المؤقتة فوراً بعد كل تمريرة."
+                )
             )
             safetyRow(
                 icon: "icloud.slash.fill",
-                text: "Isolated scratch folder excluded from iCloud Backup and swept automatically on every app launch."
+                text: L10n.pick(
+                    "Isolated scratch folder excluded from iCloud Backup and swept automatically on every app launch.",
+                    ar: "مجلد مؤقت معزول ومستبعد من النسخ الاحتياطي لـ iCloud ويُنظَّف تلقائياً عند كل فتح للتطبيق."
+                )
             )
         }
         .padding(16)

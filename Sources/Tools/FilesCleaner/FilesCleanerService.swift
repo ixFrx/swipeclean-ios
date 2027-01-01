@@ -33,7 +33,12 @@ enum FilesCleanerService {
             throw NSError(
                 domain: "SwipeClean.FilesCleaner",
                 code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Permission to access \"\(bookmark.name)\" expired. Please add the folder again."]
+                userInfo: [
+                    NSLocalizedDescriptionKey: L10n.pick(
+                        "Permission to access \"\(bookmark.name)\" expired. Please add the folder again.",
+                        ar: "انتهت صلاحية الوصول إلى «\(bookmark.name)». يُرجى إضافة المجلد مرة أخرى."
+                    )
+                ]
             )
         }
 

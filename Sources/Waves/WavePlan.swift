@@ -11,10 +11,10 @@ enum WaveSplitCategory: String, Codable, CaseIterable, Identifiable, Hashable, S
 
     var title: String {
         switch self {
-        case .percentage: return "Percent"
-        case .fixedCount: return "Count"
-        case .storageWeightGB: return "Balanced GB"
-        case .byFolder: return "By Folder"
+        case .percentage: return L10n.pick("Percent", ar: "نسبة")
+        case .fixedCount: return L10n.pick("Count", ar: "العدد")
+        case .storageWeightGB: return L10n.pick("Balanced GB", ar: "حسب الحجم")
+        case .byFolder: return L10n.pick("By Folder", ar: "حسب المجلد")
         }
     }
 }
@@ -28,9 +28,9 @@ enum WaveFolderGrouping: String, Codable, CaseIterable, Identifiable, Hashable, 
 
     var title: String {
         switch self {
-        case .year: return "Year"
-        case .month: return "Month"
-        case .sizeTier: return "Size Tier"
+        case .year: return L10n.pick("Year", ar: "السنة")
+        case .month: return L10n.pick("Month", ar: "الشهر")
+        case .sizeTier: return L10n.pick("Size Tier", ar: "فئة الحجم")
         }
     }
 }
@@ -44,10 +44,10 @@ enum WaveSplitStrategy: Codable, Hashable, Sendable {
 
     var summaryLabel: String {
         switch self {
-        case .percentage(let pct): return "\(pct)% Chunks"
-        case .fixedCount(let count): return "\(count)/wave"
-        case .storageWeightGB(let gb): return "\(Int(gb)) GB/wave"
-        case .byFolder(let grouping): return "By \(grouping.title)"
+        case .percentage(let pct): return L10n.pick("\(pct)% Chunks", ar: "دفعات \(pct)%")
+        case .fixedCount(let count): return L10n.pick("\(L10n.num(count))/wave", ar: "\(L10n.num(count))/دفعة")
+        case .storageWeightGB(let gb): return L10n.pick("\(Int(gb)) GB/wave", ar: "\(Int(gb)) GB/دفعة")
+        case .byFolder(let grouping): return L10n.pick("By \(grouping.title)", ar: "حسب \(grouping.title)")
         }
     }
 }
@@ -64,11 +64,11 @@ enum WaveSortMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendab
 
     var title: String {
         switch self {
-        case .largestFirst: return "Largest First"
-        case .bloatRateFirst: return "Bloat Rate (MB/min)"
-        case .highestBloatFirst: return "Biggest Savings First"
-        case .oldestFirst: return "Oldest First"
-        case .newestFirst: return "Newest First"
+        case .largestFirst: return L10n.pick("Largest First", ar: "الأكبر حجماً")
+        case .bloatRateFirst: return L10n.pick("Bloat Rate (MB/min)", ar: "معدل الحجم (MB/دقيقة)")
+        case .highestBloatFirst: return L10n.pick("Biggest Savings First", ar: "الأعلى توفيراً")
+        case .oldestFirst: return L10n.pick("Oldest First", ar: "الأقدم أولاً")
+        case .newestFirst: return L10n.pick("Newest First", ar: "الأحدث أولاً")
         }
     }
 
@@ -106,6 +106,10 @@ struct WaveChunk: Identifiable, Codable, Hashable, Sendable {
     var estimatedSavingsBytes: Int64
     var status: WaveChunkStatus
     var averageVideoBloatRateMBPerMin: Double?
+
+    var displayTitle: String {
+        L10n.localizeBucketTitle(title)
+    }
 
     init(
         id: UUID = UUID(),
@@ -446,8 +450,10 @@ enum WavePlanBuilder {
 
                     case .month:
                         if let y = rec?.creationYear, let m = rec?.creationMonth {
+                            let enShortMonths = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+                            let shortMonth = (1...12).contains(m) ? enShortMonths[m - 1] : "\(m)"
                             key = String(format: "%04d-%02d", y, m)
-                            title = "\(TimeFilter.shortMonthName(m)) \(String(y))"
+                            title = "\(shortMonth) \(String(y))"
                             order = -(y * 100 + m)
                         } else {
                             key = "unknown"; title = "Unknown Date"; order = 999_999

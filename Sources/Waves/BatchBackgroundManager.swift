@@ -170,12 +170,17 @@ final class BatchBackgroundManager {
         let pct = min(100, max(0, Int((fraction * 100.0).rounded())))
 
         let title = lastKnownCoolingDown
-            ? "Cooling Down • \(pct)%"
-            : "Shrinking \(lastKnownMediaLabel) • \(pct)%"
+            ? L10n.pick("Cooling Down • \(pct)%", ar: "تبريد الجهاز • \(pct)%")
+            : L10n.pick("Shrinking \(lastKnownMediaLabel) • \(pct)%", ar: "جارٍ ضغط \(lastKnownMediaLabel) • \(pct)%")
 
-        var parts: [String] = ["\(lastKnownCompletedCount)/\(lastKnownTotalCount)"]
+        var parts: [String] = ["\(L10n.num(lastKnownCompletedCount))/\(L10n.num(lastKnownTotalCount))"]
         if lastKnownSavedBytes > 0 {
-            parts.append("Saved \(ByteSizeFormatter.format(lastKnownSavedBytes))")
+            parts.append(
+                L10n.pick(
+                    "Saved \(ByteSizeFormatter.format(lastKnownSavedBytes))",
+                    ar: "تم توفير \(ByteSizeFormatter.format(lastKnownSavedBytes))"
+                )
+            )
         }
         parts.append(lastKnownPaceMode.title)
         if let eta = lastKnownETAText, !eta.isEmpty {

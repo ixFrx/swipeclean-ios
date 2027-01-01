@@ -13,6 +13,7 @@ struct SwipeDeckView: View {
     let bucket: MediaBucket
     let libraryStore: PhotoLibraryStore
 
+    @EnvironmentObject private var languageManager: AppLanguageManager
     @State private var viewModel: SwipeDeckViewModel
     @State private var programmaticDecision: SwipeDecision?
     @State private var showTrashSheet = false
@@ -42,6 +43,7 @@ struct SwipeDeckView: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             Color.black.ignoresSafeArea()
 
@@ -87,11 +89,11 @@ struct SwipeDeckView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 1) {
-                    Text(bucket.title)
+                    Text(bucket.displayTitle)
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Text("\(viewModel.currentDisplayPosition.formatted()) / \(viewModel.totalCount.formatted())")
+                    Text(L10n.ltr("\(L10n.num(viewModel.currentDisplayPosition)) / \(L10n.num(viewModel.totalCount))"))
                         .font(.caption2.monospacedDigit().weight(.medium))
                         .foregroundStyle(.white.opacity(0.58))
                 }
@@ -101,22 +103,22 @@ struct SwipeDeckView: View {
                 Menu {
                     if let asset = viewModel.activeAsset {
                         Button { assetForXRay = asset } label: {
-                            Label("Media Info & Specs", systemImage: "info.circle")
+                            Label(L10n.pick("Media Info & Specs", ar: "فحص تفاصيل الملف"), systemImage: "info.circle")
                         }
                     }
                     if viewModel.sortOrder == .randomized {
                         Button { viewModel.reshuffle() } label: {
-                            Label("Re-Shuffle Deck", systemImage: "shuffle")
+                            Label(L10n.pick("Re-Shuffle Deck", ar: "إعادة خلط البطاقات"), systemImage: "shuffle")
                         }
                     }
                     Button(role: .destructive) { showResetConfirmation = true } label: {
-                        Label("Reset Reviewed Progress", systemImage: "arrow.counterclockwise")
+                        Label(L10n.pick("Reset Reviewed Progress", ar: "إعادة تعيين التقدم"), systemImage: "arrow.counterclockwise")
                     }
                     .disabled(viewModel.reviewedCount == 0)
 
                     if libraryStore.isLimitedAccess {
                         Button { showLimitedPicker = true } label: {
-                            Label("Select More Photos…", systemImage: "photo.badge.plus")
+                            Label(L10n.pick("Select More Photos…", ar: "اختيار المزيد من الصور…"), systemImage: "photo.badge.plus")
                         }
                     }
                 } label: {
@@ -132,6 +134,7 @@ struct SwipeDeckView: View {
         .onDisappear { viewModel.cleanupCaching() }
         .sheet(isPresented: $showTrashSheet) {
             TrashReviewSheet(libraryStore: libraryStore)
+                .applyAppLanguage()
         }
         .sheet(isPresented: $showTimeMachineSheet) {
             DeckTimeMachineSheet(
@@ -141,6 +144,7 @@ struct SwipeDeckView: View {
             ) { selected in
                 viewModel.setTimeFilter(selected)
             }
+            .applyAppLanguage()
         }
         .sheet(
             isPresented: Binding(
@@ -167,6 +171,7 @@ struct SwipeDeckView: View {
                         }
                     }
                 )
+                .applyAppLanguage()
             }
         }
         .sheet(
@@ -185,6 +190,7 @@ struct SwipeDeckView: View {
                         viewModel.commitSwipe(.trash)
                     }
                 }
+                .applyAppLanguage()
             }
         }
         .sheet(
@@ -203,18 +209,22 @@ struct SwipeDeckView: View {
                         viewModel.commitSwipe(.trash)
                     }
                 }
+                .applyAppLanguage()
             }
         }
         .limitedLibraryPicker(isPresented: $showLimitedPicker)
         .confirmationDialog(
-            "Reset \(bucket.title) Progress?",
+            L10n.pick("Reset \(bucket.displayTitle) Progress?", ar: "إعادة تعيين تقدم «\(bucket.displayTitle)»؟"),
             isPresented: $showResetConfirmation,
             titleVisibility: .visible
         ) {
-            Button("Reset Progress", role: .destructive) { viewModel.resetSectionProgress() }
-            Button("Cancel", role: .cancel) {}
+            Button(L10n.t("Reset Progress"), role: .destructive) { viewModel.resetSectionProgress() }
+            Button(L10n.t("Cancel"), role: .cancel) {}
         } message: {
-            Text("Reviewed items in \(bucket.title) will reappear for swiping. Items already in your Trash Queue stay queued.")
+            Text(L10n.pick(
+                "Reviewed items in \(bucket.displayTitle) will reappear for swiping. Items already in your Trash Queue stay queued.",
+                ar: "ستظهر العناصر المراجعة في «\(bucket.displayTitle)» مجدداً للسحب. العناصر الموجودة في سلة المحذوفات ستبقى محفوظة."
+            ))
         }
     }
 
@@ -263,7 +273,7 @@ struct SwipeDeckView: View {
 
             // 5-Mode Sort Menu
             Menu {
-                Section("Sort Order") {
+                Section(L10n.t("Sort Order")) {
                     ForEach(SortOrder.allCases) { order in
                         Button { viewModel.setSortOrder(order) } label: {
                             if viewModel.sortOrder == order {
@@ -277,7 +287,7 @@ struct SwipeDeckView: View {
                 if viewModel.sortOrder == .randomized {
                     Section {
                         Button { viewModel.reshuffle() } label: {
-                            Label("Re-Shuffle Now", systemImage: "shuffle")
+                            Label(L10n.t("Re-Shuffle Now"), systemImage: "shuffle")
                         }
                     }
                 }
@@ -323,10 +333,10 @@ struct SwipeDeckView: View {
                         .foregroundStyle(.white)
                 }
                 Spacer()
-                Text("\(viewModel.scanCompleted.formatted()) / \(viewModel.scanTotal.formatted())")
+                Text(L10n.ltr("\(L10n.num(viewModel.scanCompleted)) / \(L10n.num(viewModel.scanTotal))"))
                     .font(.caption2.monospacedDigit().weight(.medium))
                     .foregroundStyle(.white.opacity(0.7))
-                Button("Cancel") { viewModel.cancelSizeScan() }
+                Button(L10n.t("Cancel")) { viewModel.cancelSizeScan() }
                     .font(.caption.weight(.bold))
                     .foregroundStyle(OLEDTheme.coralAccent)
                     .padding(.leading, 6)
@@ -349,9 +359,9 @@ struct SwipeDeckView: View {
             HStack(spacing: 10) {
                 Image(systemName: isRec ? "record.circle.fill" : "arrow.down.right.and.arrow.up.left")
                     .font(.system(size: 16, weight: .bold))
-                Text(isRec ? "Shrink Recording" : "Shrink Video")
+                Text(isRec ? L10n.pick("Shrink Recording", ar: "ضغط التسجيل") : L10n.t("Shrink Video"))
                     .font(.subheadline.weight(.heavy))
-                Text(isRec ? "• Crisp UI HEVC" : "• Trim & Keep FPS")
+                Text(isRec ? L10n.pick("• Crisp UI HEVC", ar: "• HEVC نص واضح") : L10n.pick("• Trim & Keep FPS", ar: "• قص وحفظ الإطارات"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.86))
             }
@@ -392,7 +402,7 @@ struct SwipeDeckView: View {
                         .padding(.vertical, 2)
                         .background(OLEDTheme.amberAccent, in: Capsule())
                 }
-                Text(isRAW ? "Shrink ProRAW" : "Shrink Photo")
+                Text(isRAW ? L10n.pick("Shrink ProRAW", ar: "ضغط ProRAW") : L10n.pick("Shrink Photo", ar: "ضغط الصورة"))
                     .font(.subheadline.weight(.heavy))
                 if isRAW {
                     Text("• HEIC P3").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.86))
@@ -452,21 +462,25 @@ struct SwipeDeckView: View {
         } else if viewModel.isLoadingDeck {
             VStack(spacing: 14) {
                 ProgressView().tint(.white)
-                Text("Resuming where you left off…").font(.subheadline).foregroundStyle(.white.opacity(0.62))
+                Text(L10n.pick("Resuming where you left off…", ar: "جارٍ الاستكمال من حيث توقفت…")).font(.subheadline).foregroundStyle(.white.opacity(0.62))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if viewModel.isSectionEmpty {
             VStack(spacing: 16) {
                 ContentUnavailableView(
-                    viewModel.timeFilter.isActive ? "No Items in \(viewModel.timeFilter.chipTitle)" : "No \(bucket.title)",
+                    viewModel.timeFilter.isActive
+                        ? L10n.pick("No Items in \(viewModel.timeFilter.chipTitle)", ar: "لا توجد عناصر في \(viewModel.timeFilter.chipTitle)")
+                        : L10n.pick("No \(bucket.displayTitle)", ar: "لا توجد عناصر في \(bucket.displayTitle)"),
                     systemImage: viewModel.timeFilter.isActive ? "calendar.badge.exclamationmark" : bucket.icon,
-                    description: Text(viewModel.timeFilter.isActive ? "Try choosing another date range or reset back to All Time." : "Nothing left to review in this bucket.")
+                    description: Text(viewModel.timeFilter.isActive
+                        ? L10n.pick("Try choosing another date range or reset back to All Time.", ar: "جرّب اختيار تاريخ آخر أو العودة إلى «كل الأوقات».")
+                        : L10n.pick("Nothing left to review in this bucket.", ar: "لا توجد عناصر متبقية للمراجعة في هذا المجلد."))
                 )
                 .foregroundStyle(.white)
 
                 if viewModel.timeFilter.isActive {
                     Button { viewModel.clearTimeFilter() } label: {
-                        Label("Back to All Time", systemImage: "arrow.counterclockwise")
+                        Label(L10n.pick("Back to All Time", ar: "العودة لكل الأوقات"), systemImage: "arrow.counterclockwise")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.black)
                             .padding(.horizontal, 18).padding(.vertical, 12)
@@ -480,8 +494,11 @@ struct SwipeDeckView: View {
             VStack(spacing: 20) {
                 SweepBotView(mood: .celebrating, size: 150)
                 VStack(spacing: 6) {
-                    Text("All Caught Up!").font(.title2.bold()).foregroundStyle(.white)
-                    Text("You reviewed all \(viewModel.totalCount.formatted()) items in \(bucket.title).")
+                    Text(L10n.t("All Caught Up!")).font(.title2.bold()).foregroundStyle(.white)
+                    Text(L10n.pick(
+                        "You reviewed all \(L10n.num(viewModel.totalCount)) items in \(bucket.displayTitle).",
+                        ar: "راجعت جميع العناصر (\(L10n.num(viewModel.totalCount))) في «\(bucket.displayTitle)»."
+                    ))
                         .font(.subheadline).foregroundStyle(.white.opacity(0.64)).multilineTextAlignment(.center)
                 }
                 if libraryStore.trashCount > 0 {
@@ -489,7 +506,10 @@ struct SwipeDeckView: View {
                         HapticsManager.shared.buttonTap()
                         showTrashSheet = true
                     } label: {
-                        Label("Review Trash (\(libraryStore.trashCount))", systemImage: "trash.fill")
+                        Label(
+                            L10n.pick("Review Trash (\(L10n.num(libraryStore.trashCount)))", ar: "مراجعة السلة (\(L10n.num(libraryStore.trashCount)))"),
+                            systemImage: "trash.fill"
+                        )
                             .font(.headline).foregroundStyle(.white)
                             .frame(maxWidth: 280).padding(.vertical, 14)
                             .background(OLEDTheme.coralAccent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -497,7 +517,7 @@ struct SwipeDeckView: View {
                     .buttonStyle(.plain)
                 }
                 Button { showResetConfirmation = true } label: {
-                    Label("Reset Progress", systemImage: "arrow.counterclockwise")
+                    Label(L10n.t("Reset Progress"), systemImage: "arrow.counterclockwise")
                         .font(.subheadline.weight(.semibold)).foregroundStyle(.white.opacity(0.88))
                         .frame(maxWidth: 280).padding(.vertical, 13)
                         .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -566,7 +586,7 @@ struct SwipeDeckView: View {
                 VStack(spacing: 2) {
                     HStack(spacing: 4) {
                         Image(systemName: "tray.full.fill").font(.system(size: 13, weight: .bold))
-                        Text("\(libraryStore.trashCount)")
+                        Text(L10n.num(libraryStore.trashCount))
                             .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
                     }
                     if libraryStore.trashCount > 0 && libraryStore.trashQueueTotalBytes > 0 {
@@ -586,6 +606,8 @@ struct SwipeDeckView: View {
             }
             .buttonStyle(DeckButtonStyle())
         }
+        // Keep physical left = Trash and physical right = Keep to match horizontal swipe gestures consistently in RTL!
+        .environment(\.layoutDirection, .leftToRight)
     }
 
     private func actionCircle(
@@ -699,6 +721,7 @@ struct SwipeCardDeckView: View {
                             RoundedRectangle(cornerRadius: 20, style: .continuous)
                                 .fill(LinearGradient(colors: [primary.opacity(0.24), .clear], startPoint: isTrash ? .leading : .trailing, endPoint: .center))
                         )
+                        .environment(\.layoutDirection, .leftToRight)
                         .opacity(edgeShimmerOpacity)
                         .allowsHitTesting(false)
                         .zIndex(99)
@@ -746,7 +769,7 @@ struct SwipeCardDeckView: View {
                 VStack {
                     HStack {
                         Spacer()
-                        stamp(title: "TRASH", icon: "trash.fill", color: OLEDTheme.coralAccent)
+                        stamp(title: L10n.t("TRASH"), icon: "trash.fill", color: OLEDTheme.coralAccent)
                             .rotationEffect(.degrees(10))
                             .opacity(min(1.0, strength * 1.25))
                             .padding(.top, 26).padding(.trailing, 22)
@@ -754,6 +777,7 @@ struct SwipeCardDeckView: View {
                     Spacer()
                 }
             }
+            .environment(\.layoutDirection, .leftToRight)
         } else if dragOffset.width > 0 && strength > 0.02 {
             ZStack {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -761,7 +785,7 @@ struct SwipeCardDeckView: View {
                     .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(OLEDTheme.emeraldAccent.opacity(0.85 * strength), lineWidth: 2.5))
                 VStack {
                     HStack {
-                        stamp(title: "KEEP", icon: "checkmark.circle.fill", color: OLEDTheme.emeraldAccent)
+                        stamp(title: L10n.t("KEEP"), icon: "checkmark.circle.fill", color: OLEDTheme.emeraldAccent)
                             .rotationEffect(.degrees(-10))
                             .opacity(min(1.0, strength * 1.25))
                             .padding(.top, 26).padding(.leading, 22)
@@ -770,13 +794,14 @@ struct SwipeCardDeckView: View {
                     Spacer()
                 }
             }
+            .environment(\.layoutDirection, .leftToRight)
         }
     }
 
     private func stamp(title: String, icon: String, color: Color) -> some View {
         HStack(spacing: 7) {
             Image(systemName: icon).font(.headline.weight(.bold))
-            Text(title).font(.headline.weight(.heavy)).tracking(1.2)
+            Text(title).font(.headline.weight(.heavy)).tracking(L10n.isArabic ? 0 : 1.2)
         }
         .foregroundStyle(color)
         .padding(.horizontal, 14).padding(.vertical, 8)
@@ -941,8 +966,8 @@ struct MediaCardView: View {
                 if imageLoadFailed {
                     VStack(spacing: 10) {
                         Image(systemName: "icloud.slash").font(.system(size: 30)).foregroundStyle(.white.opacity(0.55))
-                        Text("Unable to load from iCloud").font(.caption).foregroundStyle(.white.opacity(0.6))
-                        Button("Retry") { loadedKey = ""; loadImageIfNeeded() }
+                        Text(L10n.pick("Unable to load from iCloud", ar: "تعذر التحميل من iCloud")).font(.caption).foregroundStyle(.white.opacity(0.6))
+                        Button(L10n.t("Retry")) { loadedKey = ""; loadImageIfNeeded() }
                             .font(.caption.weight(.bold)).foregroundStyle(.black)
                             .padding(.horizontal, 14).padding(.vertical, 6)
                             .background(Color.white, in: Capsule())
@@ -963,7 +988,7 @@ struct MediaCardView: View {
                                 HStack(spacing: 4) {
                                     Image(systemName: "info.circle.fill")
                                         .font(.caption.weight(.bold))
-                                    Text("X-Ray")
+                                    Text(L10n.pick("X-Ray", ar: "فحص"))
                                         .font(.caption2.weight(.bold))
                                 }
                                 .foregroundStyle(.white)
@@ -973,11 +998,11 @@ struct MediaCardView: View {
                                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7))
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("Inspect media details")
+                            .accessibilityLabel(L10n.t("Media X-Ray"))
                         }
 
                         if libraryStore.isCompressedOutput(asset.localIdentifier) {
-                            Label("Shrunk ✓", systemImage: "checkmark.seal.fill")
+                            Label(L10n.pick("Shrunk ✓", ar: "مضغوط ✓"), systemImage: "checkmark.seal.fill")
                                 .font(.caption2.weight(.bold))
                                 .foregroundStyle(OLEDTheme.emeraldAccent)
                                 .padding(.horizontal, 9)
@@ -1103,7 +1128,7 @@ struct AssetMetadataOverlay: View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(asset.creationDate.map(Self.formattedDate) ?? "Unknown Date")
+                    Text(asset.creationDate.map(Self.formattedDate) ?? L10n.t("Unknown Date"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
@@ -1128,13 +1153,13 @@ struct AssetMetadataOverlay: View {
                             .foregroundStyle(.white.opacity(0.84))
                             .lineLimit(1)
                     } else if asset.mediaSubtypes.contains(.photoScreenshot) {
-                        Text("Screenshot")
+                        Text(L10n.t("Screenshot"))
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(OLEDTheme.amberAccent)
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(Color.white.opacity(0.12), in: Capsule())
                     } else if asset.mediaSubtypes.contains(.photoLive) {
-                        Text("LIVE")
+                        Text(L10n.pick("LIVE", ar: "حية"))
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.82))
                             .padding(.horizontal, 6).padding(.vertical, 2)
@@ -1184,11 +1209,9 @@ struct AssetMetadataOverlay: View {
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75))
     }
 
-    private static let dateFormatter: DateFormatter = {
-        let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .short; return f
-    }()
-
-    static func formattedDate(_ date: Date) -> String { dateFormatter.string(from: date) }
+    static func formattedDate(_ date: Date) -> String {
+        L10n.formatDate(date, dateStyle: .medium, timeStyle: .short)
+    }
     static func formattedDuration(_ duration: TimeInterval) -> String { ByteSizeFormatter.formatDuration(duration) }
 }
 
@@ -1560,10 +1583,14 @@ private struct VideoPlaybackGestureOverlay: UIViewRepresentable {
             }
             switch recognizer.state {
             case .began:
-                // Hold-for-2x activates cleanly in the center/right video playback zone (avoiding left-edge navigation)
+                // Hold-for-2x avoids the active iOS back-navigation edge (left in LTR, right in RTL).
                 if let view = recognizer.view, view.bounds.width > 1 {
                     let pt = recognizer.location(in: view)
-                    guard pt.x >= view.bounds.width * 0.18 else { return }
+                    if AppLanguageManager.currentLanguage.isRTL {
+                        guard pt.x <= view.bounds.width * 0.82 else { return }
+                    } else {
+                        guard pt.x >= view.bounds.width * 0.18 else { return }
+                    }
                 }
                 isHolding2x = true
                 onHold2xChanged(true)
@@ -1606,6 +1633,7 @@ struct InlineVideoPlayerView: View {
     @State private var frameToastTask: Task<Void, Never>?
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             ZStack {
                 Color.black
@@ -1672,7 +1700,7 @@ struct InlineVideoPlayerView: View {
                             } label: {
                                 HStack(spacing: 5) {
                                     Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill").font(.caption.weight(.semibold))
-                                    Text(isMuted ? "Muted" : "Sound On").font(.caption2.weight(.semibold))
+                                    Text(isMuted ? L10n.t("Muted") : L10n.pick("Sound On", ar: "الصوت مفعّل")).font(.caption2.weight(.semibold))
                                 }
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 12).padding(.vertical, 8)
@@ -1754,7 +1782,7 @@ struct InlineVideoPlayerView: View {
     private var videoScrubberControls: some View {
         VStack(spacing: 4) {
             HStack(spacing: 8) {
-                Text("\(ByteSizeFormatter.formatDuration(controller.currentTime)) / \(ByteSizeFormatter.formatDuration(controller.duration))")
+                Text(L10n.ltr("\(ByteSizeFormatter.formatDuration(controller.currentTime)) / \(ByteSizeFormatter.formatDuration(controller.duration))"))
                     .font(.caption2.monospacedDigit().weight(.bold))
                     .foregroundStyle(.white.opacity(0.92))
                     .padding(.horizontal, 8)
@@ -1773,7 +1801,7 @@ struct InlineVideoPlayerView: View {
                             Image(systemName: "camera.viewfinder")
                                 .font(.caption2.weight(.bold))
                         }
-                        Text("Save Still")
+                        Text(L10n.t("Grab Frame"))
                             .font(.caption2.weight(.bold))
                     }
                     .foregroundStyle(.white)
@@ -1784,10 +1812,10 @@ struct InlineVideoPlayerView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isGrabbingFrame)
-                .accessibilityLabel("Save current video frame as a still photo")
+                .accessibilityLabel(L10n.pick("Save current video frame as a still photo", ar: "حفظ اللقطة الحالية كصورة ثابتة"))
             }
 
-            // Sleek draggable seek track with generous 30pt hit area blocking parent card swipes while scrubbing
+            // Sleek draggable seek track forced strictly LTR so forward seeking always drags left-to-right!
             GeometryReader { barGeo in
                 let trackWidth = max(1, barGeo.size.width)
                 let fraction = controller.progressFraction
@@ -1833,6 +1861,7 @@ struct InlineVideoPlayerView: View {
                         }
                 )
             }
+            .environment(\.layoutDirection, .leftToRight)
             .frame(height: 30)
             .animation(.easeOut(duration: 0.14), value: controller.isScrubbing)
         }
@@ -1855,7 +1884,13 @@ struct InlineVideoPlayerView: View {
                     at: captureTime
                 )
                 HapticsManager.shared.deletionSucceeded()
-                showFrameToast("Frame saved to Photos (\(ByteSizeFormatter.formatDuration(captureTime)))", isError: false)
+                showFrameToast(
+                    L10n.pick(
+                        "Frame saved to Photos (\(ByteSizeFormatter.formatDuration(captureTime)))",
+                        ar: "تم حفظ اللقطة في الصور (\(L10n.ltr(ByteSizeFormatter.formatDuration(captureTime))))"
+                    ),
+                    isError: false
+                )
             } catch {
                 HapticsManager.shared.deletionFailed()
                 showFrameToast(error.localizedDescription, isError: true)
@@ -1902,6 +1937,7 @@ struct ZoomablePhotoView: View {
     @State private var highResRequestID: PHImageRequestID = PHInvalidImageRequestID
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             Color.black
             if let image = highResImage ?? baseImage {
@@ -2023,10 +2059,12 @@ struct DeckTimeMachineSheet: View {
     let onSelect: (TimeFilter) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var languageManager: AppLanguageManager
     @State private var index: TimeMachineIndex?
     @State private var expandedYears: Set<Int> = []
 
     var body: some View {
+        let _ = languageManager.language
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -2034,10 +2072,10 @@ struct DeckTimeMachineSheet: View {
                     ScrollView(showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 18) {
                             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                                smartChip(.allTime, title: "All Time", count: index.allTimeCount, icon: "infinity")
-                                smartChip(.thisMonth, title: "This Month", count: index.thisMonthCount, icon: "calendar")
-                                smartChip(.onThisDay, title: "On This Day", count: index.onThisDayCount, icon: "sparkles")
-                                smartChip(.throwback, title: "3+ Yrs Ago", count: index.throwbackCount, icon: "clock.arrow.circlepath")
+                                smartChip(.allTime, title: L10n.t("All Time"), count: index.allTimeCount, icon: "infinity")
+                                smartChip(.thisMonth, title: L10n.t("This Month"), count: index.thisMonthCount, icon: "calendar")
+                                smartChip(.onThisDay, title: L10n.t("On This Day"), count: index.onThisDayCount, icon: "sparkles")
+                                smartChip(.throwback, title: L10n.pick("3+ Yrs Ago", ar: "قبل 3+ سنوات"), count: index.throwbackCount, icon: "clock.arrow.circlepath")
                             }
 
                             ForEach(index.years) { yearStats in
@@ -2049,17 +2087,17 @@ struct DeckTimeMachineSheet: View {
                 } else {
                     VStack(spacing: 12) {
                         ProgressView().tint(bucket.accentColor)
-                        Text("Indexing timeline…").font(.subheadline).foregroundStyle(.white.opacity(0.6))
+                        Text(L10n.pick("Indexing timeline…", ar: "جارٍ فهرسة الخط الزمني…")).font(.subheadline).foregroundStyle(.white.opacity(0.6))
                     }
                 }
             }
-            .navigationTitle("Time Machine")
+            .navigationTitle(L10n.t("Time Machine"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }.foregroundStyle(.white)
+                    Button(L10n.t("Done")) { dismiss() }.foregroundStyle(.white)
                 }
             }
         }
@@ -2082,7 +2120,7 @@ struct DeckTimeMachineSheet: View {
                 HStack {
                     Image(systemName: icon).foregroundStyle(active ? .black : bucket.accentColor)
                     Spacer()
-                    Text(count.formatted()).font(.caption.weight(.bold).monospacedDigit()).foregroundStyle(active ? .black.opacity(0.8) : .white.opacity(0.6))
+                    Text(L10n.num(count)).font(.caption.weight(.bold).monospacedDigit()).foregroundStyle(active ? .black.opacity(0.8) : .white.opacity(0.6))
                 }
                 Text(title).font(.subheadline.weight(.bold)).foregroundStyle(active ? .black : .white)
             }
@@ -2102,8 +2140,8 @@ struct DeckTimeMachineSheet: View {
                     dismiss()
                 } label: {
                     HStack(spacing: 8) {
-                        Text(String(stats.year)).font(.headline.weight(.bold).monospacedDigit()).foregroundStyle(.white)
-                        Text("\(stats.totalCount.formatted()) items").font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.56))
+                        Text(L10n.year(stats.year)).font(.headline.weight(.bold).monospacedDigit()).foregroundStyle(.white)
+                        Text(L10n.countItems(stats.totalCount)).font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.56))
                     }
                 }
                 .buttonStyle(.plain)
@@ -2136,7 +2174,7 @@ struct DeckTimeMachineSheet: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(TimeFilter.shortMonthName(m.month)).font(.caption.weight(.bold)).foregroundStyle(sel ? .black : .white)
-                                Text("\(m.totalCount.formatted())").font(.caption2.monospacedDigit()).foregroundStyle(sel ? .black.opacity(0.8) : .white.opacity(0.55))
+                                Text(L10n.num(m.totalCount)).font(.caption2.monospacedDigit()).foregroundStyle(sel ? .black.opacity(0.8) : .white.opacity(0.55))
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(9)

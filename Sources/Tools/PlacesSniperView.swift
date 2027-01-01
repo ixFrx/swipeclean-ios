@@ -33,6 +33,8 @@ private struct ResolvedPlaceCity: Identifiable, Hashable, Sendable {
 struct PlacesSniperView: View {
     let libraryStore: PhotoLibraryStore
 
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
     @State private var places: [ResolvedPlaceCity] = []
     @State private var isClustering = true
     @State private var isGeocoding = false
@@ -41,19 +43,23 @@ struct PlacesSniperView: View {
     @State private var scanTask: Task<Void, Never>?
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             OLEDTheme.canvas.ignoresSafeArea()
 
             if isClustering {
                 VStack(spacing: 14) {
                     ProgressView().tint(.white)
-                    Text("Grouping photos by location…").font(.subheadline).foregroundStyle(.white.opacity(0.65))
+                    Text(L10n.pick("Grouping photos by location…", ar: "جارٍ تجميع الصور حسب الموقع…")).font(.subheadline).foregroundStyle(.white.opacity(0.65))
                 }
             } else if places.isEmpty && !isGeocoding {
                 ContentUnavailableView(
-                    "No Locations Found",
+                    L10n.pick("No Locations Found", ar: "لم يُعثر على مواقع"),
                     systemImage: "mappin.slash",
-                    description: Text("Photos and videos with GPS location metadata will appear grouped by city here.")
+                    description: Text(L10n.pick(
+                        "Photos and videos with GPS location metadata will appear grouped by city here.",
+                        ar: "الصور والفيديوهات التي تحتوي على بيانات الموقع الجغرافي ستظهر هنا مجمّعة حسب المدينة."
+                    ))
                 )
                 .foregroundStyle(.white)
             } else {
@@ -62,7 +68,10 @@ struct PlacesSniperView: View {
                         if isGeocoding {
                             HStack(spacing: 10) {
                                 ProgressView().controlSize(.mini).tint(OLEDTheme.emeraldAccent)
-                                Text("Looking up city names (\(geocodedCount)/\(totalClustersToResolve))…")
+                                Text(L10n.pick(
+                                    "Looking up city names (\(L10n.num(geocodedCount))/\(L10n.num(totalClustersToResolve)))…",
+                                    ar: "جارٍ التعرّف على أسماء المدن (\(L10n.num(geocodedCount))/\(L10n.num(totalClustersToResolve)))…"
+                                ))
                                     .font(.caption.weight(.semibold).monospacedDigit())
                                     .foregroundStyle(.white.opacity(0.75))
                                 Spacer()
@@ -78,12 +87,12 @@ struct PlacesSniperView: View {
                                         SniperMiniThumbnail(assetID: place.coverAssetID, side: 54, cornerRadius: 12)
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(place.cityName).font(.headline.weight(.bold)).foregroundStyle(.white).lineLimit(1)
-                                            Label("\(place.itemCount.formatted()) \(place.itemCount == 1 ? "item" : "items")", systemImage: "mappin.and.ellipse")
+                                            Label(L10n.countItems(place.itemCount), systemImage: "mappin.and.ellipse")
                                                 .font(.caption.weight(.semibold).monospacedDigit())
                                                 .foregroundStyle(OLEDTheme.emeraldAccent)
                                         }
                                         Spacer(minLength: 6)
-                                        Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.white.opacity(0.32))
+                                        Image(systemName: "chevron.forward").font(.caption.weight(.bold)).foregroundStyle(.white.opacity(0.32))
                                     }
                                     .padding(12)
                                     .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -97,7 +106,7 @@ struct PlacesSniperView: View {
                 }
             }
         }
-        .navigationTitle("Places")
+        .navigationTitle(L10n.pick("Places", ar: "حسب الموقع"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -190,7 +199,7 @@ struct PlacesSniperView: View {
                 if i > 0 { try? await Task.sleep(nanoseconds: 260_000_000) }
                 if Task.isCancelled { break }
                 let loc = CLLocation(latitude: cluster.centroidLat, longitude: cluster.centroidLon)
-                let name = await Self.reverseGeocodeCity(for: loc) ?? String(format: "%.2f°, %.2f°", cluster.centroidLat, cluster.centroidLon)
+                let name = await Self.reverseGeocodeCity(for: loc) ?? L10n.ltr("\(L10n.decimal(cluster.centroidLat, places: 2))°, \(L10n.decimal(cluster.centroidLon, places: 2))°")
                 await cacheStore.setName(name, for: cluster.bucketKey)
                 if var existing = mergedByCity[name] {
                     existing.ids.append(contentsOf: cluster.assetIDs)

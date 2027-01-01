@@ -11,15 +11,15 @@ enum OnThisDayScopeMode: String, CaseIterable, Identifiable, Hashable, Sendable 
 
     var title: String {
         switch self {
-        case .today: return "On This Day"
-        case .thisWeek: return "This Week (±3 Days)"
+        case .today: return L10n.t("On This Day")
+        case .thisWeek: return L10n.pick("This Week (±3 Days)", ar: "هذا الأسبوع (±3 أيام)")
         }
     }
 
     var shortChipTitle: String {
         switch self {
-        case .today: return "Today"
-        case .thisWeek: return "This Week (±3d)"
+        case .today: return L10n.pick("Today", ar: "اليوم")
+        case .thisWeek: return L10n.pick("This Week (±3d)", ar: "هذا الأسبوع (±3أ)")
         }
     }
 }
@@ -67,9 +67,7 @@ struct OnThisDayYearGroup: Identifiable, Hashable, Sendable {
 
     var relativeSubtitle: String {
         let diff = referenceYear - year
-        if diff == 0 { return "This year" }
-        if diff == 1 { return "1 year ago" }
-        if diff > 1 { return "\(diff) years ago" }
+        if diff >= 0 { return L10n.yearsAgo(diff) }
         return yearText
     }
 }
@@ -81,6 +79,10 @@ struct OnThisDaySnapshot: Sendable {
     let exactDayItems: [OnThisDayAssetItem]
     let thisWeekItems: [OnThisDayAssetItem]
     let newlyComputedSizes: [String: Int64]
+
+    var localizedMonthDayLabel: String {
+        L10n.formatShortMonthDay(referenceDate)
+    }
 
     var exactDayUnreviewedItems: [OnThisDayAssetItem] {
         exactDayItems.filter { !$0.isReviewed }
@@ -372,7 +374,10 @@ enum OnThisDayService {
 struct OnThisDayHomeCard: View {
     let snapshot: OnThisDaySnapshot
 
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
     var body: some View {
+        let _ = languageManager.language
         NavigationLink(value: AppRoute.onThisDay) {
             cardContent(snapshot)
         }
@@ -386,7 +391,10 @@ struct OnThisDayHomeCard: View {
         let useWeekDisplay = (exactTotal == 0 && !snapshot.thisWeekItems.isEmpty)
         let activeScope: OnThisDayScopeMode = useWeekDisplay ? .thisWeek : .today
         let activeYearCount = snapshot.yearCount(for: activeScope)
-        let yearSpanText = activeYearCount == 1 ? "1 Year" : "Across \(activeYearCount) Years"
+        let yearSpanText = L10n.pick(
+            activeYearCount == 1 ? "1 Year" : "Across \(L10n.num(activeYearCount)) Years",
+            ar: activeYearCount == 1 ? "سنة واحدة" : "عبر \(L10n.countYears(activeYearCount))"
+        )
 
         let isCaughtUp: Bool = useWeekDisplay ? snapshot.isThisWeekAllCaughtUp : snapshot.isExactDayAllCaughtUp
         let previews = snapshot.previewAssetIDs(for: activeScope, preferUnreviewed: !isCaughtUp)
@@ -397,9 +405,13 @@ struct OnThisDayHomeCard: View {
                     HStack(spacing: 4) {
                         Image(systemName: useWeekDisplay ? "calendar.badge.clock" : "sparkles")
                             .font(.system(size: 9.5, weight: .bold))
-                        Text(useWeekDisplay ? "THIS WEEK (±3 DAYS)" : "ON THIS DAY")
+                        Text(
+                            useWeekDisplay
+                                ? L10n.pick("THIS WEEK (±3 DAYS)", ar: "هذا الأسبوع (±3 أيام)")
+                                : L10n.pick("ON THIS DAY", ar: "في مثل هذا اليوم")
+                        )
                             .font(.system(size: 9.5, weight: .heavy))
-                            .tracking(0.5)
+                            .tracking(L10n.isArabic ? 0 : 0.5)
                     }
                     .foregroundStyle(isCaughtUp ? OLEDTheme.emeraldAccent : OLEDTheme.amberAccent)
 
@@ -407,7 +419,7 @@ struct OnThisDayHomeCard: View {
                         HStack(spacing: 3) {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 9, weight: .bold))
-                            Text("All caught up for today")
+                            Text(L10n.pick("All caught up for today", ar: "انتهيت لليوم"))
                                 .font(.system(size: 9.5, weight: .bold))
                                 .lineLimit(1)
                         }
@@ -419,8 +431,11 @@ struct OnThisDayHomeCard: View {
                 }
 
                 Text(useWeekDisplay
-                     ? "\(snapshot.monthDayLabel) (±3 Days) • \(yearSpanText)"
-                     : "\(snapshot.monthDayLabel) • \(yearSpanText)")
+                     ? L10n.pick(
+                        "\(snapshot.localizedMonthDayLabel) (±3 Days) • \(yearSpanText)",
+                        ar: "\(snapshot.localizedMonthDayLabel) (±3 أيام) • \(yearSpanText)"
+                     )
+                     : "\(snapshot.localizedMonthDayLabel) • \(yearSpanText)")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
@@ -430,7 +445,10 @@ struct OnThisDayHomeCard: View {
                     let sizeStr = snapshot.exactDayUnreviewedBytes > 0
                         ? " • \(ByteSizeFormatter.format(snapshot.exactDayUnreviewedBytes))"
                         : ""
-                    Text("\(exactUnreviewed.formatted()) unreviewed\(sizeStr)")
+                    Text(L10n.pick(
+                        "\(L10n.num(exactUnreviewed)) unreviewed\(sizeStr)",
+                        ar: "\(L10n.num(exactUnreviewed)) بانتظار المراجعة\(sizeStr)"
+                    ))
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(OLEDTheme.amberAccent)
                         .lineLimit(1)
@@ -438,20 +456,29 @@ struct OnThisDayHomeCard: View {
                     let sizeStr = snapshot.thisWeekUnreviewedBytes > 0
                         ? " • \(ByteSizeFormatter.format(snapshot.thisWeekUnreviewedBytes))"
                         : ""
-                    Text("\(weekUnreviewed.formatted()) unreviewed this week\(sizeStr)")
+                    Text(L10n.pick(
+                        "\(L10n.num(weekUnreviewed)) unreviewed this week\(sizeStr)",
+                        ar: "\(L10n.num(weekUnreviewed)) بانتظار المراجعة هذا الأسبوع\(sizeStr)"
+                    ))
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(OLEDTheme.amberAccent)
                         .lineLimit(1)
                 } else {
                     // All caught up — offer clean view-again / This Week option
                     if !useWeekDisplay && weekUnreviewed > 0 {
-                        Text("Tap to view again • \(weekUnreviewed.formatted()) more this week")
+                        Text(L10n.pick(
+                            "Tap to view again • \(L10n.num(weekUnreviewed)) more this week",
+                            ar: "اضغط للمراجعة مجدداً • \(L10n.num(weekUnreviewed)) أخرى هذا الأسبوع"
+                        ))
                             .font(.caption2.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.62))
                             .lineLimit(1)
                     } else {
                         let count = snapshot.totalCount(for: activeScope)
-                        Text("Tap to view \(count.formatted()) \(count == 1 ? "item" : "items") again")
+                        Text(L10n.pick(
+                            "Tap to view \(L10n.countItems(count)) again",
+                            ar: "اضغط لعرض \(L10n.countItems(count)) مجدداً"
+                        ))
                             .font(.caption2.weight(.medium).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.58))
                             .lineLimit(1)
@@ -475,7 +502,7 @@ struct OnThisDayHomeCard: View {
                 }
             }
 
-            Image(systemName: "chevron.right")
+            Image(systemName: "chevron.forward")
                 .font(.caption.weight(.bold))
                 .foregroundStyle(.white.opacity(0.34))
         }
@@ -503,6 +530,8 @@ struct OnThisDayHomeCard: View {
 @MainActor
 struct OnThisDayView: View {
     let libraryStore: PhotoLibraryStore
+
+    @EnvironmentObject private var languageManager: AppLanguageManager
 
     @State private var snapshot: OnThisDaySnapshot?
     @State private var isLoading = true
@@ -542,21 +571,25 @@ struct OnThisDayView: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             OLEDTheme.canvas.ignoresSafeArea()
 
             if isLoading && snapshot == nil {
                 VStack(spacing: 14) {
                     ProgressView().tint(OLEDTheme.amberAccent)
-                    Text("Loading today's memories…")
+                    Text(L10n.pick("Loading today's memories…", ar: "جارٍ تحميل ذكريات اليوم…"))
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.65))
                 }
             } else if let snapshot, !snapshot.hasAnyItems {
                 ContentUnavailableView(
-                    "Nothing From This Week Yet",
+                    L10n.pick("Nothing From This Week Yet", ar: "لا توجد ذكريات من هذا الأسبوع بعد"),
                     systemImage: "calendar",
-                    description: Text("No photos or videos in your library were taken around \(snapshot.monthDayLabel) (±3 days) in any year.")
+                    description: Text(L10n.pick(
+                        "No photos or videos in your library were taken around \(snapshot.localizedMonthDayLabel) (±3 days) in any year.",
+                        ar: "لا توجد صور أو فيديوهات في مكتبتك التُقطت حول \(snapshot.localizedMonthDayLabel) (±3 أيام) في أي سنة."
+                    ))
                 )
                 .foregroundStyle(.white)
             } else if let snapshot {
@@ -569,10 +602,16 @@ struct OnThisDayView: View {
                         }
 
                         // Segmented toggle: Unreviewed (N) vs All (N)
-                        Picker("Filter Mode", selection: $filterTab) {
-                            Text("Unreviewed (\(activeUnreviewedCount.formatted()))")
+                        Picker(L10n.pick("Filter Mode", ar: "تصفية"), selection: $filterTab) {
+                            Text(L10n.pick(
+                                "Unreviewed (\(L10n.num(activeUnreviewedCount)))",
+                                ar: "غير مراجَع (\(L10n.num(activeUnreviewedCount)))"
+                            ))
                                 .tag(OnThisDayFilterTab.unreviewed)
-                            Text("All (\(activeAllCount.formatted()))")
+                            Text(L10n.pick(
+                                "All (\(L10n.num(activeAllCount)))",
+                                ar: "الكل (\(L10n.num(activeAllCount)))"
+                            ))
                                 .tag(OnThisDayFilterTab.all)
                         }
                         .pickerStyle(.segmented)
@@ -599,7 +638,7 @@ struct OnThisDayView: View {
                 }
             }
         }
-        .navigationTitle("On This Day")
+        .navigationTitle(L10n.t("On This Day"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -612,7 +651,7 @@ struct OnThisDayView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "trash.fill")
                             .font(.caption2.weight(.bold))
-                        Text("\(libraryStore.trashCount)")
+                        Text(L10n.num(libraryStore.trashCount))
                             .font(.caption.weight(.bold).monospacedDigit())
                     }
                     .foregroundStyle(libraryStore.trashCount > 0 ? .white : .white.opacity(0.60))
@@ -642,12 +681,16 @@ struct OnThisDayView: View {
                 onKeepSafe: nil,
                 onQueueToTrash: { assetID in
                     libraryStore.queueAssetsForTrash([assetID])
-                    libraryStore.showDeletionBanner("Queued item to Trash (Manual).")
+                    libraryStore.showDeletionBanner(
+                        L10n.pick("Queued item to Trash (Manual).", ar: "تمت إضافة العنصر إلى سلة المحذوفات.")
+                    )
                 }
             )
+            .applyAppLanguage()
         }
         .sheet(isPresented: $showTrashSheet) {
             TrashReviewSheet(libraryStore: libraryStore)
+                .applyAppLanguage()
         }
     }
 
@@ -655,11 +698,17 @@ struct OnThisDayView: View {
 
     private func headerBanner(_ snapshot: OnThisDaySnapshot) -> some View {
         let years = snapshot.yearCount(for: scopeMode)
-        let yearSpan = years == 1 ? "1 Year" : "Across \(years) Years"
+        let yearSpan = L10n.pick(
+            years == 1 ? "1 Year" : "Across \(L10n.num(years)) Years",
+            ar: years == 1 ? "سنة واحدة" : "عبر \(L10n.countYears(years))"
+        )
         let isCaughtUp = (scopeMode == .today) ? snapshot.isExactDayAllCaughtUp : snapshot.isThisWeekAllCaughtUp
         let scopeTitle = scopeMode == .today
-            ? "\(snapshot.monthDayLabel) • \(yearSpan)"
-            : "\(snapshot.monthDayLabel) (±3 Days) • \(yearSpan)"
+            ? "\(snapshot.localizedMonthDayLabel) • \(yearSpan)"
+            : L10n.pick(
+                "\(snapshot.localizedMonthDayLabel) (±3 Days) • \(yearSpan)",
+                ar: "\(snapshot.localizedMonthDayLabel) (±3 أيام) • \(yearSpan)"
+            )
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
@@ -683,15 +732,20 @@ struct OnThisDayView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.caption2.weight(.bold))
-                            Text("All caught up for today")
+                            Text(L10n.pick("All caught up for today", ar: "انتهيت من مراجعة اليوم"))
                                 .font(.caption.weight(.bold))
                         }
                         .foregroundStyle(OLEDTheme.emeraldAccent)
                     } else {
                         let bytes = displayedTotalBytes
                         let sizeStr = bytes > 0 ? " • \(ByteSizeFormatter.format(bytes))" : ""
-                        let label = filterTab == .unreviewed ? "unreviewed" : "total"
-                        Text("\(displayedItems.count.formatted()) \(label)\(sizeStr) • 2-min daily cleanup")
+                        let label = filterTab == .unreviewed
+                            ? L10n.pick("unreviewed", ar: "بانتظار المراجعة")
+                            : L10n.pick("total", ar: "الإجمالي")
+                        Text(L10n.pick(
+                            "\(L10n.num(displayedItems.count)) \(label)\(sizeStr) • 2-min daily cleanup",
+                            ar: "\(L10n.num(displayedItems.count)) \(label)\(sizeStr) • تنظيف يومي سريع"
+                        ))
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.68))
                             .lineLimit(1)
@@ -720,12 +774,12 @@ struct OnThisDayView: View {
         HStack(spacing: 8) {
             scopeChip(
                 mode: .today,
-                title: "Today (\(snapshot.monthDayLabel))",
+                title: L10n.pick("Today (\(snapshot.localizedMonthDayLabel))", ar: "اليوم (\(snapshot.localizedMonthDayLabel))"),
                 count: snapshot.exactDayItems.count
             )
             scopeChip(
                 mode: .thisWeek,
-                title: "This Week (±3 Days)",
+                title: L10n.pick("This Week (±3 Days)", ar: "هذا الأسبوع (±3 أيام)"),
                 count: snapshot.thisWeekUnreviewedItems.count > 0
                     ? snapshot.thisWeekUnreviewedItems.count
                     : snapshot.thisWeekItems.count
@@ -749,7 +803,7 @@ struct OnThisDayView: View {
                     .font(.caption.weight(.bold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.82)
-                Text("(\(count.formatted()))")
+                Text("(\(L10n.num(count)))")
                     .font(.caption2.weight(.bold).monospacedDigit())
                     .opacity(0.85)
             }
@@ -767,7 +821,9 @@ struct OnThisDayView: View {
 
     private var launchActionButtons: some View {
         let hasItems = !displayedItems.isEmpty
-        let swipeTitle = scopeMode == .today ? "Swipe Today's Items" : "Swipe This Week"
+        let swipeTitle = scopeMode == .today
+            ? L10n.pick("Swipe Today's Items", ar: "تصفح عناصر اليوم")
+            : L10n.pick("Swipe This Week", ar: "تصفح هذا الأسبوع")
 
         return HStack(spacing: 10) {
             NavigationLink(value: AppRoute.swipeDeck(activeBucket)) {
@@ -777,7 +833,7 @@ struct OnThisDayView: View {
                     Text(swipeTitle)
                         .font(.subheadline.weight(.bold))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.82)
+                        .minimumScaleFactor(0.78)
                 }
                 .foregroundStyle(hasItems ? .black : .white.opacity(0.38))
                 .frame(maxWidth: .infinity, minHeight: 50)
@@ -801,11 +857,11 @@ struct OnThisDayView: View {
                     Image(systemName: "square.grid.3x3.fill")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(hasItems ? OLEDTheme.violetAccent : .white.opacity(0.32))
-                    Text("Select in Grid")
+                    Text(L10n.pick("Select in Grid", ar: "تحديد في الشبكة"))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(hasItems ? .white : .white.opacity(0.38))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.82)
+                        .minimumScaleFactor(0.78)
                 }
                 .frame(maxWidth: .infinity, minHeight: 50)
                 .padding(.horizontal, 10)
@@ -828,14 +884,24 @@ struct OnThisDayView: View {
                 .font(.system(size: 38))
                 .foregroundStyle(OLEDTheme.emeraldAccent)
 
-            Text(totalInScope > 0 ? "All Caught Up!" : "No Items on \(snapshot.monthDayLabel)")
+            Text(
+                totalInScope > 0
+                    ? L10n.pick("All Caught Up!", ar: "انتهيت بالكامل!")
+                    : L10n.pick("No Items on \(snapshot.localizedMonthDayLabel)", ar: "لا توجد عناصر في \(snapshot.localizedMonthDayLabel)")
+            )
                 .font(.headline.weight(.bold))
                 .foregroundStyle(.white)
 
             Text(
                 totalInScope > 0
-                    ? "You've reviewed every item for \(scopeMode == .today ? snapshot.monthDayLabel : "this week (±3 days)")."
-                    : "You didn't take any photos or videos on \(snapshot.monthDayLabel) across your library."
+                    ? L10n.pick(
+                        "You've reviewed every item for \(scopeMode == .today ? snapshot.localizedMonthDayLabel : "this week (±3 days)").",
+                        ar: "لقد راجعت كل العناصر لـ \(scopeMode == .today ? snapshot.localizedMonthDayLabel : "هذا الأسبوع (±3 أيام)")."
+                    )
+                    : L10n.pick(
+                        "You didn't take any photos or videos on \(snapshot.localizedMonthDayLabel) across your library.",
+                        ar: "لم تلتقط أي صور أو فيديوهات في \(snapshot.localizedMonthDayLabel) عبر مكتبتك."
+                    )
             )
             .font(.caption)
             .foregroundStyle(.white.opacity(0.62))
@@ -851,7 +917,10 @@ struct OnThisDayView: View {
                             filterTab = .unreviewed
                         }
                     } label: {
-                        Text("This Week (±3d) • \(weekUnreviewed)")
+                        Text(L10n.pick(
+                            "This Week (±3d) • \(L10n.num(weekUnreviewed))",
+                            ar: "هذا الأسبوع (±3أ) • \(L10n.num(weekUnreviewed))"
+                        ))
                             .font(.caption.weight(.bold).monospacedDigit())
                             .foregroundStyle(.black)
                             .padding(.horizontal, 14)
@@ -868,7 +937,10 @@ struct OnThisDayView: View {
                             filterTab = .all
                         }
                     } label: {
-                        Text("View All (\(totalInScope.formatted())) Again")
+                        Text(L10n.pick(
+                            "View All (\(L10n.num(totalInScope))) Again",
+                            ar: "عرض الكل (\(L10n.num(totalInScope))) مجدداً"
+                        ))
                             .font(.caption.weight(.bold).monospacedDigit())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 14)
@@ -908,7 +980,7 @@ struct OnThisDayView: View {
                     }
 
                     HStack(spacing: 6) {
-                        Text("\(group.items.count.formatted()) \(group.items.count == 1 ? "item" : "items")")
+                        Text(L10n.countItems(group.items.count))
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(OLEDTheme.cyanAccent)
                         if group.totalBytes > 0 {
@@ -919,7 +991,10 @@ struct OnThisDayView: View {
                                 .foregroundStyle(.white.opacity(0.72))
                         }
                         if filterTab == .all && group.reviewedCount > 0 {
-                            Text("• \(group.reviewedCount.formatted()) reviewed")
+                            Text(L10n.pick(
+                                "• \(L10n.num(group.reviewedCount)) reviewed",
+                                ar: "• تمت مراجعة \(L10n.num(group.reviewedCount))"
+                            ))
                                 .font(.caption2.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(OLEDTheme.emeraldAccent)
                         }
@@ -932,7 +1007,7 @@ struct OnThisDayView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "hand.draw.fill")
                             .font(.system(size: 10, weight: .bold))
-                        Text("Swipe")
+                        Text(L10n.t("Swipe"))
                             .font(.caption2.weight(.bold))
                     }
                     .foregroundStyle(.black)
@@ -1072,9 +1147,11 @@ struct OnThisDayView: View {
     }
 
     private func makeBucket(scope: OnThisDayScopeMode, filter: OnThisDayFilterTab, count: Int) -> MediaBucket {
-        let dayLabel = snapshot?.monthDayLabel ?? "Today"
-        let title = scope == .today ? "On This Day • \(dayLabel)" : "This Week • \(dayLabel)"
-        let subtitle = "\(count.formatted()) \(count == 1 ? "item" : "items")"
+        let dayLabel = snapshot?.localizedMonthDayLabel ?? L10n.pick("Today", ar: "اليوم")
+        let title = scope == .today
+            ? L10n.pick("On This Day • \(dayLabel)", ar: "في مثل هذا اليوم • \(dayLabel)")
+            : L10n.pick("This Week • \(dayLabel)", ar: "هذا الأسبوع • \(dayLabel)")
+        let subtitle = L10n.countItems(count)
         return MediaBucket.onThisDayBucket(
             modeKey: "\(scope.rawValue):\(filter.rawValue)",
             title: title,
@@ -1084,9 +1161,9 @@ struct OnThisDayView: View {
     }
 
     private func makeYearBucket(group: OnThisDayYearGroup) -> MediaBucket {
-        let dayLabel = snapshot?.monthDayLabel ?? "Today"
+        let dayLabel = snapshot?.localizedMonthDayLabel ?? L10n.pick("Today", ar: "اليوم")
         let title = "\(dayLabel), \(group.yearText)"
-        let subtitle = "\(group.items.count.formatted()) \(group.items.count == 1 ? "item" : "items")"
+        let subtitle = L10n.countItems(group.items.count)
         return MediaBucket.onThisDayBucket(
             modeKey: "\(scopeMode.rawValue):\(filterTab.rawValue):year:\(group.yearText)",
             title: title,
@@ -1100,8 +1177,10 @@ struct OnThisDayView: View {
         var badges: [String: String] = [:]
         var details: [String: String] = [:]
         for item in items {
-            let status = item.isReviewed ? "Reviewed" : "Unreviewed"
-            badges[item.id] = "\(item.shortDateLabel), \(String(item.year)) • \(status)"
+            let status = item.isReviewed
+                ? L10n.pick("Reviewed", ar: "تمت المراجعة")
+                : L10n.pick("Unreviewed", ar: "غير مراجَع")
+            badges[item.id] = "\(item.shortDateLabel), \(L10n.year(item.year)) • \(status)"
             let sizeText = item.fileSizeBytes > 0 ? ByteSizeFormatter.format(item.fileSizeBytes) : ""
             details[item.id] = sizeText
         }

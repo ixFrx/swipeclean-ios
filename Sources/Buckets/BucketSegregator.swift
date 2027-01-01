@@ -269,7 +269,9 @@ enum BucketSegregator {
                 if let year = rec?.creationYear {
                     let yearStr = String(year)
                     if sliceByMonth, let month = rec?.creationMonth {
-                        let title = "\(TimeFilter.fullMonthName(month)) \(yearStr)"
+                        let enFullMonths = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+                        let monthName = (1...12).contains(month) ? enFullMonths[month - 1] : "\(month)"
+                        let title = "\(monthName) \(yearStr)"
                         let key = String(format: "ym_%04d_%02d", year, month)
                         let prio = -(year * 100 + month)
                         append(to: &timeGroups, key: key, title: title, subtitle: "Monthly folder", icon: "calendar", accentHex: "#57DCFF", priority: prio, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec, videoDuration: vidDur, filterYear: year, filterMonth: month, kind: .subFolder)

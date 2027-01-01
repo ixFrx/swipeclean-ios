@@ -12,19 +12,23 @@ enum VideoQualityProfile: String, Codable, CaseIterable, Identifiable, Hashable,
 
     var title: String {
         switch self {
-        case .ultraSharp: return "Ultra Sharp"
-        case .balancedOLED: return "Balanced OLED"
-        case .maxSavings: return "Max Savings"
-        case .custom: return "Custom"
+        case .ultraSharp: return L10n.pick("Ultra Sharp", ar: "فائق الحدة")
+        case .balancedOLED: return L10n.pick("Balanced OLED", ar: "متوازن OLED")
+        case .maxSavings: return L10n.pick("Max Savings", ar: "توفير أقصى")
+        case .custom: return L10n.t("Custom")
         }
     }
 
     var subtitle: String {
         switch self {
-        case .ultraSharp: return "1.25× bitrate headroom • Near-master fidelity"
-        case .balancedOLED: return "1.0× smart caps • Razor-sharp on iPhone OLED"
-        case .maxSavings: return "0.75× caps • 96 kbps AAC • Maximum GB freed"
-        case .custom: return "Fine-tune resolution, bitrate %, FPS & audio"
+        case .ultraSharp:
+            return L10n.pick("1.25× bitrate headroom • Near-master fidelity", ar: "معدل بت 1.25× • دقة قريبة جداً من الأصل")
+        case .balancedOLED:
+            return L10n.pick("1.0× smart caps • Razor-sharp on iPhone OLED", ar: "حدود ذكية 1.0× • وضوح فائق على شاشة الآيفون")
+        case .maxSavings:
+            return L10n.pick("0.75× caps • 96 kbps AAC • Maximum GB freed", ar: "حدود 0.75× • صوت 96 kbps • أقصى توفير للمساحة")
+        case .custom:
+            return L10n.pick("Fine-tune resolution, bitrate %, FPS & audio", ar: "تخصيص الدقة ونسبة البت والإطارات والصوت")
         }
     }
 
@@ -49,7 +53,7 @@ enum VideoResolutionCap: String, Codable, CaseIterable, Identifiable, Hashable, 
 
     var title: String {
         switch self {
-        case .native: return "Native"
+        case .native: return L10n.pick("Native", ar: "الأصلية")
         case .qhd1440p: return "2K (1440p)"
         case .fullHD1080p: return "1080p"
         case .hd720p: return "720p"
@@ -78,7 +82,7 @@ enum PhotoLongEdgeCap: Int, Codable, CaseIterable, Identifiable, Hashable, Senda
 
     var title: String {
         switch self {
-        case .native: return "Native"
+        case .native: return L10n.pick("Native", ar: "الأصلية")
         case .cap4032: return "4032 px (12 MP)"
         case .cap3072: return "3072 px"
         case .cap2560: return "2560 px (2.5K)"
@@ -101,25 +105,37 @@ enum SmartCapPreset: String, CaseIterable, Identifiable, Codable, Hashable, Send
 
     var title: String {
         switch self {
-        case .cap2K1440p: return "Smart Cap: 2K (Max 1440p)"
-        case .cap1080p: return "Smart Cap: 1080p (Max 1080p)"
-        case .cap720p: return "Smart Cap: 720p (Max 720p)"
+        case .cap2K1440p: return L10n.pick("Smart Cap: 2K (Max 1440p)", ar: "حد ذكي: 2K (حتى 1440p)")
+        case .cap1080p: return L10n.pick("Smart Cap: 1080p (Max 1080p)", ar: "حد ذكي: 1080p (حتى 1080p)")
+        case .cap720p: return L10n.pick("Smart Cap: 720p (Max 720p)", ar: "حد ذكي: 720p (حتى 720p)")
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .cap2K1440p: return "Max 2K"
-        case .cap1080p: return "Max 1080p"
-        case .cap720p: return "Max 720p"
+        case .cap2K1440p: return L10n.pick("Max 2K", ar: "حد 2K")
+        case .cap1080p: return L10n.pick("Max 1080p", ar: "حد 1080p")
+        case .cap720p: return L10n.pick("Max 720p", ar: "حد 720p")
         }
     }
 
     var subtitle: String {
         switch self {
-        case .cap2K1440p: return "4K → 2K • 1080p & 720p stay native • Never upscales"
-        case .cap1080p: return "4K & 2K → 1080p • 720p & lower stay native • Never upscales"
-        case .cap720p: return "Above 720p → 720p • ≤720p stays native • Never upscales"
+        case .cap2K1440p:
+            return L10n.pick(
+                "4K → 2K • 1080p & 720p stay native • Never upscales",
+                ar: "\(L10n.ltr("4K → 2K")) • يحافظ على 1080p و 720p كما هي • بدون تكبير"
+            )
+        case .cap1080p:
+            return L10n.pick(
+                "4K & 2K → 1080p • 720p & lower stay native • Never upscales",
+                ar: "\(L10n.ltr("4K / 2K → 1080p")) • يحافظ على 720p وأقل • بدون تكبير"
+            )
+        case .cap720p:
+            return L10n.pick(
+                "Above 720p → 720p • ≤720p stays native • Never upscales",
+                ar: "الأعلى من 720p إلى 720p • يحافظ على الأصغر كما هو"
+            )
         }
     }
 
@@ -142,25 +158,37 @@ enum PhotoShrinkPreset: String, Codable, CaseIterable, Identifiable, Hashable, S
 
     var title: String {
         switch self {
-        case .visualMatch: return "Visual Match (Keep Full Res)"
-        case .balanced12MP: return "Balanced (12 MP Cap)"
-        case .spaceSaver2_5K: return "Space Saver (2.5K Cap)"
+        case .visualMatch: return L10n.pick("Visual Match (Keep Full Res)", ar: "أعلى جودة (نفس الدقة)")
+        case .balanced12MP: return L10n.t("Balanced (12 MP Cap)")
+        case .spaceSaver2_5K: return L10n.pick("Space Saver (2.5K Cap)", ar: "توفير أقصى (حد 2.5K)")
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .visualMatch: return "Full Res"
-        case .balanced12MP: return "12 MP Cap"
-        case .spaceSaver2_5K: return "2.5K Cap"
+        case .visualMatch: return L10n.t("Visual Match")
+        case .balanced12MP: return L10n.pick("12 MP Cap", ar: "حد 12 MP")
+        case .spaceSaver2_5K: return L10n.t("Space Saver")
         }
     }
 
     var subtitle: String {
         switch self {
-        case .visualMatch: return "Best for ProRAW (65 MB → ~5 MB) • Full resolution • Display P3"
-        case .balanced12MP: return "48 MP → 12 MP • ≤12 MP stays native • Sharp on OLED"
-        case .spaceSaver2_5K: return "Best for Pinterest, screenshots & memes • Ultra compact"
+        case .visualMatch:
+            return L10n.pick(
+                "Best for ProRAW (65 MB → ~5 MB) • Full resolution • Display P3",
+                ar: "الأفضل لصور ProRAW (\(L10n.ltr("65 MB → ~5 MB"))) • دقة كاملة • ألوان P3"
+            )
+        case .balanced12MP:
+            return L10n.pick(
+                "48 MP → 12 MP • ≤12 MP stays native • Sharp on OLED",
+                ar: "\(L10n.ltr("48 MP → 12 MP")) • يحافظ على ≤12 MP كما هي • وضوح ممتاز"
+            )
+        case .spaceSaver2_5K:
+            return L10n.pick(
+                "Best for Pinterest, screenshots & memes • Ultra compact",
+                ar: "الأفضل للقطات الشاشة والصور المحفوظة • حجم مدمج جداً"
+            )
         }
     }
 
@@ -200,24 +228,30 @@ enum CompressionPaceMode: String, Codable, CaseIterable, Identifiable, Hashable,
 
     var title: String {
         switch self {
-        case .steady: return "Steady"
-        case .fast: return "Fast"
+        case .steady: return L10n.t("Steady")
+        case .fast: return L10n.t("Fast")
         }
     }
 
     var badgeTitle: String {
         switch self {
-        case .steady: return "Steady (Recommended)"
-        case .fast: return "Fast (Full Speed)"
+        case .steady: return L10n.pick("Steady (Recommended)", ar: "هادئ وآمن (مُوصى به)")
+        case .fast: return L10n.pick("Fast (Full Speed)", ar: "سريع (أقصى سرعة)")
         }
     }
 
     var subtitle: String {
         switch self {
         case .steady:
-            return "Cooler & safer • ~70% speed with smart breathers & cache sweeps"
+            return L10n.pick(
+                "Cooler & safer • ~70% speed with smart breathers & cache sweeps",
+                ar: "أبرد وأكثر أماناً • سرعة ~70% مع فترات راحة ذكية وتنظيف للكاش"
+            )
         case .fast:
-            return "Full speed • Best for small quick batches (10–50 items)"
+            return L10n.pick(
+                "Full speed • Best for small quick batches (10–50 items)",
+                ar: "أقصى سرعة • مناسب للدفعات القصيرة السريعة (10–50 عنصر)"
+            )
         }
     }
 
@@ -261,9 +295,9 @@ enum AutoPauseFlushInterval: Int, Codable, CaseIterable, Identifiable, Hashable,
 
     var title: String {
         switch self {
-        case .off: return "Off"
-        case .every100: return "Every 100"
-        case .every250: return "Every 250"
+        case .off: return L10n.t("Off")
+        case .every100: return L10n.pick("Every 100", ar: "كل 100")
+        case .every250: return L10n.pick("Every 250", ar: "كل 250")
         }
     }
 }
@@ -278,28 +312,37 @@ enum LivePhotoHandlingMode: String, Codable, CaseIterable, Identifiable, Hashabl
 
     var shortTitle: String {
         switch self {
-        case .skip: return "Skip Live"
-        case .shrinkKeepMotion: return "Keep Motion"
-        case .convertToStill: return "To Still"
+        case .skip: return L10n.pick("Skip Live", ar: "تخطي الحية")
+        case .shrinkKeepMotion: return L10n.pick("Keep Motion", ar: "إبقاء الحركة")
+        case .convertToStill: return L10n.pick("To Still", ar: "صورة ثابتة")
         }
     }
 
     var title: String {
         switch self {
-        case .skip: return "Skip Live Photos"
-        case .shrinkKeepMotion: return "Shrink Live Video (Keep Motion)"
-        case .convertToStill: return "Convert to Still HEIC (Max Savings)"
+        case .skip: return L10n.t("Skip Live Photos")
+        case .shrinkKeepMotion: return L10n.pick("Shrink Live Video (Keep Motion)", ar: "ضغط مع إبقاء الحركة")
+        case .convertToStill: return L10n.pick("Convert to Still HEIC (Max Savings)", ar: "تحويل لصورة ثابتة (توفير أقصى)")
         }
     }
 
     var subtitle: String {
         switch self {
         case .skip:
-            return "Default • Leaves Live Photos and their motion clips untouched."
+            return L10n.pick(
+                "Default • Leaves Live Photos and their motion clips untouched.",
+                ar: "الافتراضي • يترك الصور الحية ومقاطعها بدون تعديل."
+            )
         case .shrinkKeepMotion:
-            return "Compresses both still HEIC & paired video while keeping Live Photo playback."
+            return L10n.pick(
+                "Compresses both still HEIC & paired video while keeping Live Photo playback.",
+                ar: "يضغط الصورة ومقطع الحركة مع الحفاظ على تشغيل الصورة الحية."
+            )
         case .convertToStill:
-            return "Flattens Live Photos to crisp HEIC stills (often -70% to -75%)."
+            return L10n.pick(
+                "Flattens Live Photos to crisp HEIC stills (often -70% to -75%).",
+                ar: "يحوّل الصور الحية إلى صور HEIC ثابتة واضحة (توفر غالباً 70%–75%)."
+            )
         }
     }
 
@@ -540,20 +583,23 @@ struct CompressionSettings: Codable, Hashable, Sendable {
                 let pct = Int((photoPreset.quality * 100).rounded())
                 base = "\(photoPreset.shortTitle) • HEIC \(pct)%"
             }
-            return "\(base) • Live: \(livePhotoMode.shortTitle)"
+            let liveLabel = L10n.pick("Live: \(livePhotoMode.shortTitle)", ar: "الحية: \(livePhotoMode.shortTitle)")
+            return "\(base) • \(liveLabel)"
         }()
 
         let videoTag: String = {
+            let nativeFPS = L10n.pick("Native FPS", ar: "إطارات أصلية")
+            let cap30 = L10n.pick("30fps cap", ar: "حد 30fps")
             if videoProfile == .custom {
-                let fps = capVideoAt30FPS ? "30fps cap" : "Native FPS"
+                let fps = capVideoAt30FPS ? cap30 : nativeFPS
                 return "\(customVideoResolutionCap.title) • \(Int((customVideoRelativeMultiplier * 100).rounded()))% • \(fps)"
             }
-            return "\(videoPreset.shortTitle) • \(videoProfile.title) • Native FPS"
+            return "\(videoPreset.shortTitle) • \(videoProfile.title) • \(nativeFPS)"
         }()
 
         let screenRecTag: String = capScreenRecordingsAt30FPS
-            ? "Screen Recording HEVC • 30fps cap"
-            : "Screen Recording HEVC • Native FPS"
+            ? L10n.pick("Screen Recording HEVC • 30fps cap", ar: "تسجيل شاشة HEVC • حد 30fps")
+            : L10n.pick("Screen Recording HEVC • Native FPS", ar: "تسجيل شاشة HEVC • إطارات أصلية")
 
         switch scope {
         case .photosOnly:
@@ -563,7 +609,10 @@ struct CompressionSettings: Codable, Hashable, Sendable {
         case .screenRecordingsOnly:
             return screenRecTag
         case .mixed:
-            return "Video: \(videoPreset.shortTitle) • Photo: \(photoTag)"
+            return L10n.pick(
+                "Video: \(videoPreset.shortTitle) • Photo: \(photoTag)",
+                ar: "فيديو: \(videoPreset.shortTitle) • صور: \(photoTag)"
+            )
         }
     }
 }

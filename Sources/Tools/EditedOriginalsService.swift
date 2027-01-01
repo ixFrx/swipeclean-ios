@@ -10,7 +10,9 @@ enum EditedOriginalMediaKind: String, CaseIterable, Identifiable, Hashable, Send
     case photo
 
     var id: String { rawValue }
-    var label: String { self == .video ? "Video" : "Photo" }
+    var label: String {
+        self == .video ? L10n.pick("Video", ar: "فيديو") : L10n.pick("Photo", ar: "صورة")
+    }
     var systemImage: String { self == .video ? "video.fill" : "photo.fill" }
 }
 
@@ -56,13 +58,13 @@ enum FlattenEditedError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .assetNotFound:
-            return "This item is no longer available in your Photo Library."
+            return L10n.pick("This item is no longer available in your Photo Library.", ar: "هذا العنصر لم يعد متوفراً في مكتبة الصور.")
         case .unavailableVideoAsset:
-            return "Unable to load the edited video from Photos or iCloud."
+            return L10n.pick("Unable to load the edited video from Photos or iCloud.", ar: "تعذر تحميل الفيديو المعدّل من الصور أو iCloud.")
         case .unavailablePhotoData:
-            return "Unable to load the rendered edited photo from Photos or iCloud."
+            return L10n.pick("Unable to load the rendered edited photo from Photos or iCloud.", ar: "تعذر تحميل الصورة المعدّلة من الصور أو iCloud.")
         case .exportFailed(let detail):
-            return "Flatten export failed: \(detail)"
+            return L10n.pick("Flatten export failed: \(detail)", ar: "فشل تصدير النسخة المعدّلة: \(detail)")
         }
     }
 }

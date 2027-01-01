@@ -321,8 +321,8 @@ final class SwipeDeckViewModel {
     ) {
         let total = result.count
         isRunningBackgroundIndexScan = true
-        scanBannerTitle = "Sorting by \(sortOrder.shortTitle)…"
-        scanBannerSubtitle = "Sizes are cached locally so future sorts resolve instantly."
+        scanBannerTitle = L10n.pick("Sorting by \(sortOrder.shortTitle)…", ar: "جارٍ الترتيب حسب \(sortOrder.shortTitle)…")
+        scanBannerSubtitle = L10n.pick("Sizes are cached locally so future sorts resolve instantly.", ar: "تُحفظ الأحجام محلياً لتسريع الترتيب مستقبلاً.")
         isLoadingDeck = false
         scanCompleted = 0
         scanTotal = total

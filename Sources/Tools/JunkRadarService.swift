@@ -18,8 +18,8 @@ enum JunkPhotoCategory: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     var title: String {
         switch self {
-        case .blurryAndDark: return "Blurry & Dark"
-        case .receiptsAndDocs: return "Receipts & Docs"
+        case .blurryAndDark: return L10n.pick("Blurry & Dark", ar: "ضبابية ومظلمة")
+        case .receiptsAndDocs: return L10n.pick("Receipts & Docs", ar: "فواتير ومستندات")
         }
     }
 
@@ -46,8 +46,8 @@ enum JunkRadarSortMode: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     var title: String {
         switch self {
-        case .largestFirst: return "Largest First"
-        case .lowestScoreFirst: return "Lowest Score"
+        case .largestFirst: return L10n.pick("Largest First", ar: "الأكبر حجماً")
+        case .lowestScoreFirst: return L10n.pick("Lowest Score", ar: "الأقل جودة")
         }
     }
 }
@@ -317,8 +317,8 @@ enum JunkRadarService {
                             foundBytes: foundBytes,
                             skippedCloudCount: skippedCloudCount,
                             phaseTitle: isIOS18Available
-                                ? "Scoring with Vision Neural Engine…"
-                                : "Analyzing sharpness & exposure…",
+                                ? L10n.pick("Scoring with Vision Neural Engine…", ar: "جارٍ التقييم بالمحرك العصبي…")
+                                : L10n.pick("Analyzing sharpness & exposure…", ar: "جارٍ تحليل الحدة والإضاءة…"),
                             isCoolingDown: false
                         )
                     )
@@ -333,7 +333,7 @@ enum JunkRadarService {
                                     foundReceiptsDocs: receiptsDocsCount,
                                     foundBytes: foundBytes,
                                     skippedCloudCount: skippedCloudCount,
-                                    phaseTitle: "Cooling down iPhone…",
+                                    phaseTitle: L10n.pick("Cooling down iPhone…", ar: "جارٍ تبريد الآيفون…"),
                                     isCoolingDown: true
                                 )
                             )
@@ -385,11 +385,15 @@ enum JunkRadarService {
     ) -> JunkClassification? {
         // Fast catch for pitch-black / pocket shots before even touching Vision
         if accel.meanLuminance < 0.08 && accel.luminanceStdDev < 0.065 {
+            let pct = Int((accel.meanLuminance * 100).rounded())
             return JunkClassification(
                 category: .blurryAndDark,
                 qualityScore: -1.0 + accel.meanLuminance,
-                badgeText: "Dark",
-                reasonDetail: "Pitch-dark or pocket shot (\(Int((accel.meanLuminance * 100).rounded()))% brightness)",
+                badgeText: L10n.pick("Dark", ar: "مظلمة"),
+                reasonDetail: L10n.pick(
+                    "Pitch-dark or pocket shot (\(pct)% brightness)",
+                    ar: "صورة شديدة الظلمة أو لقطة جيب (سطوع \(pct)%)"
+                ),
                 usedNeuralAesthetics: true
             )
         }
@@ -433,8 +437,11 @@ enum JunkRadarService {
             return JunkClassification(
                 category: .blurryAndDark,
                 qualityScore: min(overallScore, -0.45),
-                badgeText: "Blurry Face",
-                reasonDetail: "Low face capture quality (\(pct)%) • Aesthetics \(formatScore(overallScore))",
+                badgeText: L10n.pick("Blurry Face", ar: "وجه غير واضح"),
+                reasonDetail: L10n.pick(
+                    "Low face capture quality (\(pct)%) • Aesthetics \(formatScore(overallScore))",
+                    ar: "وضوح الوجه منخفض (\(pct)%) • التقييم \(formatScore(overallScore))"
+                ),
                 usedNeuralAesthetics: true
             )
         }
@@ -443,8 +450,11 @@ enum JunkRadarService {
             return JunkClassification(
                 category: .blurryAndDark,
                 qualityScore: min(overallScore, -0.40),
-                badgeText: "Blurry",
-                reasonDetail: "Severely out-of-focus shot • Aesthetics \(formatScore(overallScore))",
+                badgeText: L10n.pick("Blurry", ar: "ضبابية"),
+                reasonDetail: L10n.pick(
+                    "Severely out-of-focus shot • Aesthetics \(formatScore(overallScore))",
+                    ar: "صورة مهزوزة أو خارج التركيز • التقييم \(formatScore(overallScore))"
+                ),
                 usedNeuralAesthetics: true
             )
         }
@@ -453,8 +463,11 @@ enum JunkRadarService {
             return JunkClassification(
                 category: .blurryAndDark,
                 qualityScore: overallScore,
-                badgeText: "Low Quality",
-                reasonDetail: "Neural Aesthetics score \(formatScore(overallScore))",
+                badgeText: L10n.pick("Low Quality", ar: "جودة منخفضة"),
+                reasonDetail: L10n.pick(
+                    "Neural Aesthetics score \(formatScore(overallScore))",
+                    ar: "تقييم الجودة الذكي \(formatScore(overallScore))"
+                ),
                 usedNeuralAesthetics: true
             )
         }
@@ -464,10 +477,16 @@ enum JunkRadarService {
             return JunkClassification(
                 category: .receiptsAndDocs,
                 qualityScore: overallScore,
-                badgeText: isScreenshot ? "Utility" : "Receipt / Doc",
+                badgeText: isScreenshot ? L10n.pick("Utility", ar: "مؤقتة") : L10n.pick("Receipt / Doc", ar: "فاتورة / مستند"),
                 reasonDetail: isScreenshot
-                    ? "Utility screenshot • Score \(formatScore(overallScore))"
-                    : "Receipt, label, or document snap • Score \(formatScore(overallScore))",
+                    ? L10n.pick(
+                        "Utility screenshot • Score \(formatScore(overallScore))",
+                        ar: "لقطة شاشة مؤقتة • التقييم \(formatScore(overallScore))"
+                    )
+                    : L10n.pick(
+                        "Receipt, label, or document snap • Score \(formatScore(overallScore))",
+                        ar: "فاتورة أو ملصق أو مستند • التقييم \(formatScore(overallScore))"
+                    ),
                 usedNeuralAesthetics: true
             )
         }
@@ -483,11 +502,15 @@ enum JunkRadarService {
     ) -> JunkClassification? {
         // 1. Pitch-black / accidental pocket shot
         if accel.meanLuminance < 0.08 && accel.luminanceStdDev < 0.065 {
+            let pct = Int((accel.meanLuminance * 100).rounded())
             return JunkClassification(
                 category: .blurryAndDark,
                 qualityScore: -1.0 + accel.meanLuminance,
-                badgeText: "Dark",
-                reasonDetail: "Pitch-dark or pocket shot (\(Int((accel.meanLuminance * 100).rounded()))% brightness)",
+                badgeText: L10n.pick("Dark", ar: "مظلمة"),
+                reasonDetail: L10n.pick(
+                    "Pitch-dark or pocket shot (\(pct)% brightness)",
+                    ar: "صورة شديدة الظلمة أو لقطة جيب (سطوع \(pct)%)"
+                ),
                 usedNeuralAesthetics: false
             )
         }
@@ -503,11 +526,15 @@ enum JunkRadarService {
                 .min(),
                minFQ < 0.20
             {
+                let pct = Int((minFQ * 100).rounded())
                 return JunkClassification(
                     category: .blurryAndDark,
                     qualityScore: -0.80 + minFQ,
-                    badgeText: "Blurry Face",
-                    reasonDetail: "Low face capture quality (\(Int((minFQ * 100).rounded()))%)",
+                    badgeText: L10n.pick("Blurry Face", ar: "وجه غير واضح"),
+                    reasonDetail: L10n.pick(
+                        "Low face capture quality (\(pct)%)",
+                        ar: "وضوح الوجه منخفض (\(pct)%)"
+                    ),
                     usedNeuralAesthetics: false
                 )
             }
@@ -519,8 +546,8 @@ enum JunkRadarService {
             return JunkClassification(
                 category: .blurryAndDark,
                 qualityScore: score,
-                badgeText: "Blurry",
-                reasonDetail: "Low sharpness variance (heavily blurred)",
+                badgeText: L10n.pick("Blurry", ar: "ضبابية"),
+                reasonDetail: L10n.pick("Low sharpness variance (heavily blurred)", ar: "حدة منخفضة جداً (ضبابية)"),
                 usedNeuralAesthetics: false
             )
         }
@@ -535,8 +562,8 @@ enum JunkRadarService {
             return JunkClassification(
                 category: .receiptsAndDocs,
                 qualityScore: score,
-                badgeText: isScreenshot ? "Utility" : "Receipt / Doc",
-                reasonDetail: "High-contrast paper/document snap",
+                badgeText: isScreenshot ? L10n.pick("Utility", ar: "مؤقتة") : L10n.pick("Receipt / Doc", ar: "فاتورة / مستند"),
+                reasonDetail: L10n.pick("High-contrast paper/document snap", ar: "صورة ورقة أو مستند"),
                 usedNeuralAesthetics: false
             )
         }
@@ -645,6 +672,6 @@ enum JunkRadarService {
 
     private nonisolated static func formatScore(_ score: Double) -> String {
         guard score.isFinite else { return "0.00" }
-        return String(format: "%.2f", score)
+        return L10n.decimal(score, places: 2)
     }
 }

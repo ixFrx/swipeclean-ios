@@ -19,10 +19,14 @@ final class SwipeCleanAppDelegate: NSObject, UIApplicationDelegate {
 struct SwipeCleanApp: App {
     @UIApplicationDelegateAdaptor(SwipeCleanAppDelegate.self) private var appDelegate
     @State private var libraryStore = PhotoLibraryStore()
+    @StateObject private var languageManager = AppLanguageManager.shared
 
     var body: some Scene {
         WindowGroup {
             RootView(libraryStore: libraryStore)
+                .environmentObject(languageManager)
+                .environment(\.layoutDirection, languageManager.language.layoutDirection)
+                .environment(\.locale, languageManager.language.locale)
         }
     }
 }

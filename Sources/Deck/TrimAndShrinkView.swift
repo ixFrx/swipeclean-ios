@@ -24,11 +24,11 @@ enum VideoFrameGrabError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .unavailableVideoAsset:
-            return "Video isn't ready yet — wait a moment or check iCloud connection."
+            return L10n.pick("Video isn't ready yet — wait a moment or check iCloud connection.", ar: "الفيديو غير جاهز بعد — انتظر لحظة أو تحقق من اتصال iCloud.")
         case .failedToExtractFrame:
-            return "Could not extract a full-resolution frame at this timestamp."
+            return L10n.pick("Could not extract a full-resolution frame at this timestamp.", ar: "تعذر استخراج لقطة كاملة الدقة عند هذا التوقيت.")
         case .failedToEncodeImage:
-            return "Could not encode the captured frame to HEIC/JPEG."
+            return L10n.pick("Could not encode the captured frame to HEIC/JPEG.", ar: "تعذر حفظ اللقطة بصيغة HEIC/JPEG.")
         }
     }
 }
@@ -254,6 +254,7 @@ struct VideoCompressSheet: View {
     let onOriginalQueued: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var languageManager: AppLanguageManager
 
     @State private var specs: VideoSourceSpecs?
     @State private var selectedPreset: VideoCompressionPreset = .fullHD1080p
@@ -307,6 +308,7 @@ struct VideoCompressSheet: View {
     private var trimmedDuration: Double { max(0.5, trimEnd - trimStart) }
 
     var body: some View {
+        let _ = languageManager.language
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -317,7 +319,7 @@ struct VideoCompressSheet: View {
                         case .loadingSpecs:
                             HStack(spacing: 12) {
                                 ProgressView().tint(.white)
-                                Text("Inspecting video stream…").font(.subheadline).foregroundStyle(.white.opacity(0.68))
+                                Text(L10n.pick("Inspecting video stream…", ar: "جارٍ فحص الفيديو…")).font(.subheadline).foregroundStyle(.white.opacity(0.68))
                             }
                             .frame(maxWidth: .infinity).padding(.vertical, 28)
 
@@ -325,7 +327,12 @@ struct VideoCompressSheet: View {
                             trimRangeSection
                             presetSelectionSection
                             Button { startCompression() } label: {
-                                Label(isTrimmed ? "Trim, Shrink & Save Copy" : "Shrink & Save Copy", systemImage: "sparkles")
+                                Label(
+                                    isTrimmed
+                                        ? L10n.pick("Trim, Shrink & Save Copy", ar: "قص وضغط وحفظ نسخة")
+                                        : L10n.pick("Shrink & Save Copy", ar: "ضغط وحفظ نسخة"),
+                                    systemImage: "sparkles"
+                                )
                                     .font(.headline.weight(.bold)).foregroundStyle(.black)
                                     .frame(maxWidth: .infinity).padding(.vertical, 16)
                                     .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -333,13 +340,27 @@ struct VideoCompressSheet: View {
                             .buttonStyle(.plain)
 
                         case .downloading(let p):
-                            progressView(title: "Downloading from iCloud…", subtitle: "Fetching full clip before hardware HEVC encode", progress: p)
+                            progressView(
+                                title: L10n.t("Downloading from iCloud…"),
+                                subtitle: L10n.pick("Fetching full clip before hardware HEVC encode", ar: "جارٍ تنزيل المقطع الكامل قبل الضغط بـ HEVC"),
+                                progress: p
+                            )
                         case .transcoding(let p):
-                            progressView(title: isTrimmed ? "Trimming & Shrinking…" : "Shrinking Video (HEVC)…",
-                                         subtitle: specs?.isScreenRecording == true ? "Screen Recording UI HEVC profile active" : "Single-pass hardware encode • Native FPS preserved",
-                                         progress: p)
+                            progressView(
+                                title: isTrimmed
+                                    ? L10n.t("Trimming & Shrinking…")
+                                    : L10n.pick("Shrinking Video (HEVC)…", ar: "جارٍ ضغط الفيديو (HEVC)…"),
+                                subtitle: specs?.isScreenRecording == true
+                                    ? L10n.pick("Screen Recording UI HEVC profile active", ar: "وضع ضغط تسجيلات الشاشة HEVC نشط")
+                                    : L10n.pick("Single-pass hardware encode • Native FPS preserved", ar: "ضغط عتادي سريع • يحافظ على الإطارات الأصلية"),
+                                progress: p
+                            )
                         case .saving:
-                            progressView(title: "Saving to Photo Library…", subtitle: "Preserving date, GPS, favorites & albums", progress: 1.0)
+                            progressView(
+                                title: L10n.pick("Saving to Photo Library…", ar: "جارٍ الحفظ في مكتبة الصور…"),
+                                subtitle: L10n.pick("Preserving date, GPS, favorites & albums", ar: "يحافظ على التاريخ والموقع والمفضلة والألبومات"),
+                                progress: 1.0
+                            )
                         case .completed(let orig, let comp, let fps, let origDur, let outDur):
                             completedView(orig: orig, comp: comp, fps: fps, origDur: origDur, outDur: outDur)
                         case .skipped(let reason, let orig, let attempted):
@@ -378,13 +399,13 @@ struct VideoCompressSheet: View {
                 }
             }
             .animation(.spring(response: 0.28, dampingFraction: 0.84), value: frameToastMessage)
-            .navigationTitle(specs?.isScreenRecording == true ? "Shrink Recording" : "Trim & Shrink Video")
+            .navigationTitle(specs?.isScreenRecording == true ? L10n.pick("Shrink Recording", ar: "ضغط تسجيل الشاشة") : L10n.t("Trim & Shrink Video"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(phase.isRunning ? "Cancel" : "Done") {
+                    Button(phase.isRunning ? L10n.t("Cancel") : L10n.t("Done")) {
                         if phase.isRunning { cancelCompression() } else { dismiss() }
                     }
                     .fontWeight(.semibold).foregroundStyle(.white)
@@ -414,13 +435,18 @@ struct VideoCompressSheet: View {
                     .foregroundStyle(isRec ? OLEDTheme.coralAccent : OLEDTheme.cyanAccent)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(isRec ? "Screen Recording (UI HEVC Optimized)" : "Source Video")
+                Text(isRec
+                    ? L10n.pick("Screen Recording (UI HEVC Optimized)", ar: "تسجيل شاشة (ضغط HEVC مخصص)")
+                    : L10n.pick("Source Video", ar: "الفيديو الأصلي"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(isRec ? OLEDTheme.coralAccent : .white.opacity(0.55))
                 Text(specs?.summaryLine ?? "\(asset.pixelWidth)×\(asset.pixelHeight) • \(ByteSizeFormatter.formatDuration(asset.duration))")
                     .font(.subheadline.weight(.bold).monospacedDigit())
                     .foregroundStyle(.white)
-                Text("Duration \(Self.formatPrecise(specs?.duration ?? asset.duration)) • Keeps metadata & albums")
+                Text(L10n.pick(
+                    "Duration \(Self.formatPrecise(specs?.duration ?? asset.duration)) • Keeps metadata & albums",
+                    ar: "المدة \(L10n.ltr(Self.formatPrecise(specs?.duration ?? asset.duration))) • يحافظ على البيانات والألبومات"
+                ))
                     .font(.caption).foregroundStyle(.white.opacity(0.58))
             }
             Spacer()
@@ -433,11 +459,11 @@ struct VideoCompressSheet: View {
     private var trimRangeSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Trim Clip (Optional)", systemImage: "scissors")
+                Label(L10n.pick("Trim Clip (Optional)", ar: "قص المقطع (اختياري)"), systemImage: "scissors")
                     .font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.75))
                 Spacer()
                 if isTrimmed {
-                    Button("Reset Trim") {
+                    Button(L10n.pick("Reset Trim", ar: "إلغاء القص")) {
                         HapticsManager.shared.buttonTap()
                         trimStart = 0; trimEnd = totalDuration; seekPreview(to: 0)
                         ensureValidPresetSelected(trimmed: false)
@@ -461,7 +487,7 @@ struct VideoCompressSheet: View {
                                 } else {
                                     Image(systemName: "camera.viewfinder").font(.caption2.weight(.bold))
                                 }
-                                Text("Save Still").font(.caption2.weight(.bold))
+                                Text(L10n.t("Grab Frame")).font(.caption2.weight(.bold))
                             }
                             .foregroundStyle(.white)
                             .padding(.horizontal, 10)
@@ -477,7 +503,7 @@ struct VideoCompressSheet: View {
                         Button { togglePreviewPlayback() } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: isPlayingPreview ? "pause.fill" : "play.fill").font(.caption2.weight(.bold))
-                                Text(isPlayingPreview ? "Pause" : "Preview Cut").font(.caption2.weight(.bold))
+                                Text(isPlayingPreview ? L10n.t("Pause") : L10n.pick("Preview Cut", ar: "معاينة القص")).font(.caption2.weight(.bold))
                             }
                             .foregroundStyle(.white).padding(.horizontal, 11).padding(.vertical, 6)
                             .background(.ultraThinMaterial, in: Capsule())
@@ -496,7 +522,7 @@ struct VideoCompressSheet: View {
                             } else {
                                 Image(systemName: "camera.viewfinder").font(.caption2.weight(.bold))
                             }
-                            Text("Save Still Frame").font(.caption2.weight(.bold))
+                            Text(L10n.t("Grab Frame")).font(.caption2.weight(.bold))
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 11)
@@ -517,15 +543,17 @@ struct VideoCompressSheet: View {
                 playheadSeconds: playheadSeconds,
                 onScrubTime: { sec in pausePreview(); seekPreview(to: sec) }
             )
+            .environment(\.layoutDirection, .leftToRight)
             .frame(height: 54)
 
             HStack {
-                tsChip("START", Self.formatPrecise(trimStart))
+                tsChip(L10n.t("START"), Self.formatPrecise(trimStart))
                 Spacer()
-                tsChip("NEW DURATION", Self.formatPrecise(trimmedDuration), accent: true)
+                tsChip(L10n.t("NEW DURATION"), Self.formatPrecise(trimmedDuration), accent: true)
                 Spacer()
-                tsChip("END", Self.formatPrecise(trimEnd))
+                tsChip(L10n.t("END"), Self.formatPrecise(trimEnd))
             }
+            .environment(\.layoutDirection, .leftToRight)
         }
         .padding(14)
         .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -533,14 +561,14 @@ struct VideoCompressSheet: View {
 
     private func tsChip(_ label: String, _ value: String, accent: Bool = false) -> some View {
         VStack(spacing: 2) {
-            Text(label).font(.system(size: 9, weight: .bold)).tracking(0.6).foregroundStyle(.white.opacity(0.45))
+            Text(label).font(.system(size: 9, weight: .bold)).tracking(L10n.isArabic ? 0 : 0.6).foregroundStyle(.white.opacity(0.45))
             Text(value).font(.caption.weight(.bold).monospacedDigit()).foregroundStyle(accent ? OLEDTheme.cyanAccent : .white)
         }
     }
 
     private var presetSelectionSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Output Resolution (Original FPS Preserved)")
+            Text(L10n.pick("Output Resolution (Original FPS Preserved)", ar: "دقة الإخراج (مع الحفاظ على الإطارات الأصلية)"))
                 .font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.65))
             if let specs {
                 ForEach(VideoCompressionPreset.allCases) { preset in
@@ -556,10 +584,18 @@ struct VideoCompressSheet: View {
                                 .font(.title3)
                                 .foregroundStyle(!enabled ? .white.opacity(0.18) : (isSelected ? OLEDTheme.cyanAccent : .white.opacity(0.35)))
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("\(preset.title) • Keep Original FPS")
+                                Text(L10n.pick("\(preset.title) • Keep Original FPS", ar: "\(preset.title) • إطارات أصلية"))
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(enabled ? .white : .white.opacity(0.35))
-                                Text(enabled ? "\(preset.bitrateLabel(for: specs, settings: libraryStore.compressionSettings)) • Keeps \(specs.formattedFPS)" : "Source is already at or below \(preset.title)")
+                                Text(enabled
+                                    ? L10n.pick(
+                                        "\(preset.bitrateLabel(for: specs, settings: libraryStore.compressionSettings)) • Keeps \(specs.formattedFPS)",
+                                        ar: "\(preset.bitrateLabel(for: specs, settings: libraryStore.compressionSettings)) • يحافظ على \(specs.formattedFPS)"
+                                    )
+                                    : L10n.pick(
+                                        "Source is already at or below \(preset.title)",
+                                        ar: "الفيديو الأصلي بدقة \(preset.title) أو أقل بالفعل"
+                                    ))
                                     .font(.caption).foregroundStyle(enabled ? .white.opacity(0.6) : .white.opacity(0.3))
                             }
                             Spacer()
@@ -595,7 +631,7 @@ struct VideoCompressSheet: View {
             .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
             Button(role: .destructive) { cancelCompression() } label: {
-                Text("Cancel Compression").font(.subheadline.weight(.semibold)).foregroundStyle(OLEDTheme.coralAccent)
+                Text(L10n.pick("Cancel Compression", ar: "إلغاء الضغط")).font(.subheadline.weight(.semibold)).foregroundStyle(OLEDTheme.coralAccent)
                     .frame(maxWidth: .infinity).padding(.vertical, 13)
                     .background(OLEDTheme.coralAccent.opacity(0.15), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
@@ -611,13 +647,19 @@ struct VideoCompressSheet: View {
         return VStack(spacing: 16) {
             VStack(spacing: 10) {
                 SweepBotView(mood: .celebrating, size: 130)
-                Text("Compressed Copy Saved!").font(.title3.bold()).foregroundStyle(.white)
-                Text("\(ByteSizeFormatter.format(orig)) → \(ByteSizeFormatter.format(comp))").font(.headline.monospacedDigit()).foregroundStyle(.white)
+                Text(L10n.pick("Compressed Copy Saved!", ar: "تم حفظ النسخة المضغوطة!")).font(.title3.bold()).foregroundStyle(.white)
+                Text(L10n.sizeArrow(before: orig, after: comp)).font(.headline.monospacedDigit()).foregroundStyle(.white)
                 if abs(origDur - outDur) > 0.2 {
-                    Text("Duration \(Self.formatPrecise(origDur)) → \(Self.formatPrecise(outDur))")
+                    Text(L10n.pick(
+                        "Duration \(L10n.ltr("\(Self.formatPrecise(origDur)) → \(Self.formatPrecise(outDur))"))",
+                        ar: "المدة \(L10n.ltr("\(Self.formatPrecise(origDur)) → \(Self.formatPrecise(outDur))"))"
+                    ))
                         .font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(OLEDTheme.cyanAccent)
                 }
-                Text("Saved \(ByteSizeFormatter.format(saved)) (\(pct)%) • \(Int(fps.rounded())) fps kept")
+                Text(L10n.pick(
+                    "Saved \(ByteSizeFormatter.format(saved)) (\(pct)%) • \(Int(fps.rounded())) fps kept",
+                    ar: "تم توفير \(ByteSizeFormatter.format(saved)) (\(pct)%) • مع الحفاظ على \(Int(fps.rounded())) fps"
+                ))
                     .font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(OLEDTheme.emeraldAccent)
             }
             .frame(maxWidth: .infinity).padding(18)
@@ -630,7 +672,7 @@ struct VideoCompressSheet: View {
                     queuedOriginal = true
                     onOriginalQueued?()
                 } label: {
-                    Label("Queue Original for Trash", systemImage: "trash.fill")
+                    Label(L10n.t("Queue Original to Trash"), systemImage: "trash.fill")
                         .font(.headline.weight(.bold)).foregroundStyle(.white)
                         .frame(maxWidth: .infinity).padding(.vertical, 15)
                         .background(OLEDTheme.coralAccent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -639,7 +681,7 @@ struct VideoCompressSheet: View {
             }
 
             Button { dismiss() } label: {
-                Text("Done").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                Text(L10n.t("Done")).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                     .frame(maxWidth: .infinity).padding(.vertical, 13)
                     .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
@@ -656,9 +698,12 @@ struct VideoCompressSheet: View {
                    minFraction: CompressionPlanner.videoMinimumSavingsFraction
                )
             {
-                return "Output (\(ByteSizeFormatter.format(attempted))) did not save at least 5% over \(ByteSizeFormatter.format(orig)), so nothing was saved."
+                return L10n.pick(
+                    "Output (\(ByteSizeFormatter.format(attempted))) did not save at least 5% over \(ByteSizeFormatter.format(orig)), so nothing was saved.",
+                    ar: "النسخة المضغوطة (\(ByteSizeFormatter.format(attempted))) لم توفّر 5% على الأقل مقارنة بالأصل (\(ByteSizeFormatter.format(orig)))، لذلك لم يتم الحفظ."
+                )
             }
-            return "Already lean HEVC without needing recompression."
+            return L10n.pick("Already lean HEVC without needing recompression.", ar: "مضغوط بـ HEVC بكفاءة بالفعل ولا يحتاج إعادة ضغط.")
         }()
         return VStack(spacing: 14) {
             Image(systemName: "checkmark.seal.fill").font(.system(size: 36)).foregroundStyle(OLEDTheme.cyanAccent)
@@ -666,7 +711,7 @@ struct VideoCompressSheet: View {
             Text(detailMessage)
                 .font(.footnote).foregroundStyle(.white.opacity(0.68)).multilineTextAlignment(.center)
             Button { phase = .ready } label: {
-                Text("Try Lower Resolution or Trim").font(.subheadline.weight(.semibold)).foregroundStyle(.black)
+                Text(L10n.pick("Try Lower Resolution or Trim", ar: "جرّب دقة أقل أو قص المقطع")).font(.subheadline.weight(.semibold)).foregroundStyle(.black)
                     .frame(maxWidth: .infinity).padding(.vertical, 13)
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
@@ -678,10 +723,10 @@ struct VideoCompressSheet: View {
     private func failedView(message: String) -> some View {
         VStack(spacing: 14) {
             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 34)).foregroundStyle(OLEDTheme.amberAccent)
-            Text("Compression Failed").font(.headline).foregroundStyle(.white)
+            Text(L10n.pick("Compression Failed", ar: "تعذر الضغط")).font(.headline).foregroundStyle(.white)
             Text(message).font(.footnote).foregroundStyle(.white.opacity(0.68)).multilineTextAlignment(.center)
             Button { phase = .ready } label: {
-                Text("Try Again").font(.subheadline.weight(.semibold)).foregroundStyle(.black)
+                Text(L10n.t("Retry")).font(.subheadline.weight(.semibold)).foregroundStyle(.black)
                     .frame(maxWidth: .infinity).padding(.vertical, 13)
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
@@ -871,7 +916,13 @@ struct VideoCompressSheet: View {
                     at: captureTime
                 )
                 HapticsManager.shared.deletionSucceeded()
-                showFrameToast("Frame saved to Photos (\(Self.formatPrecise(captureTime)))", isError: false)
+                showFrameToast(
+                    L10n.pick(
+                        "Frame saved to Photos (\(Self.formatPrecise(captureTime)))",
+                        ar: "تم حفظ اللقطة في الصور (\(L10n.ltr(Self.formatPrecise(captureTime))))"
+                    ),
+                    isError: false
+                )
             } catch {
                 HapticsManager.shared.deletionFailed()
                 showFrameToast(error.localizedDescription, isError: true)
@@ -893,7 +944,7 @@ struct VideoCompressSheet: View {
     private static func formatPrecise(_ seconds: Double) -> String {
         guard seconds.isFinite && seconds >= 0 else { return "0:00.0" }
         let m = Int(seconds) / 60
-        return String(format: "%d:%04.1f", m, seconds - Double(m * 60))
+        return String(format: "%d:%04.1f", locale: Locale(identifier: "en_US_POSIX"), m, seconds - Double(m * 60))
     }
 }
 
@@ -988,6 +1039,7 @@ struct PhotoCompressSheet: View {
     let onOriginalQueued: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var languageManager: AppLanguageManager
 
     @State private var specs: PhotoSourceSpecs?
     @State private var selectedPreset: PhotoShrinkPreset = .visualMatch
@@ -1021,6 +1073,7 @@ struct PhotoCompressSheet: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -1034,14 +1087,14 @@ struct PhotoCompressSheet: View {
                         case .loadingSpecs:
                             HStack(spacing: 12) {
                                 ProgressView().tint(.white)
-                                Text("Inspecting photo format…").font(.subheadline).foregroundStyle(.white.opacity(0.68))
+                                Text(L10n.pick("Inspecting photo format…", ar: "جارٍ فحص صيغة الصورة…")).font(.subheadline).foregroundStyle(.white.opacity(0.68))
                             }
                             .frame(maxWidth: .infinity).padding(.vertical, 28)
 
                         case .ready:
                             presetPicker
                             Button { startCompression() } label: {
-                                Label("Shrink & Save HEIC Copy", systemImage: "sparkles")
+                                Label(L10n.pick("Shrink & Save HEIC Copy", ar: "ضغط وحفظ نسخة HEIC"), systemImage: "sparkles")
                                     .font(.headline.weight(.bold)).foregroundStyle(.black)
                                     .frame(maxWidth: .infinity).padding(.vertical, 16)
                                     .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -1049,11 +1102,11 @@ struct PhotoCompressSheet: View {
                             .buttonStyle(.plain)
 
                         case .downloading(let p):
-                            progressBox(title: "Downloading from iCloud…", progress: p)
+                            progressBox(title: L10n.t("Downloading from iCloud…"), progress: p)
                         case .encoding:
-                            progressBox(title: "Encoding Display-P3 HEIC…", progress: nil)
+                            progressBox(title: L10n.t("Encoding HEIC…"), progress: nil)
                         case .saving:
-                            progressBox(title: "Saving HEIC & organizing albums…", progress: 1.0)
+                            progressBox(title: L10n.pick("Saving HEIC & organizing albums…", ar: "جارٍ الحفظ وترتيب الألبومات…"), progress: 1.0)
                         case .completed(let orig, let comp, let w, let h):
                             completedBox(orig: orig, comp: comp, w: w, h: h)
                         case .skipped(let reason, let orig, let attempted):
@@ -1065,13 +1118,13 @@ struct PhotoCompressSheet: View {
                     .padding(18)
                 }
             }
-            .navigationTitle(specs?.isRAW == true ? "Shrink ProRAW / RAW" : "Shrink Photo")
+            .navigationTitle(specs?.isRAW == true ? L10n.t("Shrink RAW Photos") : L10n.pick("Shrink Photo", ar: "ضغط الصورة"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(phase.isRunning ? "Cancel" : "Done") {
+                    Button(phase.isRunning ? L10n.t("Cancel") : L10n.t("Done")) {
                         if phase.isRunning { cancelCompression() } else { dismiss() }
                     }
                     .fontWeight(.semibold).foregroundStyle(.white)
@@ -1105,9 +1158,9 @@ struct PhotoCompressSheet: View {
                 Image(systemName: isRAW ? "camera.aperture" : "photo.fill").font(.system(size: 20, weight: .bold)).foregroundStyle(accent)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(isRAW ? "ProRAW / RAW Source" : "Source Photo").font(.caption.weight(.semibold)).foregroundStyle(isRAW ? OLEDTheme.amberAccent : .white.opacity(0.55))
+                Text(isRAW ? L10n.pick("ProRAW / RAW Source", ar: "صورة ProRAW / RAW أصلية") : L10n.pick("Source Photo", ar: "الصورة الأصلية")).font(.caption.weight(.semibold)).foregroundStyle(isRAW ? OLEDTheme.amberAccent : .white.opacity(0.55))
                 Text(specs?.summaryLine ?? "\(asset.pixelWidth)×\(asset.pixelHeight)").font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(.white)
-                Text("Display-P3 HEIC • Never upscales • Keeps date, GPS & albums").font(.caption2).foregroundStyle(.white.opacity(0.56))
+                Text(L10n.pick("Display-P3 HEIC • Never upscales • Keeps date, GPS & albums", ar: "HEIC ألوان P3 • بدون تكبير • يحافظ على التاريخ والموقع والألبومات")).font(.caption2).foregroundStyle(.white.opacity(0.56))
             }
             Spacer()
         }
@@ -1119,21 +1172,21 @@ struct PhotoCompressSheet: View {
             HStack(spacing: 8) {
                 Image(systemName: singleLivePhotoMode == .shrinkKeepMotion ? "livephoto" : "livephoto.slash")
                     .foregroundStyle(singleLivePhotoMode == .shrinkKeepMotion ? OLEDTheme.emeraldAccent : OLEDTheme.amberAccent)
-                Text("Live Photo Handling")
+                Text(L10n.t("Live Photo Handling"))
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.white)
             }
 
-            Picker("Live Photo Mode", selection: $singleLivePhotoMode) {
-                Text("Keep Motion (Shrink Video)").tag(LivePhotoHandlingMode.shrinkKeepMotion)
-                Text("Convert to Still (Max Savings)").tag(LivePhotoHandlingMode.convertToStill)
+            Picker(L10n.t("Live Photo Handling"), selection: $singleLivePhotoMode) {
+                Text(L10n.t("Keep Motion")).tag(LivePhotoHandlingMode.shrinkKeepMotion)
+                Text(L10n.t("Convert to Still")).tag(LivePhotoHandlingMode.convertToStill)
             }
             .pickerStyle(.segmented)
 
             Text(
                 singleLivePhotoMode == .shrinkKeepMotion
-                    ? "Compresses both the still HEIC and paired video while preserving Live Photo playback."
-                    : "Flattens this copy to a crisp still HEIC (often -70% to -75%). Original stays safe unless queued for Trash."
+                    ? L10n.pick("Compresses both the still HEIC and paired video while preserving Live Photo playback.", ar: "يضغط الصورة ومقطع الحركة مع الحفاظ على تشغيل الصورة الحية.")
+                    : L10n.pick("Flattens this copy to a crisp still HEIC (often -70% to -75%). Original stays safe unless queued for Trash.", ar: "يحوّل هذه النسخة لصورة HEIC ثابتة واضحة (توفر عادة 70%–75%). الأصل يبقى محفوظاً حتى تنقله للسلة.")
             )
             .font(.caption2)
             .foregroundStyle(singleLivePhotoMode == .convertToStill ? OLEDTheme.amberAccent : .white.opacity(0.72))
@@ -1152,7 +1205,7 @@ struct PhotoCompressSheet: View {
 
     private var presetPicker: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("HEIC Smart Cap Preset").font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.65))
+            Text(L10n.pick("HEIC Smart Cap Preset", ar: "إعدادات ضغط HEIC الذكية")).font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.65))
             ForEach(PhotoShrinkPreset.allCases) { preset in
                 let sel = selectedPreset == preset
                 Button { HapticsManager.shared.buttonTap(); selectedPreset = preset } label: {
@@ -1197,9 +1250,12 @@ struct PhotoCompressSheet: View {
         return VStack(spacing: 16) {
             VStack(spacing: 10) {
                 SweepBotView(mood: .celebrating, size: 130)
-                Text("Compressed HEIC Saved!").font(.title3.bold()).foregroundStyle(.white)
-                Text("\(ByteSizeFormatter.format(orig)) → \(ByteSizeFormatter.format(comp))").font(.headline.monospacedDigit()).foregroundStyle(.white)
-                Text("Saved \(ByteSizeFormatter.format(saved)) (\(pct)%) • \(w)×\(h)")
+                Text(L10n.pick("Compressed HEIC Saved!", ar: "تم حفظ نسخة HEIC المضغوطة!")).font(.title3.bold()).foregroundStyle(.white)
+                Text(L10n.sizeArrow(before: orig, after: comp)).font(.headline.monospacedDigit()).foregroundStyle(.white)
+                Text(L10n.pick(
+                    "Saved \(ByteSizeFormatter.format(saved)) (\(pct)%) • \(w)×\(h)",
+                    ar: "تم توفير \(ByteSizeFormatter.format(saved)) (\(pct)%) • \(L10n.ltr("\(w)×\(h)"))"
+                ))
                     .font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(OLEDTheme.emeraldAccent)
             }
             .frame(maxWidth: .infinity).padding(18)
@@ -1212,7 +1268,7 @@ struct PhotoCompressSheet: View {
                     queuedOriginal = true
                     onOriginalQueued?()
                 } label: {
-                    Label("Queue Original for Trash", systemImage: "trash.fill")
+                    Label(L10n.t("Queue Original to Trash"), systemImage: "trash.fill")
                         .font(.headline.weight(.bold)).foregroundStyle(.white)
                         .frame(maxWidth: .infinity).padding(.vertical, 15)
                         .background(OLEDTheme.coralAccent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -1221,7 +1277,7 @@ struct PhotoCompressSheet: View {
             }
 
             Button { dismiss() } label: {
-                Text("Done").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                Text(L10n.t("Done")).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                     .frame(maxWidth: .infinity).padding(.vertical, 13)
                     .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
@@ -1238,9 +1294,12 @@ struct PhotoCompressSheet: View {
                    minFraction: CompressionPlanner.photoMinimumSavingsFraction
                )
             {
-                return "Output (\(ByteSizeFormatter.format(attempted))) stayed within 8% of \(ByteSizeFormatter.format(orig)) even after adaptive OLED tuning."
+                return L10n.pick(
+                    "Output (\(ByteSizeFormatter.format(attempted))) stayed within 8% of \(ByteSizeFormatter.format(orig)) even after adaptive OLED tuning.",
+                    ar: "النسخة المضغوطة (\(ByteSizeFormatter.format(attempted))) بقيت ضمن 8% من حجم الأصل (\(ByteSizeFormatter.format(orig))) حتى بعد الضبط الذكي."
+                )
             }
-            return "Already stored cleanly without needing recompression."
+            return L10n.pick("Already stored cleanly without needing recompression.", ar: "الصورة مضغوطة بكفاءة بالفعل ولا تحتاج إعادة ضغط.")
         }()
         return VStack(spacing: 14) {
             Image(systemName: "checkmark.seal.fill").font(.system(size: 36)).foregroundStyle(OLEDTheme.cyanAccent)
@@ -1248,7 +1307,7 @@ struct PhotoCompressSheet: View {
             Text(detailMessage)
                 .font(.footnote).foregroundStyle(.white.opacity(0.68)).multilineTextAlignment(.center)
             Button { phase = .ready } label: {
-                Text("Try Another Preset").font(.subheadline.weight(.semibold)).foregroundStyle(.black)
+                Text(L10n.pick("Try Another Preset", ar: "جرّب إعداداً آخر")).font(.subheadline.weight(.semibold)).foregroundStyle(.black)
                     .frame(maxWidth: .infinity).padding(.vertical, 13)
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
@@ -1260,10 +1319,10 @@ struct PhotoCompressSheet: View {
     private func failedBox(message: String) -> some View {
         VStack(spacing: 14) {
             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 34)).foregroundStyle(OLEDTheme.amberAccent)
-            Text("Compression Failed").font(.headline).foregroundStyle(.white)
+            Text(L10n.pick("Compression Failed", ar: "تعذر الضغط")).font(.headline).foregroundStyle(.white)
             Text(message).font(.footnote).foregroundStyle(.white.opacity(0.68)).multilineTextAlignment(.center)
             Button { phase = .ready } label: {
-                Text("Try Again").font(.subheadline.weight(.semibold)).foregroundStyle(.black)
+                Text(L10n.t("Retry")).font(.subheadline.weight(.semibold)).foregroundStyle(.black)
                     .frame(maxWidth: .infinity).padding(.vertical, 13)
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }

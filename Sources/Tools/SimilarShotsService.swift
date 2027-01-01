@@ -19,17 +19,17 @@ enum SimilarShotSensitivity: String, CaseIterable, Identifiable, Hashable, Senda
 
     var title: String {
         switch self {
-        case .strict: return "Strict"
-        case .balanced: return "Balanced"
-        case .relaxed: return "Relaxed"
+        case .strict: return L10n.pick("Strict", ar: "دقيق")
+        case .balanced: return L10n.pick("Balanced", ar: "متوازن")
+        case .relaxed: return L10n.pick("Relaxed", ar: "واسع")
         }
     }
 
     var subtitle: String {
         switch self {
-        case .strict: return "Nearly identical bursts (≤ 0.45)"
-        case .balanced: return "Recommended bursts & angles (≤ 0.60)"
-        case .relaxed: return "Broader same-moment shots (≤ 0.72)"
+        case .strict: return L10n.pick("Nearly identical bursts (≤ 0.45)", ar: "لقطات شبه متطابقة (≤ 0.45)")
+        case .balanced: return L10n.pick("Recommended bursts & angles (≤ 0.60)", ar: "موصى به للقطات المتتالية والزوايا (≤ 0.60)")
+        case .relaxed: return L10n.pick("Broader same-moment shots (≤ 0.72)", ar: "نطاق أوسع للقطات نفس اللحظة (≤ 0.72)")
         }
     }
 
@@ -74,9 +74,9 @@ struct SimilarShotCandidate: Identifiable, Hashable, Sendable {
         let mp = Double(pixelArea) / 1_000_000.0
         guard mp.isFinite && mp > 0 else { return "" }
         if mp >= 10 {
-            return String(format: "%.0f MP", mp)
+            return L10n.ltr("\(L10n.decimal(mp, places: 0)) MP")
         }
-        return String(format: "%.1f MP", mp)
+        return L10n.ltr("\(L10n.decimal(mp, places: 1)) MP")
     }
 
     var aspectRatio: CGFloat {
@@ -123,14 +123,8 @@ struct SimilarShotCluster: Identifiable, Hashable, Sendable {
     }
 
     var formattedDateTime: String {
-        guard let anchorDate else { return "Unknown Date" }
-        let calendar = Calendar.current
-        let comps = calendar.dateComponents([.year, .month, .day], from: anchorDate)
-        let monthStr = comps.month.map { TimeFilter.shortMonthName($0) } ?? ""
-        let dayStr = comps.day.map { String($0) } ?? ""
-        let yearStr = comps.year.map { String($0) } ?? ""
-        let timeStr = anchorDate.formatted(date: .omitted, time: .shortened)
-        return "\(monthStr) \(dayStr), \(yearStr) • \(timeStr)"
+        guard let anchorDate else { return L10n.t("Unknown Date") }
+        return L10n.formatDate(anchorDate, dateStyle: .medium, timeStyle: .short)
     }
 }
 
@@ -384,7 +378,7 @@ enum SimilarShotsService {
                     foundClusterCount: 0,
                     reclaimableBytes: 0,
                     skippedCloudCount: 0,
-                    phaseTitle: "Grouping shots taken within ±60s…",
+                    phaseTitle: L10n.pick("Grouping shots taken within ±60s…", ar: "تجميع اللقطات المتقاربة ضمن ±60 ثانية…"),
                     isCoolingDown: false
                 )
             )
@@ -773,8 +767,8 @@ enum SimilarShotsService {
                             reclaimableBytes: totalReclaimableBytes,
                             skippedCloudCount: skippedCloudCount,
                             phaseTitle: isIOS18Available
-                                ? "Matching bursts & scoring best shots…"
-                                : "Matching bursts & analyzing sharpness…",
+                                ? L10n.pick("Matching bursts & scoring best shots…", ar: "مقارنة اللقطات واختيار الأفضل…")
+                                : L10n.pick("Matching bursts & analyzing sharpness…", ar: "مقارنة اللقطات وفحص الوضوح…"),
                             isCoolingDown: false
                         )
                     )
@@ -790,7 +784,7 @@ enum SimilarShotsService {
                                     foundClusterCount: foundClusters.count,
                                     reclaimableBytes: totalReclaimableBytes,
                                     skippedCloudCount: skippedCloudCount,
-                                    phaseTitle: "Cooling down iPhone…",
+                                    phaseTitle: L10n.pick("Cooling down iPhone…", ar: "تبريد الآيفون مؤقتاً…"),
                                     isCoolingDown: true
                                 )
                             )

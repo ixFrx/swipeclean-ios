@@ -11,6 +11,7 @@ import SwiftUI
 struct CleanHomeView: View {
     let libraryStore: PhotoLibraryStore
 
+    @EnvironmentObject private var languageManager: AppLanguageManager
     @State private var showTrashSheet = false
     @State private var showSettingsSheet = false
     @State private var showLimitedPicker = false
@@ -28,6 +29,7 @@ struct CleanHomeView: View {
     ]
 
     var body: some View {
+        let _ = languageManager.language
         NavigationStack {
             ZStack {
                 OLEDTheme.canvas.ignoresSafeArea()
@@ -72,13 +74,28 @@ struct CleanHomeView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
+                        languageManager.toggleLanguage()
+                    } label: {
+                        Text(languageManager.language.quickSwitchPillLabel)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .frame(minWidth: 28)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(OLEDTheme.elevatedSurface, in: Capsule())
+                            .overlay(Capsule().strokeBorder(OLEDTheme.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(languageManager.language.quickSwitchAccessibilityLabel)
+
+                    Button {
                         HapticsManager.shared.buttonTap()
                         showTrashSheet = true
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "trash.fill")
                                 .font(.caption2.weight(.bold))
-                            Text("\(libraryStore.trashCount)")
+                            Text(L10n.num(libraryStore.trashCount))
                                 .font(.caption.weight(.bold).monospacedDigit())
                         }
                         .foregroundStyle(libraryStore.trashCount > 0 ? .white : .white.opacity(0.65))
@@ -99,15 +116,17 @@ struct CleanHomeView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.85))
                     }
-                    .accessibilityLabel("Settings")
+                    .accessibilityLabel(L10n.t("Settings"))
                 }
             }
             .withAppRouteDestinations(libraryStore: libraryStore)
             .sheet(isPresented: $showTrashSheet) {
                 TrashReviewSheet(libraryStore: libraryStore)
+                    .applyAppLanguage()
             }
             .sheet(isPresented: $showSettingsSheet) {
                 SettingsView(libraryStore: libraryStore)
+                    .applyAppLanguage()
             }
             .fullScreenCover(item: $resumedWaveLaunch) { launch in
                 ActiveWaveRunnerView(
@@ -118,6 +137,7 @@ struct CleanHomeView: View {
                         Task { await libraryStore.refreshUnfinishedBatchQueue() }
                     }
                 )
+                .applyAppLanguage()
             }
             .limitedLibraryPicker(isPresented: $showLimitedPicker)
             .task {
@@ -173,13 +193,19 @@ struct CleanHomeView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("\(ByteSizeFormatter.formatHero(verifiedTotal)) Freed")
+                        Text(L10n.pick(
+                            "\(ByteSizeFormatter.formatHero(verifiedTotal)) Freed",
+                            ar: "تم توفير \(ByteSizeFormatter.formatHero(verifiedTotal))"
+                        ))
                             .font(.system(.title2, design: .rounded).weight(.heavy).monospacedDigit())
                             .foregroundStyle(.white)
                             .contentTransition(.numericText())
                             .animation(.easeOut(duration: 0.25), value: verifiedTotal)
 
-                        Text("\(ByteSizeFormatter.format(libraryStore.verifiedDeletedBytes)) deleted • \(ByteSizeFormatter.format(libraryStore.verifiedShrunkNetBytes)) shrunk • \(libraryStore.verifiedItemsCleaned.formatted()) cleaned")
+                        Text(L10n.pick(
+                            "\(ByteSizeFormatter.format(libraryStore.verifiedDeletedBytes)) deleted • \(ByteSizeFormatter.format(libraryStore.verifiedShrunkNetBytes)) shrunk • \(L10n.num(libraryStore.verifiedItemsCleaned)) cleaned",
+                            ar: "\(ByteSizeFormatter.format(libraryStore.verifiedDeletedBytes)) محذوف • \(ByteSizeFormatter.format(libraryStore.verifiedShrunkNetBytes)) ضغط • \(L10n.num(libraryStore.verifiedItemsCleaned)) عنصر"
+                        ))
                             .font(.caption.monospacedDigit().weight(.medium))
                             .foregroundStyle(.white.opacity(0.62))
                             .fixedSize(horizontal: false, vertical: true)
@@ -194,16 +220,19 @@ struct CleanHomeView: View {
                         Image(systemName: "clock.arrow.2.circlepath")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(OLEDTheme.amberAccent)
-                        Text("Earlier (v1–v4): ~\(ByteSizeFormatter.formatHero(legacy.estimatedLegacyNetFreedBytes)) est.")
+                        Text(L10n.pick(
+                            "Earlier (v1–v4): ~\(ByteSizeFormatter.formatHero(legacy.estimatedLegacyNetFreedBytes)) est.",
+                            ar: "سابقاً (v1–v4): ~\(ByteSizeFormatter.formatHero(legacy.estimatedLegacyNetFreedBytes)) تقديري"
+                        ))
                             .font(.caption2.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.75))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.85)
+                            .minimumScaleFactor(0.82)
                     } else {
                         Image(systemName: "chart.bar.fill")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(OLEDTheme.cyanAccent)
-                        Text("Storage Report & Savings")
+                        Text(L10n.pick("Storage Report & Savings", ar: "تقرير التخزين والمساحة المُوفَّرة"))
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.75))
                             .lineLimit(1)
@@ -212,9 +241,9 @@ struct CleanHomeView: View {
                     Spacer(minLength: 6)
 
                     HStack(spacing: 3) {
-                        Text("Full Report")
+                        Text(L10n.t("Full Report"))
                             .font(.caption2.weight(.bold))
-                        Image(systemName: "chevron.right")
+                        Image(systemName: "chevron.forward")
                             .font(.system(size: 9, weight: .bold))
                     }
                     .foregroundStyle(OLEDTheme.cyanAccent)
@@ -237,21 +266,34 @@ struct CleanHomeView: View {
     // MARK: - 2. Conditional Crash-Recovery & Unfinished Batch Resume Banner
 
     private func activeWaveResumeCard(_ saved: PersistedBatchQueueState) -> some View {
-        let title = saved.scopeTitle ?? "Batch Shrink"
+        let rawTitle = saved.scopeTitle ?? "Batch Shrink"
+        let title = L10n.localizeBucketTitle(rawTitle)
         let completed = saved.completedCount
         let total = max(1, saved.totalCount)
         let resumeNumber = saved.nextResumeItemNumber
         let savedStr = saved.totalSavedBytes > 0
-            ? " • \(ByteSizeFormatter.format(saved.totalSavedBytes)) saved so far"
+            ? L10n.pick(
+                " • \(ByteSizeFormatter.format(saved.totalSavedBytes)) saved so far",
+                ar: " • تم توفير \(ByteSizeFormatter.format(saved.totalSavedBytes)) حتى الآن"
+            )
             : ""
         let statusPrefix: String = {
             switch saved.pauseReason {
             case .pausedByUser:
-                return "Paused at \(completed.formatted()) of \(total.formatted())"
+                return L10n.pick(
+                    "Paused at \(L10n.num(completed)) of \(L10n.num(total))",
+                    ar: "متوقف مؤقتاً عند \(L10n.num(completed)) من \(L10n.num(total))"
+                )
             case .pausedForOriginalsFlush:
-                return "Flush checkpoint at \(completed.formatted()) of \(total.formatted())"
+                return L10n.pick(
+                    "Flush checkpoint at \(L10n.num(completed)) of \(L10n.num(total))",
+                    ar: "نقطة حذف الأصول عند \(L10n.num(completed)) من \(L10n.num(total))"
+                )
             default:
-                return "Interrupted at \(completed.formatted()) of \(total.formatted())"
+                return L10n.pick(
+                    "Interrupted at \(L10n.num(completed)) of \(L10n.num(total))",
+                    ar: "توقف عند \(L10n.num(completed)) من \(L10n.num(total))"
+                )
             }
         }()
 
@@ -271,7 +313,10 @@ struct CleanHomeView: View {
                         .font(.subheadline.weight(.bold).monospacedDigit())
                         .foregroundStyle(.white)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("Zero completed items were lost. Continue cleanly where you left off.")
+                    Text(L10n.pick(
+                        "Zero completed items were lost. Continue cleanly where you left off.",
+                        ar: "لم يضع أي عنصر مكتمل. استكمل من نفس النقطة تماماً."
+                    ))
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.60))
                 }
@@ -289,13 +334,13 @@ struct CleanHomeView: View {
                         .background(Color.white.opacity(0.08), in: Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss unfinished batch")
+                .accessibilityLabel(L10n.pick("Dismiss unfinished batch", ar: "إغلاق الدفعة غير المكتملة"))
             }
 
             Button {
                 HapticsManager.shared.buttonTap()
                 resumedWaveLaunch = ActiveWaveLaunch(
-                    title: title,
+                    title: rawTitle,
                     assetIDs: saved.orderedAssetIDs,
                     category: saved.category,
                     targetAlbumID: saved.targetAlbumID,
@@ -309,7 +354,7 @@ struct CleanHomeView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "play.fill")
                         .font(.caption.weight(.bold))
-                    Text("Resume from #\(resumeNumber.formatted())")
+                    Text(L10n.pick("Resume from #\(L10n.num(resumeNumber))", ar: "استئناف من #\(L10n.num(resumeNumber))"))
                         .font(.subheadline.weight(.bold).monospacedDigit())
                 }
                 .foregroundStyle(.black)
@@ -330,7 +375,10 @@ struct CleanHomeView: View {
     private var indexingStatusStrip: some View {
         HStack(spacing: 9) {
             ProgressView().controlSize(.mini).tint(OLEDTheme.cyanAccent)
-            Text("Measuring library sizes (\(libraryStore.indexCompleted.formatted()) / \(libraryStore.indexTotal.formatted()))…")
+            Text(L10n.pick(
+                "Measuring library sizes (\(L10n.num(libraryStore.indexCompleted)) / \(L10n.num(libraryStore.indexTotal)))…",
+                ar: "جارٍ قياس أحجام المكتبة (\(L10n.ltr("\(L10n.num(libraryStore.indexCompleted)) / \(L10n.num(libraryStore.indexTotal))")))…"
+            ))
                 .font(.caption2.monospacedDigit().weight(.medium))
                 .foregroundStyle(.white.opacity(0.66))
                 .lineLimit(1)
@@ -374,23 +422,26 @@ struct CleanHomeView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(bucket.title)
+                            Text(L10n.localizeBucketTitle(bucket.title))
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.9)
+                                .minimumScaleFactor(0.82)
 
-                            Text("\(count.formatted()) items")
+                            Text(L10n.countItems(count))
                                 .font(.caption.monospacedDigit().weight(.medium))
                                 .foregroundStyle(.white.opacity(0.60))
 
                             if reclaim > 50_000_000 {
-                                Text("Save ~\(ByteSizeFormatter.formatGigabytes(reclaim))")
+                                Text(L10n.pick(
+                                    "Save ~\(ByteSizeFormatter.formatGigabytes(reclaim))",
+                                    ar: "وفّر ~\(ByteSizeFormatter.formatGigabytes(reclaim))"
+                                ))
                                     .font(.caption2.weight(.bold).monospacedDigit())
                                     .foregroundStyle(OLEDTheme.emeraldAccent)
                                     .lineLimit(1)
                             } else if bucket.bucketKind == .photos {
-                                Text("Excludes screenshots")
+                                Text(L10n.pick("Excludes screenshots", ar: "بدون لقطات الشاشة"))
                                     .font(.caption2)
                                     .foregroundStyle(.white.opacity(0.45))
                                     .lineLimit(1)
@@ -429,18 +480,18 @@ struct CleanHomeView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("All Media")
+                    Text(L10n.t("All Media"))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
                     let sizeText = bytes > 0 ? " • \(ByteSizeFormatter.formatGigabytes(bytes))" : ""
-                    Text("\(total.formatted()) items\(sizeText)")
+                    Text("\(L10n.countItems(total))\(sizeText)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.58))
                 }
 
                 Spacer()
 
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.white.opacity(0.32))
             }
@@ -471,18 +522,21 @@ struct CleanHomeView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("ProRAW / RAW")
+                    Text(L10n.t("ProRAW / RAW"))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
                     let sizeText = bytes > 0 ? " • \(ByteSizeFormatter.formatGigabytes(bytes))" : ""
-                    Text("\(count.formatted()) photos\(sizeText) • Huge savings")
+                    Text(L10n.pick(
+                        "\(L10n.countPhotos(count))\(sizeText) • Huge savings",
+                        ar: "\(L10n.countPhotos(count))\(sizeText) • توفير ضخم"
+                    ))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(OLEDTheme.amberAccent)
                 }
 
                 Spacer()
 
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.white.opacity(0.35))
             }
@@ -518,16 +572,22 @@ struct CleanHomeView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Trash Queue")
+                    Text(L10n.t("Trash Queue"))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
                     if hasItems {
                         let sizeStr = bytes > 0 ? " (\(ByteSizeFormatter.format(bytes)))" : ""
-                        Text("\(count.formatted()) \(count == 1 ? "item" : "items") ready to delete\(sizeStr)")
+                        Text(L10n.pick(
+                            "\(L10n.countItems(count)) ready to delete\(sizeStr)",
+                            ar: "\(L10n.countItems(count)) جاهز للحذف\(sizeStr)"
+                        ))
                             .font(.caption.monospacedDigit().weight(.semibold))
                             .foregroundStyle(OLEDTheme.coralAccent)
                     } else {
-                        Text("Empty • Swiped or shrunk originals wait here")
+                        Text(L10n.pick(
+                            "Empty • Swiped or shrunk originals wait here",
+                            ar: "فارغة • العناصر المحذوفة وأصول المضغوط تظهر هنا"
+                        ))
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.52))
                             .lineLimit(1)
@@ -537,14 +597,14 @@ struct CleanHomeView: View {
                 Spacer(minLength: 6)
 
                 if hasItems {
-                    Text("Review")
+                    Text(L10n.pick("Review", ar: "مراجعة"))
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
                         .background(OLEDTheme.coralAccent, in: Capsule())
                 } else {
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.forward")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.white.opacity(0.28))
                 }

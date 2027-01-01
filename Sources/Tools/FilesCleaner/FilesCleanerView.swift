@@ -3,12 +3,14 @@ import SwiftUI
 /// Entry view for Power Tool B: saved bookmarked folders (Downloads, On My iPhone, iCloud Drive)
 /// with native `UIDocumentPickerViewController` folder onboarding.
 struct FilesCleanerView: View {
+    @EnvironmentObject private var languageManager: AppLanguageManager
     let libraryStore: PhotoLibraryStore
 
     @State private var showFolderPicker = false
     @State private var errorMessage: String?
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             Color.black.ignoresSafeArea()
 
@@ -26,10 +28,10 @@ struct FilesCleanerView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Files & Downloads Cleaner")
+                            Text(L10n.pick("Files & Downloads Cleaner", ar: "منظف الملفات والتنزيلات"))
                                 .font(.headline)
                                 .foregroundStyle(.white)
-                            Text("Clean large PDFs, ZIPs, videos, and Downloads using Swipe Deck or Quick List with native QuickLook.")
+                            Text(L10n.pick("Clean large PDFs, ZIPs, videos, and Downloads using Swipe Deck or Quick List with native QuickLook.", ar: "نظّف ملفات PDF وZIP والفيديوهات والتنزيلات الكبيرة بالتمرير أو القائمة السريعة مع معاينة فورية."))
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.62))
                         }
@@ -46,26 +48,29 @@ struct FilesCleanerView: View {
                         HapticsManager.shared.buttonTap()
                         showFolderPicker = true
                     } label: {
-                        Label("Add Folder (Downloads, iCloud Drive…)", systemImage: "folder.badge.plus")
+                        Label(L10n.pick("Add Folder (Downloads, iCloud Drive…)", ar: "إضافة مجلد (التنزيلات، iCloud Drive…)"), systemImage: "folder.badge.plus")
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(.black)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 15)
+                            .padding(.horizontal, 12)
                             .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
                     .buttonStyle(.plain)
 
                     if libraryStore.savedFolderBookmarks.isEmpty {
                         ContentUnavailableView(
-                            "No Saved Folders",
+                            L10n.pick("No Saved Folders", ar: "لا توجد مجلدات محفوظة"),
                             systemImage: "folder",
-                            description: Text("Add your Downloads folder or any directory from On My iPhone or iCloud Drive to start cleaning.")
+                            description: Text(L10n.pick("Add your Downloads folder or any directory from On My iPhone or iCloud Drive to start cleaning.", ar: "أضف مجلد التنزيلات أو أي مجلد من «على الـ iPhone» أو iCloud Drive لبدء التنظيف."))
                         )
                         .foregroundStyle(.white)
                         .padding(.top, 24)
                     } else {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("Saved Folders")
+                            Text(L10n.pick("Saved Folders", ar: "المجلدات المحفوظة"))
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.58))
 
@@ -88,14 +93,19 @@ struct FilesCleanerView: View {
                                                 .font(.headline.weight(.semibold))
                                                 .foregroundStyle(.white)
                                                 .lineLimit(1)
-                                            Text("Added \(bookmark.dateAdded.formatted(date: .abbreviated, time: .omitted))")
+                                            Text(
+                                                L10n.pick(
+                                                    "Added \(L10n.formatDate(bookmark.dateAdded, dateStyle: .medium, timeStyle: .none))",
+                                                    ar: "أُضيف في \(L10n.formatDate(bookmark.dateAdded, dateStyle: .medium, timeStyle: .none))"
+                                                )
+                                            )
                                                 .font(.caption)
                                                 .foregroundStyle(.white.opacity(0.52))
                                         }
 
                                         Spacer()
 
-                                        Image(systemName: "chevron.right")
+                                        Image(systemName: "chevron.forward")
                                             .font(.caption.weight(.bold))
                                             .foregroundStyle(.white.opacity(0.32))
                                     }
@@ -111,7 +121,7 @@ struct FilesCleanerView: View {
                                     Button(role: .destructive) {
                                         libraryStore.removeFolderBookmark(id: bookmark.id)
                                     } label: {
-                                        Label("Remove Saved Folder", systemImage: "trash")
+                                        Label(L10n.pick("Remove Saved Folder", ar: "إزالة المجلد المحفوظ"), systemImage: "trash")
                                     }
                                 }
                             }
@@ -121,7 +131,7 @@ struct FilesCleanerView: View {
                 .padding(18)
             }
         }
-        .navigationTitle("Files Cleaner")
+        .navigationTitle(L10n.t("Files Cleaner"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -137,17 +147,18 @@ struct FilesCleanerView: View {
                 }
             )
             .ignoresSafeArea()
+            .applyAppLanguage()
         }
         .alert(
-            "Folder Access Error",
+            L10n.pick("Folder Access Error", ar: "خطأ في الوصول للمجلد"),
             isPresented: Binding(
                 get: { errorMessage != nil },
                 set: { if !$0 { errorMessage = nil } }
             )
         ) {
-            Button("OK", role: .cancel) { errorMessage = nil }
+            Button(L10n.t("OK"), role: .cancel) { errorMessage = nil }
         } message: {
-            Text(errorMessage ?? "Unable to access this folder.")
+            Text(errorMessage ?? L10n.pick("Unable to access this folder.", ar: "تعذّر الوصول إلى هذا المجلد."))
         }
     }
 }
@@ -155,6 +166,7 @@ struct FilesCleanerView: View {
 // MARK: - Opened Folder Session (Swipe Deck + Quick List + QuickLook + File Trash Queue)
 
 private struct FolderCleanerSessionView: View {
+    @EnvironmentObject private var languageManager: AppLanguageManager
     let bookmark: SavedFolderBookmark
     let libraryStore: PhotoLibraryStore
 
@@ -200,19 +212,20 @@ private struct FolderCleanerSessionView: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             Color.black.ignoresSafeArea()
 
             if isLoading {
                 VStack(spacing: 14) {
                     ProgressView().tint(.white)
-                    Text("Indexing \(bookmark.name)…")
+                    Text(L10n.pick("Indexing \(bookmark.name)…", ar: "جاري فهرسة \(bookmark.name)…"))
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.65))
                 }
             } else if let accessError {
                 ContentUnavailableView(
-                    "Folder Unavailable",
+                    L10n.pick("Folder Unavailable", ar: "المجلد غير متاح"),
                     systemImage: "folder.badge.questionmark",
                     description: Text(accessError)
                 )
@@ -223,9 +236,9 @@ private struct FolderCleanerSessionView: View {
 
                     if allFiles.isEmpty {
                         ContentUnavailableView(
-                            "Folder Is Empty",
+                            L10n.pick("Folder Is Empty", ar: "المجلد فارغ"),
                             systemImage: "doc",
-                            description: Text("No regular files were found in \(bookmark.name).")
+                            description: Text(L10n.pick("No regular files were found in \(bookmark.name).", ar: "لم يتم العثور على ملفات في \(bookmark.name)."))
                         )
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -284,29 +297,42 @@ private struct FolderCleanerSessionView: View {
             if let url = previewURL {
                 QuickLookPreviewSheet(fileURL: url)
                     .ignoresSafeArea()
+                    .applyAppLanguage()
             }
         }
         .sheet(isPresented: $showTrashSheet) {
             fileTrashQueueSheet
+                .applyAppLanguage()
         }
         .alert(
-            "Permanent Removal Required",
+            L10n.pick("Permanent Removal Required", ar: "مطلوب حذف نهائي"),
             isPresented: $showPermanentDeleteAlert
         ) {
-            Button("Permanently Delete \(pendingPermanentItems.count) Files", role: .destructive) {
+            Button(
+                L10n.pick(
+                    "Permanently Delete \(L10n.countFiles(pendingPermanentItems.count))",
+                    ar: "حذف \(L10n.countFiles(pendingPermanentItems.count)) نهائياً"
+                ),
+                role: .destructive
+            ) {
                 executePermanentFallback()
             }
-            Button("Cancel", role: .cancel) {
+            Button(L10n.t("Cancel"), role: .cancel) {
                 pendingPermanentItems = []
             }
         } message: {
-            Text("\(pendingPermanentItems.count) file(s) could not be moved to Trash on this storage provider. Permanently deleting them cannot be undone.")
+            Text(
+                L10n.pick(
+                    "\(L10n.countFiles(pendingPermanentItems.count)) could not be moved to Trash on this storage provider. Permanently deleting them cannot be undone.",
+                    ar: "تعذّر نقل \(L10n.countFiles(pendingPermanentItems.count)) إلى سلة المحذوفات على مزوّد التخزين هذا. لا يمكن التراجع عن الحذف النهائي."
+                )
+            )
         }
     }
 
     private var trashPillLabel: String {
         if trashQueueIDs.isEmpty { return "0" }
-        return "\(trashQueueIDs.count) • \(ByteSizeFormatter.format(queuedTrashBytes))"
+        return "\(L10n.num(trashQueueIDs.count)) • \(ByteSizeFormatter.format(queuedTrashBytes))"
     }
 
     // MARK: - Top Controls Bar
@@ -315,9 +341,11 @@ private struct FolderCleanerSessionView: View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(allFiles.count.formatted()) files • \(ByteSizeFormatter.format(totalFolderBytes))")
+                    Text("\(L10n.countFiles(allFiles.count)) • \(ByteSizeFormatter.format(totalFolderBytes))")
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
 
                 Spacer()
@@ -341,7 +369,7 @@ private struct FolderCleanerSessionView: View {
                         Button {
                             applySort(.randomized, forceReshuffle: true)
                         } label: {
-                            Label("Re-Shuffle Now", systemImage: "shuffle")
+                            Label(L10n.pick("Re-Shuffle Now", ar: "إعادة الخلط الآن"), systemImage: "shuffle")
                         }
                     }
                 } label: {
@@ -350,6 +378,8 @@ private struct FolderCleanerSessionView: View {
                             .font(.caption2.weight(.bold))
                         Text(sortOrder.shortTitle)
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, 10)
@@ -358,7 +388,7 @@ private struct FolderCleanerSessionView: View {
                 }
 
                 // Swipe / List Mode Toggle
-                Picker("View Mode", selection: $viewMode) {
+                Picker(L10n.pick("View Mode", ar: "طريقة العرض"), selection: $viewMode) {
                     ForEach(FileCleanerViewMode.allCases) { mode in
                         Image(systemName: mode.systemImage).tag(mode)
                     }
@@ -384,7 +414,7 @@ private struct FolderCleanerSessionView: View {
                         .font(.system(size: 44))
                         .foregroundStyle(Color(red: 0.20, green: 0.86, blue: 0.48))
 
-                    Text("All Files Reviewed!")
+                    Text(L10n.pick("All Files Reviewed!", ar: "تمت مراجعة جميع الملفات!"))
                         .font(.title3.bold())
                         .foregroundStyle(.white)
 
@@ -393,11 +423,16 @@ private struct FolderCleanerSessionView: View {
                             showTrashSheet = true
                         } label: {
                             Label(
-                                "Review Trash (\(trashQueueIDs.count) • \(ByteSizeFormatter.format(queuedTrashBytes)))",
+                                L10n.pick(
+                                    "Review Trash (\(L10n.num(trashQueueIDs.count)) • \(ByteSizeFormatter.format(queuedTrashBytes)))",
+                                    ar: "مراجعة السلة (\(L10n.num(trashQueueIDs.count)) • \(ByteSizeFormatter.format(queuedTrashBytes)))"
+                                ),
                                 systemImage: "trash.fill"
                             )
                             .font(.headline)
                             .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                             .padding(.horizontal, 22)
                             .padding(.vertical, 14)
                             .background(Color(red: 0.92, green: 0.22, blue: 0.28), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -409,7 +444,7 @@ private struct FolderCleanerSessionView: View {
                         reviewedIDs.removeAll()
                         undoStack.removeAll()
                     } label: {
-                        Text("Review Again")
+                        Text(L10n.pick("Review Again", ar: "مراجعة مرة أخرى"))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.82))
                             .padding(.horizontal, 20)
@@ -526,8 +561,9 @@ private struct FolderCleanerSessionView: View {
                             .background(Color(red: 0.12, green: 0.12, blue: 0.14), in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Preview file in QuickLook")
+                    .accessibilityLabel(L10n.pick("Preview file in QuickLook", ar: "معاينة الملف"))
                 }
+                .environment(\.layoutDirection, .leftToRight)
                 .padding(.bottom, 16)
             }
         }
@@ -577,7 +613,7 @@ private struct FolderCleanerSessionView: View {
                         if let date = item.modificationDate {
                             Text("•")
                                 .foregroundStyle(.white.opacity(0.3))
-                            Text(date.formatted(date: .abbreviated, time: .shortened))
+                            Text(L10n.formatDate(date, dateStyle: .medium, timeStyle: .short))
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.6))
                         }
@@ -587,7 +623,7 @@ private struct FolderCleanerSessionView: View {
                         Button {
                             previewURL = item.url
                         } label: {
-                            Label("QuickLook", systemImage: "eye")
+                            Label(L10n.pick("QuickLook", ar: "معاينة"), systemImage: "eye")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Color(red: 0.35, green: 0.62, blue: 1.0))
                         }
@@ -648,7 +684,7 @@ private struct FolderCleanerSessionView: View {
                                 if let date = item.modificationDate {
                                     Text("•")
                                         .foregroundStyle(.white.opacity(0.3))
-                                    Text(date.formatted(date: .abbreviated, time: .omitted))
+                                    Text(L10n.formatDate(date, dateStyle: .medium, timeStyle: .none))
                                         .font(.caption)
                                         .foregroundStyle(.white.opacity(0.55))
                                 }
@@ -703,9 +739,9 @@ private struct FolderCleanerSessionView: View {
 
                 if queuedTrashItems.isEmpty {
                     ContentUnavailableView(
-                        "File Trash Queue Empty",
+                        L10n.pick("File Trash Queue Empty", ar: "سلة محذوفات الملفات فارغة"),
                         systemImage: "trash",
-                        description: Text("Swipe left or tap Trash on any file to queue it for batch deletion.")
+                        description: Text(L10n.pick("Swipe left or tap Trash on any file to queue it for batch deletion.", ar: "اسحب لليسار أو اضغط على حذف لإضافة أي ملف إلى قائمة الحذف الجماعي."))
                     )
                     .foregroundStyle(.white)
                 } else {
@@ -728,7 +764,7 @@ private struct FolderCleanerSessionView: View {
                                             .foregroundStyle(.white.opacity(0.65))
                                     }
                                     Spacer()
-                                    Button("Keep") {
+                                    Button(L10n.t("Keep")) {
                                         HapticsManager.shared.buttonTap()
                                         trashQueueIDs.remove(item.id)
                                     }
@@ -759,22 +795,29 @@ private struct FolderCleanerSessionView: View {
                                     let count = queuedTrashItems.count
                                     Text(
                                         isDeleting
-                                            ? "Deleting…"
-                                            : "Delete \(count) \(count == 1 ? "File" : "Files") • Free \(ByteSizeFormatter.format(queuedTrashBytes))"
+                                            ? L10n.t("Deleting…")
+                                            : L10n.pick(
+                                                "Delete \(L10n.countFiles(count)) • Free \(ByteSizeFormatter.format(queuedTrashBytes))",
+                                                ar: "حذف \(L10n.countFiles(count)) • توفير \(ByteSizeFormatter.format(queuedTrashBytes))"
+                                            )
                                     )
                                     .font(.headline.weight(.bold).monospacedDigit())
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                                 }
                                 .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 16)
+                                .padding(.horizontal, 12)
                                 .background(Color(red: 0.92, green: 0.22, blue: 0.28), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                             }
                             .buttonStyle(.plain)
                             .disabled(isDeleting)
 
-                            Text("Attempts to move files to Files Recently Deleted first.")
+                            Text(L10n.pick("Attempts to move files to Files Recently Deleted first.", ar: "يحاول نقل الملفات إلى «المحذوفة مؤخراً» في تطبيق الملفات أولاً."))
                                 .font(.caption2)
                                 .foregroundStyle(.white.opacity(0.5))
+                                .multilineTextAlignment(.center)
                         }
                         .padding(.horizontal, 16)
                         .padding(.top, 12)
@@ -783,13 +826,13 @@ private struct FolderCleanerSessionView: View {
                     }
                 }
             }
-            .navigationTitle("File Trash Queue")
+            .navigationTitle(L10n.pick("File Trash Queue", ar: "سلة محذوفات الملفات"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { showTrashSheet = false }
+                    Button(L10n.t("Done")) { showTrashSheet = false }
                         .fontWeight(.semibold)
                         .foregroundStyle(.white)
                 }
@@ -894,7 +937,10 @@ private struct FolderCleanerSessionView: View {
                 applyDeletedFiles(ids: report.deletedIDs, freedBytes: report.freedBytes)
                 HapticsManager.shared.deletionSucceeded()
                 libraryStore.showDeletionBanner(
-                    "Cleaned \(report.deletedIDs.count) \(report.deletedIDs.count == 1 ? "file" : "files") (\(ByteSizeFormatter.format(report.freedBytes)) freed)."
+                    L10n.pick(
+                        "Cleaned \(L10n.countFiles(report.deletedIDs.count)) (\(ByteSizeFormatter.format(report.freedBytes)) freed).",
+                        ar: "تم حذف \(L10n.countFiles(report.deletedIDs.count)) (تم توفير \(ByteSizeFormatter.format(report.freedBytes)))."
+                    )
                 )
             }
 
@@ -920,13 +966,23 @@ private struct FolderCleanerSessionView: View {
             if !result.deletedIDs.isEmpty {
                 applyDeletedFiles(ids: result.deletedIDs, freedBytes: result.freedBytes)
                 HapticsManager.shared.deletionSucceeded()
-                let suffix = result.failedCount > 0 ? " (\(result.failedCount) could not be deleted)" : ""
+                let suffix = result.failedCount > 0
+                    ? L10n.pick(" (\(L10n.num(result.failedCount)) could not be deleted)", ar: " (تعذّر حذف \(L10n.num(result.failedCount)))")
+                    : ""
                 libraryStore.showDeletionBanner(
-                    "Permanently deleted \(result.deletedIDs.count) \(result.deletedIDs.count == 1 ? "file" : "files") (\(ByteSizeFormatter.format(result.freedBytes)) freed)\(suffix)."
+                    L10n.pick(
+                        "Permanently deleted \(L10n.countFiles(result.deletedIDs.count)) (\(ByteSizeFormatter.format(result.freedBytes)) freed)\(suffix).",
+                        ar: "تم حذف \(L10n.countFiles(result.deletedIDs.count)) نهائياً (تم توفير \(ByteSizeFormatter.format(result.freedBytes)))\(suffix)."
+                    )
                 )
             } else if result.failedCount > 0 {
                 HapticsManager.shared.deletionFailed()
-                libraryStore.showDeletionBanner("Could not delete \(result.failedCount) file(s). Check folder permissions in Files.")
+                libraryStore.showDeletionBanner(
+                    L10n.pick(
+                        "Could not delete \(L10n.countFiles(result.failedCount)). Check folder permissions in Files.",
+                        ar: "تعذّر حذف \(L10n.countFiles(result.failedCount)). تحقق من أذونات المجلد في تطبيق الملفات."
+                    )
+                )
             }
         }
     }

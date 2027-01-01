@@ -192,11 +192,12 @@ struct AssetMetadataRecord: Codable, Hashable, Sendable {
     }
 
     static func formatBloatRate(_ mbPerMin: Double) -> String {
-        guard mbPerMin.isFinite && mbPerMin > 0 else { return "0 MB/min" }
+        let unit = L10n.isArabic ? "MB/دقيقة" : "MB/min"
+        guard mbPerMin.isFinite && mbPerMin > 0 else { return L10n.ltr("0 \(unit)") }
         if mbPerMin >= 10 {
-            return "\(Int(mbPerMin.rounded())) MB/min"
+            return L10n.ltr("\(Int(mbPerMin.rounded())) \(unit)")
         }
-        return String(format: "%.1f MB/min", mbPerMin)
+        return L10n.ltr("\(L10n.decimal(mbPerMin, places: 1)) \(unit)")
     }
 
     /// Priority score for "Biggest Savings First" wave & grid sorting (ProRAW, Screen Recordings, 4K60, PNGs first).
@@ -213,19 +214,22 @@ struct AssetMetadataRecord: Codable, Hashable, Sendable {
     }
 
     var resolutionTag: String {
-        if isScreenRecording { return "Rec • \(shortEdge >= 1000 ? "HD" : "\(shortEdge)p")" }
+        if isScreenRecording {
+            let recLabel = L10n.pick("Rec", ar: "تسجيل")
+            return "\(recLabel) • \(shortEdge >= 1000 ? "HD" : "\(shortEdge)p")"
+        }
         if isVideo {
             if is4K { return isHighFPS ? "4K 60" : "4K" }
             if is2K { return "2K" }
             if is1080p { return isHighFPS ? "1080p 60" : "1080p" }
             if shortEdge >= 700 { return "720p" }
-            return shortEdge > 0 ? "\(shortEdge)p" : "Video"
+            return shortEdge > 0 ? "\(shortEdge)p" : L10n.t("Video")
         }
         if isRAW { return megapixels > 0 ? "RAW • \(megapixels)MP" : "RAW" }
-        if isScreenshot { return "Screenshot" }
+        if isScreenshot { return L10n.t("Screenshot") }
         if isPNG { return "PNG" }
         if megapixels > 0 { return "\(megapixels)MP" }
-        return "Photo"
+        return L10n.t("Photo")
     }
 }
 

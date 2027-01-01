@@ -9,17 +9,17 @@ private enum BucketFolderSortMode: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .smartDefault: return "Default"
-        case .largest: return "Largest"
-        case .bloatRate: return "Bloat Rate (MB/min)"
+        case .smartDefault: return L10n.pick("Default", ar: "الافتراضي")
+        case .largest: return L10n.t("Largest")
+        case .bloatRate: return L10n.t("Bloat Rate (MB/min)")
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .smartDefault: return "Default"
-        case .largest: return "Largest"
-        case .bloatRate: return "MB/min"
+        case .smartDefault: return L10n.pick("Default", ar: "الافتراضي")
+        case .largest: return L10n.t("Largest")
+        case .bloatRate: return L10n.isArabic ? "MB/دقيقة" : "MB/min"
         }
     }
 }
@@ -38,6 +38,7 @@ struct BucketDetailView: View {
     let libraryStore: PhotoLibraryStore
     var isEmbedded: Bool = false
 
+    @EnvironmentObject private var languageManager: AppLanguageManager
     @State private var telemetry: BucketTelemetry = .empty
     @State private var resolvedAssetIDs: [String] = []
     @State private var segregation: BucketSegregationSnapshot = .empty
@@ -89,27 +90,31 @@ struct BucketDetailView: View {
     }
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             OLEDTheme.canvas.ignoresSafeArea()
 
             if isLoading && telemetry.totalItems == 0 {
                 VStack(spacing: 14) {
                     ProgressView().tint(bucket.accentColor)
-                    Text("Loading \(bucket.title)…")
+                    Text(L10n.pick("Loading \(bucket.displayTitle)…", ar: "جارٍ تحميل \(bucket.displayTitle)…"))
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.65))
                 }
             } else if telemetry.totalItems == 0 {
                 ContentUnavailableView(
-                    "Nothing in \(bucket.title)",
+                    L10n.pick("Nothing in \(bucket.displayTitle)", ar: "لا توجد عناصر في \(bucket.displayTitle)"),
                     systemImage: bucket.icon,
-                    description: Text("There are no photos or videos in this folder right now.")
+                    description: Text(L10n.pick(
+                        "There are no photos or videos in this folder right now.",
+                        ar: "لا توجد صور أو فيديوهات في هذا المجلد حالياً."
+                    ))
                 )
                 .foregroundStyle(.white)
             } else {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 20) {
-                        if let breadcrumb = bucket.breadcrumb {
+                        if let breadcrumb = bucket.displayBreadcrumb {
                             Text(breadcrumb)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.55))
@@ -133,7 +138,7 @@ struct BucketDetailView: View {
                 }
             }
         }
-        .navigationTitle(isEmbedded ? "Saved & Downloaded" : bucket.title)
+        .navigationTitle(isEmbedded ? L10n.t("Saved & Downloaded") : bucket.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -146,7 +151,7 @@ struct BucketDetailView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "trash.fill")
                             .font(.caption2.weight(.bold))
-                        Text("\(libraryStore.trashCount)")
+                        Text(L10n.num(libraryStore.trashCount))
                             .font(.caption.weight(.bold).monospacedDigit())
                     }
                     .foregroundStyle(libraryStore.trashCount > 0 ? .white : .white.opacity(0.60))
@@ -164,6 +169,7 @@ struct BucketDetailView: View {
             Task { await loadBucketSnapshot(forceRefresh: true) }
         }) {
             TrashReviewSheet(libraryStore: libraryStore)
+                .applyAppLanguage()
         }
         .sheet(isPresented: $showShrinkHubSheet) {
             ShrinkHubSheet(
@@ -175,6 +181,7 @@ struct BucketDetailView: View {
                     Task { await loadBucketSnapshot(forceRefresh: true) }
                 }
             )
+            .applyAppLanguage()
         }
         // Keyed strictly on bucket.id so background indexing ticks NEVER cancel or restart loading!
         .task(id: bucket.id) {
@@ -201,7 +208,7 @@ struct BucketDetailView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        Text("\(telemetry.totalItems.formatted()) \(noun)")
+                        Text("\(L10n.num(telemetry.totalItems)) \(noun)")
                             .font(.headline.weight(.bold).monospacedDigit())
                             .foregroundStyle(.white)
                         if telemetry.totalBytes > 0 {
@@ -217,7 +224,10 @@ struct BucketDetailView: View {
 
                     if telemetry.estimatedReclaimableBytes > 50_000_000 {
                         Label(
-                            "~\(ByteSizeFormatter.formatGigabytes(telemetry.estimatedReclaimableBytes)) can likely be saved",
+                            L10n.pick(
+                                "~\(ByteSizeFormatter.formatGigabytes(telemetry.estimatedReclaimableBytes)) can likely be saved",
+                                ar: "يمكن توفير ~\(ByteSizeFormatter.formatGigabytes(telemetry.estimatedReclaimableBytes)) تقريباً"
+                            ),
                             systemImage: "sparkles"
                         )
                         .font(.subheadline.weight(.semibold).monospacedDigit())
@@ -225,12 +235,15 @@ struct BucketDetailView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                     } else if libraryStore.isIndexingLibrary && telemetry.totalBytes == 0 {
-                        Text("Calculating sizes in background…")
+                        Text(L10n.pick("Calculating sizes in background…", ar: "جارٍ حساب الأحجام في الخلفية…"))
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.55))
                     }
 
-                    Text("\(telemetry.shrunkCount.formatted()) already shrunk • \(reviewedPct)% reviewed")
+                    Text(L10n.pick(
+                        "\(L10n.num(telemetry.shrunkCount)) already shrunk • \(reviewedPct)% reviewed",
+                        ar: "\(L10n.num(telemetry.shrunkCount)) مضغوط مسبقاً • \(reviewedPct)% تمت مراجعتها"
+                    ))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.52))
                 }
@@ -260,11 +273,14 @@ struct BucketDetailView: View {
                         .font(.body.weight(.bold))
                     Text(primaryShrinkTitle)
                         .font(.headline.weight(.bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                     Spacer()
-                    Text("Quick or Waves")
+                    Text(L10n.pick("Quick or Waves", ar: "سريع أو دفعات"))
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.black.opacity(0.70))
-                    Image(systemName: "chevron.right")
+                        .lineLimit(1)
+                    Image(systemName: "chevron.forward")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.black.opacity(0.70))
                 }
@@ -289,11 +305,11 @@ struct BucketDetailView: View {
                         Image(systemName: "hand.draw.fill")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(bucket.accentColor)
-                        Text("Swipe to Clean")
+                        Text(L10n.pick("Swipe to Clean", ar: "تنظيف بالسحب"))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.85)
+                            .minimumScaleFactor(0.80)
                     }
                     .frame(maxWidth: .infinity, minHeight: 48)
                     .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
@@ -306,11 +322,11 @@ struct BucketDetailView: View {
                         Image(systemName: "square.grid.3x3.fill")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(OLEDTheme.violetAccent)
-                        Text("Select in Grid")
+                        Text(L10n.pick("Select in Grid", ar: "تحديد من الشبكة"))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.85)
+                            .minimumScaleFactor(0.80)
                     }
                     .frame(maxWidth: .infinity, minHeight: 48)
                     .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
@@ -326,7 +342,7 @@ struct BucketDetailView: View {
     private var breakDownFurtherSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Text("Break Down Further")
+                Text(L10n.pick("Break Down Further", ar: "تقسيم المجلد أكثر"))
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.white)
                 Spacer()
@@ -360,7 +376,7 @@ struct BucketDetailView: View {
                     )
                 }
 
-                Text("\(displayedFolders.count)")
+                Text(L10n.num(displayedFolders.count))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.48))
             }
@@ -431,13 +447,13 @@ struct BucketDetailView: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(folder.bucket.title)
+                Text(folder.bucket.displayTitle)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
 
                 HStack(spacing: 6) {
-                    Text("\(folder.itemCount.formatted()) items")
+                    Text(L10n.countItems(folder.itemCount))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.60))
 
@@ -458,7 +474,10 @@ struct BucketDetailView: View {
                     } else if folder.estimatedReclaimableBytes >= 2_000_000 {
                         Text("•")
                             .foregroundStyle(.white.opacity(0.28))
-                        Text("~\(ByteSizeFormatter.format(folder.estimatedReclaimableBytes)) save")
+                        Text(L10n.pick(
+                            "~\(ByteSizeFormatter.format(folder.estimatedReclaimableBytes)) save",
+                            ar: "وفر ~\(ByteSizeFormatter.format(folder.estimatedReclaimableBytes))"
+                        ))
                             .font(.caption2.monospacedDigit().weight(.bold))
                             .foregroundStyle(OLEDTheme.emeraldAccent)
                     }
@@ -473,7 +492,7 @@ struct BucketDetailView: View {
                 SniperMiniThumbnail(assetID: coverID, side: 36, cornerRadius: 8)
             }
 
-            Image(systemName: "chevron.right")
+            Image(systemName: "chevron.forward")
                 .font(.caption.weight(.bold))
                 .foregroundStyle(.white.opacity(0.30))
         }

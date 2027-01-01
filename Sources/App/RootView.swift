@@ -7,6 +7,7 @@ struct RootView: View {
     let libraryStore: PhotoLibraryStore
 
     @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var languageManager: AppLanguageManager
 
     var body: some View {
         ZStack(alignment: .top) {

@@ -9,9 +9,9 @@ private enum EditedOriginalsFilter: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .all: return "All"
-        case .videos: return "Videos"
-        case .photos: return "Photos"
+        case .all: return L10n.t("All")
+        case .videos: return L10n.pick("Videos", ar: "الفيديوهات")
+        case .photos: return L10n.pick("Photos", ar: "الصور")
         }
     }
 }
@@ -22,6 +22,8 @@ private enum EditedOriginalsFilter: String, CaseIterable, Identifiable {
 /// and queues the bloated original bundle to Trash without ever double-counting savings.
 struct EditedOriginalsView: View {
     let libraryStore: PhotoLibraryStore
+
+    @EnvironmentObject private var languageManager: AppLanguageManager
 
     @State private var allItems: [EditedOriginalItem] = []
     @State private var selectedFilter: EditedOriginalsFilter = .all
@@ -68,6 +70,7 @@ struct EditedOriginalsView: View {
     private var photoCount: Int { allItems.filter { $0.kind == .photo }.count }
 
     var body: some View {
+        let _ = languageManager.language
         ZStack {
             OLEDTheme.canvas.ignoresSafeArea()
 
@@ -92,7 +95,10 @@ struct EditedOriginalsView: View {
                             filterAndSelectBar
 
                             if filteredItems.isEmpty {
-                                Text("No edited \(selectedFilter.title.lowercased()) found with removable original bloat.")
+                                Text(L10n.pick(
+                                    "No edited \(selectedFilter.title.lowercased()) found with removable original bloat.",
+                                    ar: "لا توجد عناصر معدّلة في «\(selectedFilter.title)» تحتوي على نسخ أصلية ضخمة."
+                                ))
                                     .font(.subheadline)
                                     .foregroundStyle(.white.opacity(0.6))
                                     .frame(maxWidth: .infinity, alignment: .center)
@@ -117,7 +123,7 @@ struct EditedOriginalsView: View {
                 }
             }
         }
-        .navigationTitle("Flatten Edited Originals")
+        .navigationTitle(L10n.t("Flatten Edited Originals"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -130,7 +136,7 @@ struct EditedOriginalsView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "trash.fill")
                             .font(.caption2.weight(.bold))
-                        Text("\(libraryStore.trashCount)")
+                        Text(L10n.num(libraryStore.trashCount))
                             .font(.caption.weight(.bold).monospacedDigit())
                     }
                     .foregroundStyle(libraryStore.trashCount > 0 ? .white : .white.opacity(0.60))
@@ -152,10 +158,12 @@ struct EditedOriginalsView: View {
         ) {
             if let asset = previewAsset {
                 MediaXRayInspectorView(asset: asset, libraryStore: libraryStore)
+                    .applyAppLanguage()
             }
         }
         .sheet(isPresented: $showTrashSheet) {
             TrashReviewSheet(libraryStore: libraryStore)
+                .applyAppLanguage()
         }
         .task {
             await runScan()
@@ -171,11 +179,14 @@ struct EditedOriginalsView: View {
     private var scanningView: some View {
         VStack(spacing: 14) {
             ProgressView().tint(OLEDTheme.emeraldAccent)
-            Text("Scanning edited originals…")
+            Text(L10n.pick("Scanning edited originals…", ar: "جارٍ فحص النسخ المعدّلة…"))
                 .font(.headline)
                 .foregroundStyle(.white)
             if scanTotal > 0 {
-                Text("\(scanCompleted.formatted()) / \(scanTotal.formatted()) items inspected")
+                Text(L10n.pick(
+                    "\(L10n.num(scanCompleted)) / \(L10n.num(scanTotal)) items inspected",
+                    ar: "تم فحص \(L10n.num(scanCompleted)) / \(L10n.num(scanTotal))"
+                ))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.6))
                 ProgressView(value: min(1.0, Double(scanCompleted) / Double(max(1, scanTotal))))
@@ -189,9 +200,12 @@ struct EditedOriginalsView: View {
     private var emptyStateView: some View {
         VStack(spacing: 18) {
             ContentUnavailableView(
-                "No Bloated Edited Originals",
+                L10n.pick("No Bloated Edited Originals", ar: "لا توجد نسخ أصلية معدّلة ضخمة"),
                 systemImage: "checkmark.seal.fill",
-                description: Text("None of your edited photos or videos are holding significantly larger unedited original files right now.")
+                description: Text(L10n.pick(
+                    "None of your edited photos or videos are holding significantly larger unedited original files right now.",
+                    ar: "لا توجد حالياً صور أو فيديوهات معدّلة تحتفظ بملفات أصلية أكبر حجماً."
+                ))
             )
             .foregroundStyle(.white)
 
@@ -204,7 +218,7 @@ struct EditedOriginalsView: View {
                 HapticsManager.shared.buttonTap()
                 Task { await runScan() }
             } label: {
-                Label("Rescan Library", systemImage: "arrow.clockwise")
+                Label(L10n.pick("Rescan Library", ar: "إعادة الفحص"), systemImage: "arrow.clockwise")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.black)
                     .padding(.horizontal, 20)
@@ -221,14 +235,17 @@ struct EditedOriginalsView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("RECLAIMABLE FROM EDITED ORIGINALS")
+                    Text(L10n.pick("RECLAIMABLE FROM EDITED ORIGINALS", ar: "المساحة القابلة للاسترجاع من النسخ المعدّلة"))
                         .font(.system(size: 10, weight: .bold))
-                        .tracking(0.8)
+                        .tracking(L10n.isArabic ? 0 : 0.8)
                         .foregroundStyle(OLEDTheme.emeraldAccent)
                     Text(ByteSizeFormatter.formatGigabytes(totalReclaimableBytes))
                         .font(.system(size: 30, weight: .heavy, design: .rounded).monospacedDigit())
                         .foregroundStyle(.white)
-                    Text("\(allItems.count.formatted()) edited items • \(videoCount.formatted()) videos • \(photoCount.formatted()) photos")
+                    Text(L10n.pick(
+                        "\(L10n.num(allItems.count)) edited items • \(L10n.countVideos(videoCount)) • \(L10n.countPhotos(photoCount))",
+                        ar: "\(L10n.num(allItems.count)) عنصر معدّل • \(L10n.countVideos(videoCount)) • \(L10n.countPhotos(photoCount))"
+                    ))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.62))
                 }
@@ -245,7 +262,10 @@ struct EditedOriginalsView: View {
                 }
             }
 
-            Text("Exports your exact edited result losslessly (video passthrough, zero re-encode), keeps date, GPS, favorites & albums, and sends the oversized original to Trash.")
+            Text(L10n.pick(
+                "Exports your exact edited result losslessly (video passthrough, zero re-encode), keeps date, GPS, favorites & albums, and sends the oversized original to Trash.",
+                ar: "يحفظ نتيجتك المعدّلة بجودة كاملة دون إعادة ترميز، مع الإبقاء على التاريخ والموقع والمفضلة والألبومات، ونقل الأصل الضخم إلى سلة المحذوفات."
+            ))
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.64))
                 .fixedSize(horizontal: false, vertical: true)
@@ -274,7 +294,10 @@ struct EditedOriginalsView: View {
                     HapticsManager.shared.buttonTap()
                     showTrashSheet = true
                 } label: {
-                    Label("Review & Flush Trash (\(libraryStore.trashCount))", systemImage: "trash.fill")
+                    Label(
+                        L10n.pick("Review & Flush Trash (\(L10n.num(libraryStore.trashCount)))", ar: "مراجعة سلة المحذوفات (\(L10n.num(libraryStore.trashCount)))"),
+                        systemImage: "trash.fill"
+                    )
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 12)
@@ -298,15 +321,18 @@ struct EditedOriginalsView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Flattening Edited Originals…")
+                    Text(L10n.pick("Flattening Edited Originals…", ar: "جارٍ تنظيف النسخ المعدّلة…"))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
-                    Text("\(flattenProcessed.formatted()) of \(flattenTotal.formatted()) • Saved \(ByteSizeFormatter.format(flattenNetSavedBytes))")
+                    Text(L10n.pick(
+                        "\(L10n.num(flattenProcessed)) of \(L10n.num(flattenTotal)) • Saved \(ByteSizeFormatter.format(flattenNetSavedBytes))",
+                        ar: "\(L10n.num(flattenProcessed)) من \(L10n.num(flattenTotal)) • تم توفير \(ByteSizeFormatter.format(flattenNetSavedBytes))"
+                    ))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(OLEDTheme.emeraldAccent)
                 }
                 Spacer()
-                Button("Cancel") {
+                Button(L10n.t("Cancel")) {
                     HapticsManager.shared.buttonTap()
                     activeTask?.cancel()
                 }
@@ -344,8 +370,10 @@ struct EditedOriginalsView: View {
                     HapticsManager.shared.buttonTap()
                     selectedFilter = filter
                 } label: {
-                    Text("\(filter.title) (\(count))")
+                    Text("\(filter.title) (\(L10n.num(count)))")
                         .font(.caption.weight(.bold).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
                         .foregroundStyle(isSelected ? .black : .white.opacity(0.85))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
@@ -361,7 +389,7 @@ struct EditedOriginalsView: View {
 
             if !filteredItems.isEmpty && !isFlattening {
                 let allVisibleSelected = filteredItems.allSatisfy { selectedIDs.contains($0.assetID) }
-                Button(allVisibleSelected ? "Clear" : "Select All") {
+                Button(allVisibleSelected ? L10n.pick("Clear", ar: "إلغاء") : L10n.t("Select All")) {
                     HapticsManager.shared.buttonTap()
                     if allVisibleSelected {
                         for item in filteredItems { selectedIDs.remove(item.assetID) }
@@ -414,14 +442,14 @@ struct EditedOriginalsView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text("\(ByteSizeFormatter.format(item.totalOriginalAssetBytes)) → \(ByteSizeFormatter.format(item.renderedEditBytes))")
+                    Text(L10n.sizeArrow(before: item.totalOriginalAssetBytes, after: item.renderedEditBytes))
                         .font(.subheadline.weight(.bold).monospacedDigit())
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                 }
 
-                Text("Save \(ByteSizeFormatter.format(item.estimatedSavingsBytes))")
+                Text(L10n.pick("Save \(ByteSizeFormatter.format(item.estimatedSavingsBytes))", ar: "توفير \(ByteSizeFormatter.format(item.estimatedSavingsBytes))"))
                     .font(.caption.weight(.heavy).monospacedDigit())
                     .foregroundStyle(OLEDTheme.emeraldAccent)
 
@@ -451,7 +479,7 @@ struct EditedOriginalsView: View {
                     .background(Color.white.opacity(0.08), in: Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Preview edited item")
+            .accessibilityLabel(L10n.pick("Preview edited item", ar: "معاينة العنصر المعدّل"))
         }
         .padding(12)
         .background(
@@ -468,11 +496,11 @@ struct EditedOriginalsView: View {
         VStack(spacing: 8) {
             if !selectedVisibleItems.isEmpty {
                 HStack {
-                    Text("\(selectedVisibleItems.count.formatted()) selected")
+                    Text(L10n.pick("\(L10n.num(selectedVisibleItems.count)) selected", ar: "تم تحديد \(L10n.num(selectedVisibleItems.count))"))
                         .font(.caption.weight(.bold).monospacedDigit())
                         .foregroundStyle(.white)
                     Spacer()
-                    Text("Save ~\(ByteSizeFormatter.format(selectedSavingsBytes))")
+                    Text(L10n.pick("Save ~\(ByteSizeFormatter.format(selectedSavingsBytes))", ar: "توفير ~\(ByteSizeFormatter.format(selectedSavingsBytes))"))
                         .font(.caption.weight(.bold).monospacedDigit())
                         .foregroundStyle(OLEDTheme.emeraldAccent)
                 }
@@ -482,8 +510,14 @@ struct EditedOriginalsView: View {
                 Button {
                     startFlatten(items: selectedVisibleItems)
                 } label: {
-                    Text(selectedVisibleItems.isEmpty ? "Flatten Selected" : "Flatten Selected (\(selectedVisibleItems.count))")
+                    Text(
+                        selectedVisibleItems.isEmpty
+                            ? L10n.pick("Flatten Selected", ar: "تنظيف المحدد")
+                            : L10n.pick("Flatten Selected (\(L10n.num(selectedVisibleItems.count)))", ar: "تنظيف المحدد (\(L10n.num(selectedVisibleItems.count)))")
+                    )
                         .font(.subheadline.weight(.bold).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
                         .foregroundStyle(selectedVisibleItems.isEmpty ? .white.opacity(0.42) : .black)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
@@ -498,8 +532,10 @@ struct EditedOriginalsView: View {
                 Button {
                     startFlatten(items: filteredItems)
                 } label: {
-                    Text("Flatten All (\(filteredItems.count))")
+                    Text(L10n.pick("Flatten All (\(L10n.num(filteredItems.count)))", ar: "تنظيف الكل (\(L10n.num(filteredItems.count)))"))
                         .font(.subheadline.weight(.bold).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
                         .foregroundStyle(.black)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
@@ -585,11 +621,16 @@ struct EditedOriginalsView: View {
                 }
 
                 if flattenSucceeded > 0 {
-                    let noun = flattenSucceeded == 1 ? "item" : "items"
-                    completionSummary = "Flattened \(flattenSucceeded) \(noun) • Reclaimed \(ByteSizeFormatter.format(flattenNetSavedBytes)) net. Bloated originals are queued in Trash."
+                    completionSummary = L10n.pick(
+                        "Flattened \(L10n.countItems(flattenSucceeded)) • Reclaimed \(ByteSizeFormatter.format(flattenNetSavedBytes)) net. Bloated originals are queued in Trash.",
+                        ar: "تم تنظيف \(L10n.countItems(flattenSucceeded)) • تم توفير \(ByteSizeFormatter.format(flattenNetSavedBytes)). نُقلت الأصول الضخمة إلى سلة المحذوفات."
+                    )
                     HapticsManager.shared.celebrationSequence()
                 } else if flattenSkipped > 0 || flattenFailed > 0 {
-                    completionSummary = "No items saved space (\(flattenSkipped) skipped, \(flattenFailed) failed)."
+                    completionSummary = L10n.pick(
+                        "No items saved space (\(L10n.num(flattenSkipped)) skipped, \(L10n.num(flattenFailed)) failed).",
+                        ar: "لم يوفّر أي عنصر مساحة (\(L10n.num(flattenSkipped)) متخطّى، \(L10n.num(flattenFailed)) فشل)."
+                    )
                 }
 
                 isFlattening = false
