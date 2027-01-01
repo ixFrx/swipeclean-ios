@@ -88,7 +88,8 @@ final class AppLanguageManager: ObservableObject {
         didSet {
             guard oldValue != language else { return }
             UserDefaults.standard.set(language.rawValue, forKey: Self.userDefaultsKey)
-            Self.cachedLanguageLock.withLock { $0 = language }
+            let currentLanguage = language
+            Self.cachedLanguageLock.withLock { $0 = currentLanguage }
             BatchNotificationManager.shared.refreshLocalizedCategories()
             NotificationCenter.default.post(name: .appLanguageDidChange, object: language)
         }

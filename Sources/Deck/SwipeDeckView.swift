@@ -1615,6 +1615,7 @@ private struct VideoPlaybackGestureOverlay: UIViewRepresentable {
 }
 
 struct InlineVideoPlayerView: View {
+    @EnvironmentObject private var languageManager: AppLanguageManager
     let asset: PHAsset
     let posterImage: UIImage?
     let containerSize: CGSize
@@ -1923,6 +1924,7 @@ struct InlineVideoPlayerView: View {
 // MARK: - Zoomable Still Photo View
 
 struct ZoomablePhotoView: View {
+    @EnvironmentObject private var languageManager: AppLanguageManager
     let asset: PHAsset
     let baseImage: UIImage?
     let containerSize: CGSize
