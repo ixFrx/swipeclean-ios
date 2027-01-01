@@ -21,7 +21,7 @@ private enum StaticVideoTabFilter: String, CaseIterable, Identifiable, Sendable 
 /// RADAR 2: **Static-Background Video Radar**.
 /// Instant-decision review UI displaying 3-Frame Inner-Body Filmstrips (`20% • 40% • 80%`),
 /// stillness %, match style, duration, and file size sorted Largest File First — tap any row
-/// for full video + audio preview. NEVER auto-deletes: only **Keep Safe** or **Queue to Trash (Manual)**.
+/// for full video + audio preview. NEVER auto-deletes: only **Keep Safe**, **Shrink**, or **Queue to Trash (Manual)**.
 @MainActor
 struct StaticVideoRadarView: View {
     let libraryStore: PhotoLibraryStore
@@ -55,6 +55,9 @@ struct StaticVideoRadarView: View {
     @State private var activeScanID = UUID()
     @State private var activeStopToken: RadarStopToken?
     @State private var previewContext: RadarPreviewContext?
+    @State private var videoAssetToShrink: PHAsset?
+    @State private var activeDirectShrinkAssetID: String?
+    @State private var directShrinkQueuedOriginalIDs: Set<String> = []
     @State private var showTrashSheet = false
     @State private var showProtectedSheet = false
     @State private var errorMessage: String?
@@ -140,31 +143,73 @@ struct StaticVideoRadarView: View {
         .onAppear { updateScopePreview() }
         .onChange(of: yearFilter) { _, _ in updateScopePreview() }
         .onChange(of: minDuration) { _, _ in updateScopePreview() }
+        .onChange(of: libraryStore.shrunkOriginalsRevision) { _, _ in
+            pruneShrunkVideosFromActiveList()
+        }
         .onDisappear {
             activeScanID = UUID()
             scanTask?.cancel()
             scanTask = nil
         }
         .sheet(item: $previewContext) { ctx in
-            RadarAssetPreviewSheet(
+            StaticVideoPreviewSheet(
                 context: ctx,
                 libraryStore: libraryStore,
                 onKeepSafe: { assetID in
                     keepSafeAssets([assetID])
+                },
+                onVideoShrunk: { assetID, queuedOriginalToTrash in
+                    markVideoShrunkFromRadar(
+                        assetID,
+                        queuedOriginalToTrash: queuedOriginalToTrash,
+                        showBanner: true
+                    )
                 },
                 onQueueToTrash: { assetID in
                     queueAssetsToManualTrash([assetID])
                 }
             )
             .applyAppLanguage()
+            .environmentObject(languageManager)
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { videoAssetToShrink != nil },
+                set: { if !$0 { videoAssetToShrink = nil } }
+            ),
+            onDismiss: {
+                if let finishedID = activeDirectShrinkAssetID {
+                    activeDirectShrinkAssetID = nil
+                    reconcileDirectShrinkDismiss(assetID: finishedID)
+                }
+            }
+        ) {
+            if let videoAsset = videoAssetToShrink {
+                let assetID = videoAsset.localIdentifier
+                VideoCompressSheet(
+                    asset: videoAsset,
+                    libraryStore: libraryStore
+                ) {
+                    directShrinkQueuedOriginalIDs.insert(assetID)
+                    markVideoShrunkFromRadar(
+                        assetID,
+                        queuedOriginalToTrash: true,
+                        showBanner: false
+                    )
+                }
+                .applyAppLanguage()
+                .environmentObject(languageManager)
+            }
         }
         .sheet(isPresented: $showTrashSheet) {
             TrashReviewSheet(libraryStore: libraryStore)
                 .applyAppLanguage()
+                .environmentObject(languageManager)
         }
         .sheet(isPresented: $showProtectedSheet) {
             ProtectedItemsSheet(libraryStore: libraryStore)
                 .applyAppLanguage()
+                .environmentObject(languageManager)
         }
         .alert(
             L10n.t("Scan Error"),
@@ -562,8 +607,8 @@ struct StaticVideoRadarView: View {
                     Text(
                         L10n.f(
                             "Found %@ static • %@",
-                            L10n.num(scanProgress.foundCount),
-                            ByteSizeFormatter.format(scanProgress.foundBytes)
+                            L10n.num(allItems.count),
+                            ByteSizeFormatter.format(totalFoundBytes)
                         )
                     )
                         .font(.caption.weight(.semibold).monospacedDigit())
@@ -692,8 +737,8 @@ struct StaticVideoRadarView: View {
         let accent = Color(hex: item.kind.accentHex)
 
         return VStack(alignment: .leading, spacing: 10) {
-            // Top bar: Checkbox + Category/Confidence Badges + Telemetry + Quick Keep Safe / Trash
-            HStack(spacing: 10) {
+            // Top bar: Checkbox + Category/Confidence Badges + Telemetry + Quick Keep Safe / Shrink / Trash
+            HStack(spacing: 8) {
                 Button {
                     toggleSelection(item.id)
                 } label: {
@@ -708,7 +753,7 @@ struct StaticVideoRadarView: View {
                         Label(item.kind.title, systemImage: item.kind.systemImage)
                             .font(.caption2.weight(.bold))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.82)
+                            .minimumScaleFactor(0.75)
                             .foregroundStyle(accent)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
@@ -717,7 +762,7 @@ struct StaticVideoRadarView: View {
                         Label(item.matchStyle.badgeTitle, systemImage: item.matchStyle.systemImage)
                             .font(.caption2.weight(.semibold))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.80)
+                            .minimumScaleFactor(0.75)
                             .foregroundStyle(.white.opacity(0.80))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
@@ -728,7 +773,7 @@ struct StaticVideoRadarView: View {
                         .font(.subheadline.weight(.bold).monospacedDigit())
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.84)
+                        .minimumScaleFactor(0.82)
 
                     if let date = item.creationDate {
                         Text(L10n.formatDate(date, dateStyle: .medium, timeStyle: .none))
@@ -739,29 +784,43 @@ struct StaticVideoRadarView: View {
 
                 Spacer(minLength: 4)
 
-                Button {
-                    keepSafeAssets([item.id])
-                } label: {
-                    Image(systemName: "lock.shield.fill")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(OLEDTheme.emeraldAccent)
-                        .padding(8)
-                        .background(OLEDTheme.emeraldAccent.opacity(0.16), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n.t("Keep video safe"))
+                HStack(spacing: 6) {
+                    Button {
+                        keepSafeAssets([item.id])
+                    } label: {
+                        Image(systemName: "lock.shield.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(OLEDTheme.emeraldAccent)
+                            .frame(width: 30, height: 30)
+                            .background(OLEDTheme.emeraldAccent.opacity(0.16), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.t("Keep video safe"))
 
-                Button {
-                    queueAssetsToManualTrash([item.id])
-                } label: {
-                    Image(systemName: "trash.fill")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(OLEDTheme.coralAccent)
-                        .padding(8)
-                        .background(OLEDTheme.coralAccent.opacity(0.16), in: Circle())
+                    Button {
+                        openVideoShrink(for: item.id)
+                    } label: {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(OLEDTheme.cyanAccent)
+                            .frame(width: 30, height: 30)
+                            .background(OLEDTheme.cyanAccent.opacity(0.16), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.t("Shrink Video"))
+
+                    Button {
+                        queueAssetsToManualTrash([item.id])
+                    } label: {
+                        Image(systemName: "trash.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(OLEDTheme.coralAccent)
+                            .frame(width: 30, height: 30)
+                            .background(OLEDTheme.coralAccent.opacity(0.16), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.t("Queue video to Trash"))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n.t("Queue video to Trash"))
             }
 
             // 3-Frame Inner-Body Filmstrip (20% • 40% • 80%) — strictly LTR timeline progression!
@@ -794,6 +853,25 @@ struct StaticVideoRadarView: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(isSelected ? OLEDTheme.coralAccent.opacity(0.55) : OLEDTheme.hairline, lineWidth: 1)
         )
+        .contextMenu {
+            Button {
+                keepSafeAssets([item.id])
+            } label: {
+                Label(L10n.t("Keep Safe"), systemImage: "lock.shield.fill")
+            }
+
+            Button {
+                openVideoShrink(for: item.id)
+            } label: {
+                Label(L10n.t("Shrink"), systemImage: "arrow.down.right.and.arrow.up.left")
+            }
+
+            Button(role: .destructive) {
+                queueAssetsToManualTrash([item.id])
+            } label: {
+                Label(L10n.t("Queue to Trash"), systemImage: "trash.fill")
+            }
+        }
     }
 
     private var bottomDecisionBar: some View {
@@ -932,7 +1010,9 @@ struct StaticVideoRadarView: View {
                         Task { @MainActor in
                             guard activeScanID == scanID else { return }
                             let activeExcluded = libraryStore.radarExcludedAssetIDsSnapshot()
-                            allItems = partial.filter { !activeExcluded.contains($0.id) }
+                            allItems = partial.filter {
+                                !activeExcluded.contains($0.id) && !libraryStore.isShrunkOriginal($0.id)
+                            }
                         }
                     }
                 )
@@ -944,7 +1024,9 @@ struct StaticVideoRadarView: View {
                 }
 
                 let activeExcluded = libraryStore.radarExcludedAssetIDsSnapshot()
-                allItems = result.items.filter { !activeExcluded.contains($0.id) }
+                allItems = result.items.filter {
+                    !activeExcluded.contains($0.id) && !libraryStore.isShrunkOriginal($0.id)
+                }
                 skippedCloudCount = result.skippedCloudCount
                 wasStoppedEarly = result.wasStoppedEarly
                 isScanning = false
@@ -1046,6 +1128,371 @@ struct StaticVideoRadarView: View {
         libraryStore.showDeletionBanner(
             L10n.f("Queued %@ to Trash (Manual).", L10n.countVideos(ids.count))
         )
+    }
+
+    private func openVideoShrink(for assetID: String) {
+        HapticsManager.shared.buttonTap()
+        if let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil).firstObject {
+            activeDirectShrinkAssetID = asset.localIdentifier
+            videoAssetToShrink = asset
+        } else {
+            selectedIDs.remove(assetID)
+            allItems.removeAll { $0.id == assetID }
+        }
+    }
+
+    private func reconcileDirectShrinkDismiss(assetID: String) {
+        let queuedOriginal = directShrinkQueuedOriginalIDs.remove(assetID) != nil
+            || (libraryStore.isShrunkOriginal(assetID) && libraryStore.trashQueueSet.contains(assetID))
+        let wasShrunk = queuedOriginal || libraryStore.isShrunkOriginal(assetID)
+        guard wasShrunk else { return }
+        markVideoShrunkFromRadar(
+            assetID,
+            queuedOriginalToTrash: queuedOriginal,
+            showBanner: true
+        )
+    }
+
+    private func markVideoShrunkFromRadar(
+        _ assetID: String,
+        queuedOriginalToTrash: Bool,
+        showBanner: Bool
+    ) {
+        selectedIDs.remove(assetID)
+        allItems.removeAll { $0.id == assetID }
+        guard showBanner else { return }
+        if queuedOriginalToTrash {
+            libraryStore.showDeletionBanner(
+                L10n.t("Shrunk original queued to Trash (Shrunk tab).")
+            )
+        } else {
+            libraryStore.showDeletionBanner(
+                L10n.t("Compressed copy saved. Video removed from radar.")
+            )
+        }
+    }
+
+    private func pruneShrunkVideosFromActiveList() {
+        let shrunkIDs = Set(allItems.map(\.id).filter { libraryStore.isShrunkOriginal($0) })
+        guard !shrunkIDs.isEmpty else { return }
+        selectedIDs.subtract(shrunkIDs)
+        allItems.removeAll { shrunkIDs.contains($0.id) }
+    }
+}
+
+// MARK: - Static Video Preview Sheet (Keep Safe / Shrink / Queue to Trash)
+
+@MainActor
+private struct StaticVideoPreviewSheet: View {
+    let context: RadarPreviewContext
+    let libraryStore: PhotoLibraryStore
+    let onKeepSafe: (String) -> Void
+    let onVideoShrunk: (String, Bool) -> Void
+    let onQueueToTrash: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var languageManager: AppLanguageManager
+
+    @State private var remainingIDs: [String]
+    @State private var currentIndex: Int
+    @State private var loadedAsset: PHAsset?
+    @State private var isZoomed = false
+    @State private var isInteracting = false
+    @State private var xrayAsset: PHAsset?
+    @State private var pendingShrinkAssetAfterXRay: PHAsset?
+    @State private var pendingAdvanceAssetIDAfterXRay: String?
+    @State private var videoAssetToShrink: PHAsset?
+    @State private var activeShrinkAssetID: String?
+    @State private var queuedOriginalIDsDuringShrink: Set<String> = []
+
+    init(
+        context: RadarPreviewContext,
+        libraryStore: PhotoLibraryStore,
+        onKeepSafe: @escaping (String) -> Void,
+        onVideoShrunk: @escaping (String, Bool) -> Void,
+        onQueueToTrash: @escaping (String) -> Void
+    ) {
+        self.context = context
+        self.libraryStore = libraryStore
+        self.onKeepSafe = onKeepSafe
+        self.onVideoShrunk = onVideoShrunk
+        self.onQueueToTrash = onQueueToTrash
+        _remainingIDs = State(initialValue: context.assetIDs)
+        _currentIndex = State(initialValue: context.initialIndex)
+        let initialID = (!context.assetIDs.isEmpty && context.initialIndex >= 0 && context.initialIndex < context.assetIDs.count)
+            ? context.assetIDs[context.initialIndex]
+            : nil
+        let initialAsset = initialID.flatMap {
+            PHAsset.fetchAssets(withLocalIdentifiers: [$0], options: nil).firstObject
+        }
+        _loadedAsset = State(initialValue: initialAsset)
+    }
+
+    private var activeAssetID: String? {
+        guard !remainingIDs.isEmpty, currentIndex >= 0, currentIndex < remainingIDs.count else { return nil }
+        return remainingIDs[currentIndex]
+    }
+
+    private func reloadActiveAsset() {
+        isZoomed = false
+        isInteracting = false
+        guard let id = activeAssetID else {
+            loadedAsset = nil
+            return
+        }
+        loadedAsset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
+    }
+
+    var body: some View {
+        let _ = languageManager.language
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+
+                if let asset = loadedAsset, let assetID = activeAssetID {
+                    VStack(spacing: 10) {
+                        if context.badgeByAssetID[assetID] != nil || context.detailByAssetID[assetID] != nil {
+                            VStack(alignment: .leading, spacing: 3) {
+                                if let badge = context.badgeByAssetID[assetID], !badge.isEmpty {
+                                    Text(badge)
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(OLEDTheme.cyanAccent)
+                                }
+                                if let detail = context.detailByAssetID[assetID], !detail.isEmpty {
+                                    Text(detail)
+                                        .font(.caption2)
+                                        .foregroundStyle(.white.opacity(0.68))
+                                        .lineLimit(2)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(OLEDTheme.hairline, lineWidth: 1)
+                            )
+                            .padding(.horizontal, 12)
+                        }
+
+                        GeometryReader { geo in
+                            MediaCardView(
+                                asset: asset,
+                                cardSize: geo.size,
+                                isActive: true,
+                                isVideoPaused: xrayAsset != nil || videoAssetToShrink != nil || scenePhase != .active,
+                                libraryStore: libraryStore,
+                                isZoomed: $isZoomed,
+                                isInteracting: $isInteracting,
+                                onInspectXRay: {
+                                    xrayAsset = asset
+                                }
+                            )
+                            .id(assetID)
+                        }
+                        .padding(.horizontal, 10)
+
+                        if remainingIDs.count > 1 {
+                            HStack(spacing: 16) {
+                                Button {
+                                    HapticsManager.shared.buttonTap()
+                                    if currentIndex > 0 { currentIndex -= 1 }
+                                } label: {
+                                    Image(systemName: "chevron.backward.circle.fill")
+                                        .font(.title2)
+                                        .foregroundStyle(currentIndex > 0 ? .white : .white.opacity(0.25))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(currentIndex <= 0)
+
+                                Text(L10n.pick(
+                                    "\(L10n.num(currentIndex + 1)) of \(L10n.num(remainingIDs.count))",
+                                    ar: "\(L10n.num(currentIndex + 1)) من \(L10n.num(remainingIDs.count))"
+                                ))
+                                    .font(.caption.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.75))
+
+                                Button {
+                                    HapticsManager.shared.buttonTap()
+                                    if currentIndex < remainingIDs.count - 1 { currentIndex += 1 }
+                                } label: {
+                                    Image(systemName: "chevron.forward.circle.fill")
+                                        .font(.title2)
+                                        .foregroundStyle(currentIndex < remainingIDs.count - 1 ? .white : .white.opacity(0.25))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(currentIndex >= remainingIDs.count - 1)
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Button {
+                                HapticsManager.shared.swipeCommitted(.keep)
+                                onKeepSafe(assetID)
+                                advanceAfterDecision(removedID: assetID)
+                            } label: {
+                                VStack(spacing: 4) {
+                                    Image(systemName: "lock.shield.fill")
+                                        .font(.subheadline.weight(.bold))
+                                    Text(L10n.t("Keep Safe"))
+                                        .font(.caption.weight(.bold))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.78)
+                                }
+                                .foregroundStyle(.black)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .padding(.horizontal, 6)
+                                .background(OLEDTheme.emeraldAccent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                HapticsManager.shared.buttonTap()
+                                presentShrinkSheet(for: asset)
+                            } label: {
+                                VStack(spacing: 4) {
+                                    Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                        .font(.subheadline.weight(.bold))
+                                    Text(L10n.t("Shrink"))
+                                        .font(.caption.weight(.bold))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.78)
+                                }
+                                .foregroundStyle(.black)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .padding(.horizontal, 6)
+                                .background(OLEDTheme.cyanAccent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                HapticsManager.shared.swipeCommitted(.trash)
+                                onQueueToTrash(assetID)
+                                advanceAfterDecision(removedID: assetID)
+                            } label: {
+                                VStack(spacing: 4) {
+                                    Image(systemName: "trash.fill")
+                                        .font(.subheadline.weight(.bold))
+                                    Text(L10n.t("Queue to Trash"))
+                                        .font(.caption.weight(.bold))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.74)
+                                }
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .padding(.horizontal, 6)
+                                .background(OLEDTheme.coralAccent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                    }
+                    .padding(.top, 6)
+                } else {
+                    ContentUnavailableView(L10n.t("Media Unavailable"), systemImage: "film")
+                        .foregroundStyle(.white)
+                }
+            }
+            .navigationTitle(L10n.t("Preview Video"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Color.black, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(L10n.t("Done")) { dismiss() }
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.white)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onChange(of: activeAssetID) { _, _ in reloadActiveAsset() }
+        .sheet(
+            isPresented: Binding(
+                get: { xrayAsset != nil },
+                set: { if !$0 { xrayAsset = nil } }
+            ),
+            onDismiss: {
+                if let pendingShrink = pendingShrinkAssetAfterXRay {
+                    pendingShrinkAssetAfterXRay = nil
+                    presentShrinkSheet(for: pendingShrink)
+                } else if let trashedID = pendingAdvanceAssetIDAfterXRay {
+                    pendingAdvanceAssetIDAfterXRay = nil
+                    advanceAfterDecision(removedID: trashedID)
+                }
+            }
+        ) {
+            if let asset = xrayAsset {
+                MediaXRayInspectorView(
+                    asset: asset,
+                    libraryStore: libraryStore,
+                    onShrinkNow: {
+                        if asset.mediaType == .video {
+                            pendingShrinkAssetAfterXRay = asset
+                        }
+                    },
+                    onAddToTrash: {
+                        onQueueToTrash(asset.localIdentifier)
+                        pendingAdvanceAssetIDAfterXRay = asset.localIdentifier
+                    }
+                )
+                .applyAppLanguage()
+                .environmentObject(languageManager)
+            }
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { videoAssetToShrink != nil },
+                set: { if !$0 { videoAssetToShrink = nil } }
+            ),
+            onDismiss: {
+                if let finishedID = activeShrinkAssetID {
+                    activeShrinkAssetID = nil
+                    handleShrinkSheetDismiss(assetID: finishedID)
+                }
+            }
+        ) {
+            if let videoAsset = videoAssetToShrink {
+                let assetID = videoAsset.localIdentifier
+                VideoCompressSheet(
+                    asset: videoAsset,
+                    libraryStore: libraryStore
+                ) {
+                    queuedOriginalIDsDuringShrink.insert(assetID)
+                }
+                .applyAppLanguage()
+                .environmentObject(languageManager)
+            }
+        }
+    }
+
+    private func presentShrinkSheet(for asset: PHAsset) {
+        activeShrinkAssetID = asset.localIdentifier
+        videoAssetToShrink = asset
+    }
+
+    private func handleShrinkSheetDismiss(assetID: String) {
+        let queuedOriginal = queuedOriginalIDsDuringShrink.remove(assetID) != nil
+            || (libraryStore.isShrunkOriginal(assetID) && libraryStore.trashQueueSet.contains(assetID))
+        let wasShrunk = queuedOriginal || libraryStore.isShrunkOriginal(assetID)
+        guard wasShrunk else { return }
+        onVideoShrunk(assetID, queuedOriginal)
+        advanceAfterDecision(removedID: assetID)
+    }
+
+    private func advanceAfterDecision(removedID: String) {
+        remainingIDs.removeAll { $0 == removedID }
+        if remainingIDs.isEmpty {
+            dismiss()
+        } else if currentIndex >= remainingIDs.count {
+            currentIndex = remainingIDs.count - 1
+        }
     }
 }
 

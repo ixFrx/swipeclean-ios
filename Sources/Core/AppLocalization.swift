@@ -1401,6 +1401,11 @@ enum L10n {
         "Trash %@": "نقل للسلة (%@)",
         "Locked %@ in Keep Safe.": "تمت حماية %@.",
         "Queued %@ to Trash (Manual).": "تمت إضافة %@ إلى سلة المحذوفات.",
+        "Shrink": "ضغط",
+        "Preview Video": "معاينة الفيديو",
+        "Media Unavailable": "الوسائط غير متوفرة",
+        "Shrunk original queued to Trash (Shrunk tab).": "تم نقل الأصل المضغوط إلى السلة (الأصول المضغوطة).",
+        "Compressed copy saved. Video removed from radar.": "تم حفظ النسخة المضغوطة وإزالة الفيديو من الرادار.",
         "Scan Error": "خطأ في الفحص",
         "Something went wrong.": "حدث خطأ ما.",
 
