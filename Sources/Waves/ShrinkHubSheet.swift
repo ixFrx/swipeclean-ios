@@ -149,12 +149,10 @@ struct ShrinkHubSheet: View {
         for id in effectiveSelectedIDs {
             if let rec = meta[id] {
                 current += rec.fileSizeBytes
-                if rec.isVideo && rec.fileSizeBytes > 0 {
+                if rec.isVideo && rec.fileSizeBytes > 0 && rec.duration.isFinite && rec.duration > 0 {
                     videoCount += 1
                     videoBytesSum += rec.fileSizeBytes
-                    if rec.duration.isFinite && rec.duration > 0 {
-                        videoDurSum += rec.duration
-                    }
+                    videoDurSum += rec.duration
                 }
                 let plan = CompressionPlanner.plan(
                     record: rec,

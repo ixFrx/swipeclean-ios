@@ -57,6 +57,7 @@ struct GridBrowserView: View {
     @State private var isLoading = true
 
     // Drag-to-Select state (horizontal-dominant start locks scroll cleanly without breaking normal vertical scrolling)
+    @GestureState private var isGridDragGestureActive = false
     @State private var isDragSelecting = false
     @State private var dragDecidedScroll = false
     @State private var dragTargetSelectState: Bool? = nil
@@ -134,7 +135,6 @@ struct GridBrowserView: View {
                                     }
                                 }
                             }
-                            .coordinateSpace(name: "gridContent")
                             .simultaneousGesture(
                                 dragSelectGesture(side: side, containerWidth: geo.size.width),
                                 including: isSelecting ? .all : .none
@@ -142,6 +142,11 @@ struct GridBrowserView: View {
                             .padding(.bottom, isSelecting ? 104 : 24)
                         }
                         .scrollDisabled(isDragSelecting)
+                        .onChange(of: isGridDragGestureActive) { _, active in
+                            if !active {
+                                resetDragSelectState()
+                            }
+                        }
                     }
                 }
                 .safeAreaInset(edge: .bottom) {
@@ -201,6 +206,7 @@ struct GridBrowserView: View {
             await loadAndSortIDs()
         }
         .onDisappear {
+            resetDragSelectState()
             MediaCacheManager.shared.stopAllCaching()
         }
     }
@@ -414,7 +420,10 @@ struct GridBrowserView: View {
     // MARK: - Drag-to-Select Gesture (Zero Scroll Conflict + Throttled Haptics)
 
     private func dragSelectGesture(side: CGFloat, containerWidth: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 8, coordinateSpace: .named("gridContent"))
+        DragGesture(minimumDistance: 8, coordinateSpace: .local)
+            .updating($isGridDragGestureActive) { _, state, _ in
+                state = true
+            }
             .onChanged { value in
                 guard isSelecting, !orderedIDs.isEmpty else { return }
                 if dragDecidedScroll { return }
@@ -556,6 +565,7 @@ struct GridBrowserView: View {
         libraryStore.showDeletionBanner("Queued \(ids.count.formatted()) items into Trash Queue.")
         selectedIDs.removeAll()
         isSelecting = false
+        resetDragSelectState()
     }
 
     private func shrinkSelected() {

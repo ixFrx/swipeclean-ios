@@ -2,6 +2,7 @@ import Accelerate
 import CoreGraphics
 import CoreImage
 import Foundation
+import ImageIO
 import Photos
 import UIKit
 import Vision
@@ -139,7 +140,7 @@ enum JunkRadarService {
         let fetchBox = SendableJunkFetchBox(fetchResult: fetchResult)
         let isIOS18Available = supportsIOS18NeuralAesthetics
 
-        return try await Task.detached(priority: .userInitiated) {
+        let worker: Task<JunkScanResult, Error> = Task.detached(priority: .userInitiated) {
             let total = fetchBox.fetchResult.count
             guard total > 0 else {
                 return JunkScanResult(
@@ -189,6 +190,7 @@ enum JunkRadarService {
                     guard !asset.isFavorite, !excludedAssetIDs.contains(assetID) else { return }
 
                     var cgImage: CGImage?
+                    var cgOrientation: CGImagePropertyOrientation = .up
                     var isInCloudOnly = false
 
                     imageManager.requestImage(
@@ -197,8 +199,9 @@ enum JunkRadarService {
                         contentMode: .aspectFit,
                         options: requestOptions
                     ) { image, info in
-                        if let cg = image?.cgImage {
+                        if let image, let cg = image.cgImage {
                             cgImage = cg
+                            cgOrientation = RadarBitmapAnalyzer.cgImagePropertyOrientation(for: image.imageOrientation)
                         } else if (info?[PHImageResultIsInCloudKey] as? Bool) == true {
                             isInCloudOnly = true
                         }
@@ -210,9 +213,12 @@ enum JunkRadarService {
                             targetSize: targetSize,
                             contentMode: .aspectFit,
                             options: fallbackCrispOptions
-                        ) { image, _ in
-                            if let crisp = image?.cgImage {
+                        ) { image, info in
+                            if let image, let crisp = image.cgImage {
                                 cgImage = crisp
+                                cgOrientation = RadarBitmapAnalyzer.cgImagePropertyOrientation(for: image.imageOrientation)
+                            } else if (info?[PHImageResultIsInCloudKey] as? Bool) == true {
+                                isInCloudOnly = true
                             }
                         }
                     } else if cgImage == nil && !isInCloudOnly {
@@ -222,8 +228,9 @@ enum JunkRadarService {
                             contentMode: .aspectFit,
                             options: fallbackCrispOptions
                         ) { image, info in
-                            if let cg = image?.cgImage {
+                            if let image, let cg = image.cgImage {
                                 cgImage = cg
+                                cgOrientation = RadarBitmapAnalyzer.cgImagePropertyOrientation(for: image.imageOrientation)
                             } else if (info?[PHImageResultIsInCloudKey] as? Bool) == true {
                                 isInCloudOnly = true
                             }
@@ -237,6 +244,15 @@ enum JunkRadarService {
                         return
                     }
 
+                    // Avoid falsely flagging crisp iCloud photos as blurry when only a tiny degraded cache thumbnail is local
+                    if max(decodedCG.width, decodedCG.height) < 220
+                        && max(asset.pixelWidth, asset.pixelHeight) >= 400
+                        && !includeCloudThumbnails
+                    {
+                        skippedCloudCount += 1
+                        return
+                    }
+
                     let isScreenshot = asset.mediaSubtypes.contains(.photoScreenshot)
                     guard let accel = computeAccelerateSharpnessAndLuma(cgImage: decodedCG) else { return }
 
@@ -244,12 +260,14 @@ enum JunkRadarService {
                     if #available(iOS 18.0, *) {
                         classification = classifyOnIOS18(
                             cgImage: decodedCG,
+                            orientation: cgOrientation,
                             accel: accel,
                             isScreenshot: isScreenshot
                         )
                     } else {
                         classification = classifyOnIOS17Fallback(
                             cgImage: decodedCG,
+                            orientation: cgOrientation,
                             accel: accel,
                             isScreenshot: isScreenshot
                         )
@@ -333,7 +351,13 @@ enum JunkRadarService {
                 wasStoppedEarly: stopToken.isStopped,
                 usedIOS18NeuralEngine: isIOS18Available
             )
-        }.value
+        }
+
+        return try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
     // MARK: - Classification Engines (iOS 18+ Neural Engine & Native iOS 17 Fallback)
@@ -355,6 +379,7 @@ enum JunkRadarService {
     @available(iOS 18.0, *)
     private nonisolated static func classifyOnIOS18(
         cgImage: CGImage,
+        orientation: CGImagePropertyOrientation,
         accel: AccelerateMetrics,
         isScreenshot: Bool
     ) -> JunkClassification? {
@@ -371,16 +396,26 @@ enum JunkRadarService {
 
         let aestheticsRequest = VNCalculateImageAestheticsScoresRequest()
         let faceQualityRequest = VNDetectFaceCaptureQualityRequest()
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
         do {
             try handler.perform([aestheticsRequest, faceQualityRequest])
         } catch {
             // Fall back cleanly if Vision declines a corrupt/unusual thumbnail
-            return classifyOnIOS17Fallback(cgImage: cgImage, accel: accel, isScreenshot: isScreenshot)
+            return classifyOnIOS17Fallback(
+                cgImage: cgImage,
+                orientation: orientation,
+                accel: accel,
+                isScreenshot: isScreenshot
+            )
         }
 
         guard let obs = aestheticsRequest.results?.first else {
-            return classifyOnIOS17Fallback(cgImage: cgImage, accel: accel, isScreenshot: isScreenshot)
+            return classifyOnIOS17Fallback(
+                cgImage: cgImage,
+                orientation: orientation,
+                accel: accel,
+                isScreenshot: isScreenshot
+            )
         }
 
         let rawScore = Double(obs.overallScore)
@@ -388,7 +423,7 @@ enum JunkRadarService {
         let isUtility = obs.isUtility
 
         let minFaceQuality: Double? = faceQualityRequest.results?
-            .compactMap { $0.faceCaptureQuality?.doubleValue }
+            .compactMap { $0.faceCaptureQuality.map { Double($0) } }
             .filter { $0.isFinite && $0 >= 0 }
             .min()
 
@@ -442,6 +477,7 @@ enum JunkRadarService {
 
     private nonisolated static func classifyOnIOS17Fallback(
         cgImage: CGImage,
+        orientation: CGImagePropertyOrientation,
         accel: AccelerateMetrics,
         isScreenshot: Bool
     ) -> JunkClassification? {
@@ -459,10 +495,10 @@ enum JunkRadarService {
         // 2. Face capture quality check (native on iOS 13+) for blurry portraits
         if !isScreenshot {
             let faceReq = VNDetectFaceCaptureQualityRequest()
-            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+            let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
             if (try? handler.perform([faceReq])) != nil,
                let minFQ = faceReq.results?
-                .compactMap({ $0.faceCaptureQuality?.doubleValue })
+                .compactMap({ $0.faceCaptureQuality.map { Double($0) } })
                 .filter({ $0.isFinite && $0 >= 0 })
                 .min(),
                minFQ < 0.20

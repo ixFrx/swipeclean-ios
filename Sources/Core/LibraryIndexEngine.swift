@@ -174,20 +174,18 @@ struct AssetMetadataRecord: Codable, Hashable, Sendable {
     }
 
     /// Safely computes video bloat rate in `MB/min`: `(fileSizeBytes / 1_048_576) / max(duration / 60, 0.05)`.
-    /// Guarded strictly with `.isFinite` so zero/corrupt durations never produce `NaN` or `Infinity`.
+    /// Strictly guards `duration <= 0` and non-finite values so zero/corrupt durations never produce `NaN`, `Infinity`, or bogus spikes.
     var videoBloatRateMBPerMin: Double? {
-        guard isVideo, fileSizeBytes > 0 else { return nil }
-        let safeDuration = (duration.isFinite && duration > 0) ? duration : 0
-        let minutes = max(safeDuration / 60.0, 0.05)
+        guard isVideo, fileSizeBytes > 0, duration.isFinite, duration > 0 else { return nil }
+        let minutes = max(duration / 60.0, 0.05)
         let rate = (Double(fileSizeBytes) / 1_048_576.0) / minutes
         guard rate.isFinite && rate > 0 else { return nil }
         return rate
     }
 
     static func computeVideoBloatRateMBPerMin(fileSizeBytes: Int64, durationSeconds: TimeInterval) -> Double? {
-        guard fileSizeBytes > 0 else { return nil }
-        let safeDuration = (durationSeconds.isFinite && durationSeconds > 0) ? durationSeconds : 0
-        let minutes = max(safeDuration / 60.0, 0.05)
+        guard fileSizeBytes > 0, durationSeconds.isFinite, durationSeconds > 0 else { return nil }
+        let minutes = max(durationSeconds / 60.0, 0.05)
         let rate = (Double(fileSizeBytes) / 1_048_576.0) / minutes
         guard rate.isFinite && rate > 0 else { return nil }
         return rate

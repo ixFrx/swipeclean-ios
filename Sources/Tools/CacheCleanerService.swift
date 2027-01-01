@@ -98,12 +98,17 @@ struct CacheCleanSummary: Equatable, Sendable {
 enum CacheCleanerService {
     static let maxPasses = 5
     static let safetyFloorBytes: Int64 = 150 * 1_048_576          // 150 MB strict raw-free floor
+    static let safetyMarginBytes: Int64 = 8 * 1_048_576           // Extra 8 MB buffer above 150 MB floor
     static let minimumUsefulGainBytes: Int64 = 15 * 1_048_576     // 15 MB early-stop threshold
     static let largeChunkBytes: Int64 = 128 * 1_048_576           // 128 MB chunk
     static let mediumChunkBytes: Int64 = 64 * 1_048_576           // 64 MB chunk
     static let minimumChunkBytes: Int64 = 16 * 1_048_576          // 16 MB tail chunk above floor
     static let writeBufferBytes: Int = 4 * 1_048_576              // 4 MB reusable non-zero write buffer
     static let cacheDeleteWaitNanoseconds: UInt64 = 1_200_000_000 // 1.2 seconds
+
+    static var minimumRequiredRawFreeToStartBytes: Int64 {
+        safetyFloorBytes + minimumChunkBytes + safetyMarginBytes
+    }
 
     private static let scratchFolderName = "SwipeCleanCacheTrigger"
 
@@ -189,7 +194,7 @@ enum CacheCleanerService {
     static func runMultiPassCleanup(
         onProgress: @escaping @Sendable (CacheCleanProgress) -> Void
     ) async -> CacheCleanSummary {
-        await Task.detached(priority: .userInitiated) {
+        let worker: Task<CacheCleanSummary, Never> = Task.detached(priority: .userInitiated) {
             // Belt-and-suspenders sweep before AND after entire run
             sweepLeftoverScratchFiles()
             defer { sweepLeftoverScratchFiles() }
@@ -219,7 +224,7 @@ enum CacheCleanerService {
                 }
 
                 let beforePass = readStorageSnapshot()
-                if beforePass.rawFreeBytes <= safetyFloorBytes + minimumChunkBytes {
+                if beforePass.rawFreeBytes <= minimumRequiredRawFreeToStartBytes {
                     stoppedAtFloor = true
                     break
                 }
@@ -315,7 +320,13 @@ enum CacheCleanerService {
                 wasCancelled: wasCancelled,
                 stoppedAtSafetyFloor: stoppedAtFloor
             )
-        }.value
+        }
+
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
     // MARK: - Single Pass Physical Block Allocation
@@ -365,7 +376,7 @@ enum CacheCleanerService {
 
             let snap = readStorageSnapshot()
             let headroom = snap.rawFreeBytes - safetyFloorBytes
-            guard headroom >= minimumChunkBytes else {
+            guard headroom >= minimumChunkBytes + safetyMarginBytes else {
                 stoppedAtFloor = true
                 break
             }
@@ -373,11 +384,11 @@ enum CacheCleanerService {
             let chunkSize: Int64
             if headroom >= largeChunkBytes * 2 {
                 chunkSize = largeChunkBytes
-            } else if headroom >= mediumChunkBytes + minimumChunkBytes {
+            } else if headroom >= mediumChunkBytes + minimumChunkBytes + safetyMarginBytes {
                 chunkSize = mediumChunkBytes
             } else {
-                // Stay strictly above the 150 MB safety floor with an extra 8 MB margin
-                chunkSize = min(mediumChunkBytes, max(minimumChunkBytes, headroom - (8 * 1_048_576)))
+                // Stay strictly above the 150 MB safety floor with the full 8 MB safety margin
+                chunkSize = min(mediumChunkBytes, headroom - safetyMarginBytes)
             }
 
             chunkIndex += 1
@@ -496,15 +507,17 @@ enum CacheCleanerService {
         _ = Darwin.ftruncate(fd, 0)
 
         var writtenTotal: Int64 = 0
+        var bytesSinceFloorCheck: Int64 = 0
         let bufLen = patternBuffer.count
         guard bufLen > 0 else { return .failed }
 
         while writtenTotal < targetBytes {
             if Task.isCancelled { return .cancelled }
 
-            // Re-verify 150 MB floor periodically during physical writes
-            if writtenTotal > 0 && (writtenTotal % (16 * 1_048_576) == 0) {
-                if readStorageSnapshot().rawFreeBytes <= safetyFloorBytes {
+            // Re-verify 150 MB floor + margin periodically during physical writes
+            if bytesSinceFloorCheck >= 16 * 1_048_576 {
+                bytesSinceFloorCheck = 0
+                if readStorageSnapshot().rawFreeBytes <= safetyFloorBytes + safetyMarginBytes {
                     return .allocated(bytes: writtenTotal, usedFallback: true)
                 }
             }
@@ -539,6 +552,7 @@ enum CacheCleanerService {
             }
 
             writtenTotal += Int64(sliceWritten)
+            bytesSinceFloorCheck += Int64(sliceWritten)
 
             if sliceOutcome == 1 {
                 return .hitENOSPC(partialBytes: writtenTotal, usedFallback: true)

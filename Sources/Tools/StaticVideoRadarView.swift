@@ -49,6 +49,7 @@ struct StaticVideoRadarView: View {
     @State private var skippedCloudCount: Int = 0
 
     @State private var scanTask: Task<Void, Never>?
+    @State private var activeScanID = UUID()
     @State private var activeStopToken: RadarStopToken?
     @State private var previewContext: RadarPreviewContext?
     @State private var showTrashSheet = false
@@ -136,6 +137,7 @@ struct StaticVideoRadarView: View {
         .onChange(of: yearFilter) { _, _ in updateScopePreview() }
         .onChange(of: minDuration) { _, _ in updateScopePreview() }
         .onDisappear {
+            activeScanID = UUID()
             scanTask?.cancel()
             scanTask = nil
         }
@@ -723,6 +725,8 @@ struct StaticVideoRadarView: View {
 
         let token = RadarStopToken()
         activeStopToken = token
+        let scanID = UUID()
+        activeScanID = scanID
 
         isScanning = true
         hasResults = false
@@ -754,17 +758,21 @@ struct StaticVideoRadarView: View {
                     stopToken: token,
                     onProgress: { progress in
                         Task { @MainActor in
+                            guard activeScanID == scanID else { return }
                             scanProgress = progress
                             skippedCloudCount = progress.skippedCloudCount
                         }
                     },
                     onPartialItems: { partial in
                         Task { @MainActor in
+                            guard activeScanID == scanID else { return }
                             let activeExcluded = libraryStore.radarExcludedAssetIDsSnapshot()
                             allItems = partial.filter { !activeExcluded.contains($0.id) }
                         }
                     }
                 )
+
+                guard activeScanID == scanID else { return }
 
                 if !result.newlyComputedSizes.isEmpty {
                     libraryStore.mergeComputedFileSizes(result.newlyComputedSizes)
@@ -777,8 +785,10 @@ struct StaticVideoRadarView: View {
                 isScanning = false
                 hasResults = true
             } catch is CancellationError {
+                guard activeScanID == scanID else { return }
                 isScanning = false
             } catch {
+                guard activeScanID == scanID else { return }
                 isScanning = false
                 errorMessage = error.localizedDescription
             }
@@ -792,6 +802,7 @@ struct StaticVideoRadarView: View {
 
     private func cancelScanCompletely() {
         HapticsManager.shared.buttonTap()
+        activeScanID = UUID()
         scanTask?.cancel()
         scanTask = nil
         activeStopToken = nil
@@ -801,6 +812,7 @@ struct StaticVideoRadarView: View {
     }
 
     private func resetToSetup() {
+        activeScanID = UUID()
         scanTask?.cancel()
         scanTask = nil
         activeStopToken = nil

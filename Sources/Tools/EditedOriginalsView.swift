@@ -53,7 +53,7 @@ struct EditedOriginalsView: View {
     }
 
     private var totalReclaimableBytes: Int64 {
-        filteredItems.reduce(0) { $0 + $1.estimatedSavingsBytes }
+        allItems.reduce(0) { $0 + $1.estimatedSavingsBytes }
     }
 
     private var selectedVisibleItems: [EditedOriginalItem] {

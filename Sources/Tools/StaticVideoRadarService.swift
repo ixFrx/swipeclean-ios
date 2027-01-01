@@ -149,7 +149,7 @@ enum StaticVideoRadarService {
         let fetchBox = SendableVideoFetchBox(fetchResult: fetchResult)
         let minSeconds = minDuration.rawValue
 
-        return try await Task.detached(priority: .userInitiated) {
+        let worker: Task<StaticVideoScanResult, Error> = Task.detached(priority: .userInitiated) {
             let total = fetchBox.fetchResult.count
             guard total > 0 else {
                 return StaticVideoScanResult(
@@ -183,6 +183,7 @@ enum StaticVideoRadarService {
                 guard dur.isFinite && dur >= minSeconds else { continue }
 
                 let avFetch = await RadarAVAssetLoader.requestAVAsset(for: asset, includeCloud: includeCloudVideos)
+                if Task.isCancelled { throw CancellationError() }
                 guard let avBox = avFetch.avBox else {
                     if !includeCloudVideos && (avFetch.isInCloud || !avFetch.hadOtherError) {
                         skippedCloudCount += 1
@@ -205,10 +206,6 @@ enum StaticVideoRadarService {
 
                 let audioTracks = (try? await avBox.avAsset.loadTracks(withMediaType: .audio)) ?? []
                 let hasAudio = !audioTracks.isEmpty
-                let isScreenRec = LibraryIndexEngine.isScreenRecordingAsset(
-                    asset,
-                    knownSmartAlbumIDs: knownScreenRecordingIDs
-                )
 
                 // Extract 6 tiny keyframes (192×192, loose tolerance for instant keyframe decode)
                 let extractedFrames = await extractTimelineFrames(
@@ -220,6 +217,11 @@ enum StaticVideoRadarService {
                 var candidate: StaticVideoCandidate?
                 autoreleasepool {
                     guard extractedFrames.count >= 4 else { return }
+
+                    let isScreenRec = LibraryIndexEngine.isScreenRecordingAsset(
+                        asset,
+                        knownSmartAlbumIDs: knownScreenRecordingIDs
+                    )
 
                     var grids: [[UInt8]] = []
                     grids.reserveCapacity(extractedFrames.count)
@@ -360,7 +362,13 @@ enum StaticVideoRadarService {
                 newlyComputedSizes: newlyComputedSizes,
                 wasStoppedEarly: stopToken.isStopped
             )
-        }.value
+        }
+
+        return try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
     // MARK: - Helpers

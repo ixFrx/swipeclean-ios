@@ -183,11 +183,9 @@ enum BucketSegregator {
             if isVideo {
                 acc.videoCount += 1
                 if isScreenRec { acc.screenRecCount += 1 }
-                if bytes > 0 {
+                if bytes > 0 && videoDuration.isFinite && videoDuration > 0 {
                     acc.videoBytesSum += bytes
-                    if videoDuration.isFinite && videoDuration > 0 {
-                        acc.videoDurationSum += videoDuration
-                    }
+                    acc.videoDurationSum += videoDuration
                 }
             } else {
                 acc.photoCount += 1

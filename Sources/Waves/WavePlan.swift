@@ -331,12 +331,10 @@ enum WavePlanBuilder {
                 for id in ids {
                     if let rec = metadataByID[id] {
                         totalB += rec.fileSizeBytes
-                        if rec.isVideo && rec.fileSizeBytes > 0 {
+                        if rec.isVideo && rec.fileSizeBytes > 0 && rec.duration.isFinite && rec.duration > 0 {
                             videoCount += 1
                             videoBytesSum += rec.fileSizeBytes
-                            if rec.duration.isFinite && rec.duration > 0 {
-                                videoDurSum += rec.duration
-                            }
+                            videoDurSum += rec.duration
                         }
                         let isShrunk = compressedOutputIDs.contains(id)
                         let plan = CompressionPlanner.plan(

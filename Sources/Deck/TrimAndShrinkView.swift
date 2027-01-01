@@ -67,37 +67,101 @@ enum VideoFrameGrabber {
         )
     }
 
+    private final class FrameRequestGate: @unchecked Sendable {
+        struct State: Sendable {
+            var continuation: CheckedContinuation<SendableFrameAVAssetBox, Error>?
+            var requestID: PHImageRequestID = PHInvalidImageRequestID
+            var isFinished = false
+        }
+
+        private let lock = OSAllocatedUnfairLock(initialState: State())
+
+        func install(_ cont: CheckedContinuation<SendableFrameAVAssetBox, Error>) -> Bool {
+            let alreadyFinished: Bool = lock.withLock { state in
+                if state.isFinished { return true }
+                state.continuation = cont
+                return false
+            }
+            if alreadyFinished {
+                cont.resume(throwing: CancellationError())
+                return false
+            }
+            return true
+        }
+
+        func installRequestID(_ id: PHImageRequestID) {
+            let cancelNow: Bool = lock.withLock { state in
+                if state.isFinished { return true }
+                state.requestID = id
+                return false
+            }
+            if cancelNow && id != PHInvalidImageRequestID {
+                PHImageManager.default().cancelImageRequest(id)
+            }
+        }
+
+        func finish(_ result: Result<SendableFrameAVAssetBox, Error>) {
+            let cont: CheckedContinuation<SendableFrameAVAssetBox, Error>? = lock.withLock { state in
+                guard !state.isFinished else { return nil }
+                state.isFinished = true
+                state.requestID = PHInvalidImageRequestID
+                let c = state.continuation
+                state.continuation = nil
+                return c
+            }
+            guard let cont else { return }
+            switch result {
+            case .success(let avBox): cont.resume(returning: avBox)
+            case .failure(let err): cont.resume(throwing: err)
+            }
+        }
+
+        func cancel() {
+            let (cont, id): (CheckedContinuation<SendableFrameAVAssetBox, Error>?, PHImageRequestID) = lock.withLock { state in
+                let reqID = state.requestID
+                state.requestID = PHInvalidImageRequestID
+                guard !state.isFinished else { return (nil, reqID) }
+                state.isFinished = true
+                let c = state.continuation
+                state.continuation = nil
+                return (c, reqID)
+            }
+            if id != PHInvalidImageRequestID {
+                PHImageManager.default().cancelImageRequest(id)
+            }
+            cont?.resume(throwing: CancellationError())
+        }
+    }
+
     private static func requestHighQualityAVAsset(for phAsset: PHAsset) async throws -> SendableFrameAVAssetBox {
         let box = SendableFramePHAssetBox(asset: phAsset)
-        return try await withCheckedThrowingContinuation { continuation in
-            let resumedLock = OSAllocatedUnfairLock(initialState: false)
-            let resumeOnce: @Sendable (Result<SendableFrameAVAssetBox, Error>) -> Void = { result in
-                let shouldResume = resumedLock.withLock { already -> Bool in
-                    if already { return false }
-                    already = true
-                    return true
-                }
-                guard shouldResume else { return }
-                switch result {
-                case .success(let avBox): continuation.resume(returning: avBox)
-                case .failure(let err): continuation.resume(throwing: err)
-                }
-            }
+        let gate = FrameRequestGate()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard gate.install(continuation) else { return }
 
-            let options = PHVideoRequestOptions()
-            options.version = .current
-            options.deliveryMode = .highQualityFormat
-            options.isNetworkAccessAllowed = true
+                let options = PHVideoRequestOptions()
+                options.version = .current
+                options.deliveryMode = .highQualityFormat
+                options.isNetworkAccessAllowed = true
 
-            PHImageManager.default().requestAVAsset(forVideo: box.asset, options: options) { avAsset, _, info in
-                if let avAsset {
-                    resumeOnce(.success(SendableFrameAVAssetBox(avAsset: avAsset)))
-                } else if let err = info?[PHImageErrorKey] as? Error {
-                    resumeOnce(.failure(err))
-                } else {
-                    resumeOnce(.failure(VideoFrameGrabError.unavailableVideoAsset))
+                let reqID = PHImageManager.default().requestAVAsset(forVideo: box.asset, options: options) { avAsset, _, info in
+                    if (info?[PHImageCancelledKey] as? Bool) == true {
+                        gate.finish(.failure(CancellationError()))
+                        return
+                    }
+                    if let avAsset {
+                        gate.finish(.success(SendableFrameAVAssetBox(avAsset: avAsset)))
+                    } else if let err = info?[PHImageErrorKey] as? Error {
+                        gate.finish(.failure(err))
+                    } else {
+                        gate.finish(.failure(VideoFrameGrabError.unavailableVideoAsset))
+                    }
                 }
+                gate.installRequestID(reqID)
             }
+        } onCancel: {
+            gate.cancel()
         }
     }
 
@@ -1268,41 +1332,5 @@ struct PhotoCompressSheet: View {
     private func cancelCompression() {
         HapticsManager.shared.buttonTap()
         cancellationHandle.cancel(); activeTask?.cancel(); activeTask = nil; phase = .ready
-    }
-
-    private func grabCurrentFrame() {
-        guard !isGrabbingFrame else { return }
-        HapticsManager.shared.buttonTap()
-        isGrabbingFrame = true
-        let targetAsset = asset
-        let loadedAVAsset = previewPlayer?.currentItem?.asset
-        let captureTime = playheadSeconds
-
-        Task { @MainActor in
-            defer { isGrabbingFrame = false }
-            do {
-                _ = try await VideoFrameGrabber.grabAndSaveFrame(
-                    from: targetAsset,
-                    avAsset: loadedAVAsset,
-                    at: captureTime
-                )
-                HapticsManager.shared.deletionSucceeded()
-                showFrameToast("Frame saved to Photos (\(Self.formatPrecise(captureTime)))", isError: false)
-            } catch {
-                HapticsManager.shared.deletionFailed()
-                showFrameToast(error.localizedDescription, isError: true)
-            }
-        }
-    }
-
-    private func showFrameToast(_ message: String, isError: Bool) {
-        frameToastIsError = isError
-        frameToastMessage = message
-        frameToastTask?.cancel()
-        frameToastTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 2_400_000_000)
-            guard !Task.isCancelled else { return }
-            frameToastMessage = nil
-        }
     }
 }

@@ -631,6 +631,7 @@ struct SwipeCardDeckView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @GestureState private var isSwipeGestureActive: Bool = false
     @State private var dragOffset: CGSize = .zero
     @State private var isDragging: Bool = false
     @State private var isCommittingSwipe: Bool = false
@@ -720,6 +721,17 @@ struct SwipeCardDeckView: View {
                 isActiveCardZoomed = false
                 isActiveCardInteracting = false
             }
+            .onChange(of: isSwipeGestureActive) { _, active in
+                if !active && isDragging {
+                    isDragging = false
+                    hasCrossedThreshold = false
+                    if !isCommittingSwipe {
+                        withAnimation(.interactiveSpring(response: 0.30, dampingFraction: 0.78, blendDuration: 0.1)) {
+                            dragOffset = .zero
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -774,6 +786,9 @@ struct SwipeCardDeckView: View {
 
     private func swipeDragGesture(containerWidth: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 6, coordinateSpace: .local)
+            .updating($isSwipeGestureActive) { _, state, _ in
+                state = true
+            }
             .onChanged { value in
                 if !isDragging {
                     isDragging = true
@@ -1218,6 +1233,7 @@ final class InlineVideoPlayerController {
     private var wasPlayingBeforeScrub: Bool = false
     private var isSeekInFlight: Bool = false
     private var pendingSeekTime: CMTime?
+    private var playerGeneration: Int = 0
 
     var progressFraction: Double {
         guard duration.isFinite && duration > 0.05 else { return 0 }
@@ -1270,15 +1286,21 @@ final class InlineVideoPlayerController {
 
     func setPaused(_ paused: Bool) {
         isExternallyPaused = paused
-        guard let player else { return }
         if paused {
             isDoubleSpeed = false
-            player.pause()
-        } else if !isScrubbing {
+            isScrubbing = false
+            pendingSeekTime = nil
+            player?.pause()
+        } else if let player, !isScrubbing {
             configureAudioSession(muted: currentMutedPreference, active: true)
             player.isMuted = currentMutedPreference
             player.rate = isDoubleSpeed ? 2.0 : 1.0
         }
+    }
+
+    func cancelScrubbing() {
+        guard isScrubbing else { return }
+        endScrubbing(at: progressFraction)
     }
 
     func beginScrubbing() {
@@ -1311,10 +1333,11 @@ final class InlineVideoPlayerController {
         guard let player else { return }
         let exactTime = CMTime(seconds: targetSec, preferredTimescale: 600)
         let shouldResume = !isExternallyPaused && wasPlayingBeforeScrub
+        let gen = playerGeneration
         isSeekInFlight = true
         player.seek(to: exactTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.playerGeneration == gen else { return }
                 self.isSeekInFlight = false
                 if shouldResume && !self.isExternallyPaused && !self.isScrubbing {
                     self.configureAudioSession(muted: self.currentMutedPreference, active: true)
@@ -1326,19 +1349,31 @@ final class InlineVideoPlayerController {
     }
 
     func setDoubleSpeed(_ active: Bool) {
-        guard !isScrubbing else {
-            if isDoubleSpeed { isDoubleSpeed = false }
-            return
+        if active {
+            guard !isScrubbing, !isExternallyPaused else {
+                if isDoubleSpeed { isDoubleSpeed = false }
+                return
+            }
+            guard !isDoubleSpeed else { return }
+            isDoubleSpeed = true
+            guard let player else { return }
+            configureAudioSession(muted: currentMutedPreference, active: true)
+            player.isMuted = currentMutedPreference
+            player.rate = 2.0
+        } else {
+            let wasDouble = isDoubleSpeed
+            isDoubleSpeed = false
+            guard let player, !isExternallyPaused, !isScrubbing else { return }
+            if wasDouble || player.rate > 1.01 {
+                configureAudioSession(muted: currentMutedPreference, active: true)
+                player.isMuted = currentMutedPreference
+                player.rate = 1.0
+            }
         }
-        guard isDoubleSpeed != active else { return }
-        isDoubleSpeed = active
-        guard let player, !isExternallyPaused else { return }
-        configureAudioSession(muted: currentMutedPreference, active: true)
-        player.isMuted = currentMutedPreference
-        player.rate = active ? 2.0 : 1.0
     }
 
     func teardown() {
+        playerGeneration += 1
         if videoRequestID != PHInvalidImageRequestID {
             MediaCacheManager.shared.cancelRequest(videoRequestID)
             videoRequestID = PHInvalidImageRequestID
@@ -1369,10 +1404,11 @@ final class InlineVideoPlayerController {
             return
         }
         isSeekInFlight = true
+        let gen = playerGeneration
         let tol = CMTime(seconds: 0.04, preferredTimescale: 600)
         player.seek(to: time, toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.playerGeneration == gen else { return }
                 self.isSeekInFlight = false
                 if self.isScrubbing, let queued = self.pendingSeekTime {
                     self.pendingSeekTime = nil
@@ -1383,6 +1419,8 @@ final class InlineVideoPlayerController {
     }
 
     private func attachPlayer(with item: AVPlayerItem) {
+        playerGeneration += 1
+        let gen = playerGeneration
         item.audioTimePitchAlgorithm = .timeDomain
         let newPlayer = AVPlayer(playerItem: item)
         newPlayer.isMuted = currentMutedPreference
@@ -1394,7 +1432,7 @@ final class InlineVideoPlayerController {
             queue: .main
         ) { [weak self] time in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.playerGeneration == gen else { return }
                 if !self.isScrubbing && time.seconds.isFinite && time.seconds >= 0 {
                     self.currentTime = time.seconds
                 }
@@ -1409,10 +1447,10 @@ final class InlineVideoPlayerController {
 
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, let activePlayer = self.player, !self.isExternallyPaused, !self.isScrubbing else { return }
+                guard let self, self.playerGeneration == gen, let activePlayer = self.player, !self.isExternallyPaused, !self.isScrubbing else { return }
                 activePlayer.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
                     Task { @MainActor [weak self] in
-                        guard let self, !self.isExternallyPaused, !self.isScrubbing else { return }
+                        guard let self, self.playerGeneration == gen, !self.isExternallyPaused, !self.isScrubbing else { return }
                         self.player?.rate = self.isDoubleSpeed ? 2.0 : 1.0
                     }
                 }
@@ -1441,8 +1479,8 @@ final class InlineVideoPlayerController {
 /// (separated cleanly from the bottom scrubber and top pills) so horizontal card swipes are NEVER hijacked.
 private struct VideoPlaybackGestureOverlay: UIViewRepresentable {
     let isActive: Bool
-    let onTap: () -> Void
-    let onHold2xChanged: (Bool) -> Void
+    let onTap: @MainActor () -> Void
+    let onHold2xChanged: @MainActor (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onTap: onTap, onHold2xChanged: onHold2xChanged)
@@ -1475,19 +1513,36 @@ private struct VideoPlaybackGestureOverlay: UIViewRepresentable {
         context.coordinator.onTap = onTap
         context.coordinator.onHold2xChanged = onHold2xChanged
         uiView.isUserInteractionEnabled = isActive
+        context.coordinator.longPressRecognizer?.isEnabled = isActive
+        if !isActive {
+            context.coordinator.resetHoldIfNeededAsync()
+        }
+    }
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.resetHoldIfNeededAsync()
     }
 
     @MainActor
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var isActive: Bool = true
-        var onTap: () -> Void
-        var onHold2xChanged: (Bool) -> Void
+        var onTap: @MainActor () -> Void
+        var onHold2xChanged: @MainActor (Bool) -> Void
         weak var longPressRecognizer: UILongPressGestureRecognizer?
         private var isHolding2x = false
 
-        init(onTap: @escaping () -> Void, onHold2xChanged: @escaping (Bool) -> Void) {
+        init(onTap: @escaping @MainActor () -> Void, onHold2xChanged: @escaping @MainActor (Bool) -> Void) {
             self.onTap = onTap
             self.onHold2xChanged = onHold2xChanged
+        }
+
+        func resetHoldIfNeededAsync() {
+            guard isHolding2x else { return }
+            isHolding2x = false
+            let callback = onHold2xChanged
+            Task { @MainActor in
+                callback(false)
+            }
         }
 
         @objc func handleTap() {
@@ -1543,6 +1598,7 @@ struct InlineVideoPlayerView: View {
     let onToggleMute: () -> Void
     let onCloudStateChange: (Bool, Double) -> Void
 
+    @GestureState private var isScrubGestureActive = false
     @State private var controller = InlineVideoPlayerController()
     @State private var isGrabbingFrame = false
     @State private var frameToastMessage: String?
@@ -1572,7 +1628,7 @@ struct InlineVideoPlayerView: View {
             // Playback tap + hold-for-2x zone strictly separated from top pills & bottom scrubber
             if isActive {
                 VideoPlaybackGestureOverlay(
-                    isActive: isActive && !controller.isScrubbing,
+                    isActive: isActive && !isPaused && !controller.isScrubbing,
                     onTap: {
                         HapticsManager.shared.buttonTap()
                         onToggleMute()
@@ -1669,7 +1725,13 @@ struct InlineVideoPlayerView: View {
         .onChange(of: isPaused) { _, p in
             if isActive {
                 controller.setPaused(p)
-                if p { isInteracting = controller.isScrubbing }
+                if p { isInteracting = false }
+            }
+        }
+        .onChange(of: isScrubGestureActive) { _, active in
+            if !active && controller.isScrubbing {
+                controller.cancelScrubbing()
+                isInteracting = controller.isDoubleSpeed
             }
         }
         .onChange(of: isMuted) { _, m in if isActive { controller.applyMuteState(m) } }
@@ -1752,6 +1814,9 @@ struct InlineVideoPlayerView: View {
                 .contentShape(Rectangle())
                 .highPriorityGesture(
                     DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .updating($isScrubGestureActive) { _, state, _ in
+                            state = true
+                        }
                         .onChanged { value in
                             if !controller.isScrubbing {
                                 isInteracting = true

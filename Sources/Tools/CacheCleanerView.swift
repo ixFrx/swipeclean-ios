@@ -348,7 +348,7 @@ struct CacheCleanerView: View {
                         )
                 }
                 .buttonStyle(CardPressStyle())
-                .disabled(snapshot.rawFreeBytes <= CacheCleanerService.safetyFloorBytes + CacheCleanerService.minimumChunkBytes)
+                .disabled(snapshot.rawFreeBytes <= CacheCleanerService.minimumRequiredRawFreeToStartBytes)
             }
         }
     }

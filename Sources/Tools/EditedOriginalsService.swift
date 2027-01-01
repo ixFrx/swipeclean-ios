@@ -96,7 +96,7 @@ enum EditedOriginalsService {
         excludingAssetIDs: Set<String>,
         onProgress: @escaping @Sendable (Int, Int) -> Void
     ) async -> [EditedOriginalItem] {
-        await Task.detached(priority: .userInitiated) {
+        let worker: Task<[EditedOriginalItem], Never> = Task.detached(priority: .userInitiated) {
             let smartScreenRecIDs = LibraryIndexEngine.fetchLocalIDSet(for: .smartAlbumScreenRecordings)
 
             let options = PHFetchOptions()
@@ -148,7 +148,12 @@ enum EditedOriginalsService {
                 return lhs.totalOriginalAssetBytes > rhs.totalOriginalAssetBytes
             }
             return flagged
-        }.value
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
     private nonisolated static func inspectAssetForEditedOriginal(
@@ -202,7 +207,12 @@ enum EditedOriginalsService {
         if asset.mediaType == .video && hasFullSizeVideo && hasBaseVideo {
             kind = .video
             renderedEditBytes = fullSizeVideoBytes
-        } else if asset.mediaType == .image && hasFullSizePhoto && hasBasePhoto && hasAdjustmentData {
+        } else if asset.mediaType == .image
+                    && !asset.mediaSubtypes.contains(.photoLive)
+                    && hasFullSizePhoto
+                    && hasBasePhoto
+                    && hasAdjustmentData
+        {
             kind = .photo
             renderedEditBytes = fullSizePhotoBytes
         } else {
@@ -255,7 +265,13 @@ enum EditedOriginalsService {
             throw FlattenEditedError.assetNotFound
         }
 
-        let liveTotalBytes = max(item.totalOriginalAssetBytes, LibraryIndexEngine.computeAssetByteSize(asset))
+        // Re-verify the asset still carries an edited original bundle in case it was reverted in Photos.
+        guard let liveCandidate = inspectAssetForEditedOriginal(asset, smartScreenRecordingIDs: []) else {
+            return .skipped(reason: "This item no longer has a removable unedited original bundle.")
+        }
+        let liveTotalBytes = liveCandidate.totalOriginalAssetBytes > 0
+            ? liveCandidate.totalOriginalAssetBytes
+            : item.totalOriginalAssetBytes
 
         switch item.kind {
         case .video:
@@ -355,25 +371,78 @@ enum EditedOriginalsService {
         )
     }
 
+    private final class PhotoKitRequestGate<T: Sendable>: @unchecked Sendable {
+        struct State: Sendable {
+            var continuation: CheckedContinuation<T, Error>?
+            var requestID: PHImageRequestID = PHInvalidImageRequestID
+            var isFinished = false
+        }
+        private let lock = OSAllocatedUnfairLock(initialState: State())
+
+        func install(_ continuation: CheckedContinuation<T, Error>) -> Bool {
+            let alreadyFinished: Bool = lock.withLock { state in
+                if state.isFinished { return true }
+                state.continuation = continuation
+                return false
+            }
+            if alreadyFinished {
+                continuation.resume(throwing: CancellationError())
+                return false
+            }
+            return true
+        }
+
+        func installRequestID(_ id: PHImageRequestID) {
+            let cancelImmediately: Bool = lock.withLock { state in
+                if state.isFinished { return true }
+                state.requestID = id
+                return false
+            }
+            if cancelImmediately && id != PHInvalidImageRequestID {
+                PHImageManager.default().cancelImageRequest(id)
+            }
+        }
+
+        func finish(_ result: Result<T, Error>) {
+            let cont: CheckedContinuation<T, Error>? = lock.withLock { state in
+                guard !state.isFinished else { return nil }
+                state.isFinished = true
+                state.requestID = PHInvalidImageRequestID
+                let c = state.continuation
+                state.continuation = nil
+                return c
+            }
+            guard let cont else { return }
+            switch result {
+            case .success(let value): cont.resume(returning: value)
+            case .failure(let err): cont.resume(throwing: err)
+            }
+        }
+
+        func cancel() {
+            let (cont, id): (CheckedContinuation<T, Error>?, PHImageRequestID) = lock.withLock { state in
+                let reqID = state.requestID
+                state.requestID = PHInvalidImageRequestID
+                guard !state.isFinished else { return (nil, reqID) }
+                state.isFinished = true
+                let c = state.continuation
+                state.continuation = nil
+                return (c, reqID)
+            }
+            if id != PHInvalidImageRequestID {
+                PHImageManager.default().cancelImageRequest(id)
+            }
+            cont?.resume(throwing: CancellationError())
+        }
+    }
+
     private static func requestCurrentEditedAVAsset(for asset: PHAsset) async throws -> SendableEditedAVBox {
         let assetBox = SendableEditedAssetBox(asset: asset)
-        let requestIDLock = OSAllocatedUnfairLock<PHImageRequestID>(initialState: PHInvalidImageRequestID)
+        let gate = PhotoKitRequestGate<SendableEditedAVBox>()
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let resumedLock = OSAllocatedUnfairLock(initialState: false)
-                let resumeOnce: @Sendable (Result<SendableEditedAVBox, Error>) -> Void = { result in
-                    let shouldResume = resumedLock.withLock { already -> Bool in
-                        if already { return false }
-                        already = true
-                        return true
-                    }
-                    guard shouldResume else { return }
-                    switch result {
-                    case .success(let box): continuation.resume(returning: box)
-                    case .failure(let err): continuation.resume(throwing: err)
-                    }
-                }
+                guard gate.install(continuation) else { return }
 
                 let options = PHVideoRequestOptions()
                 options.version = .current
@@ -383,24 +452,21 @@ enum EditedOriginalsService {
                 let reqID = PHImageManager.default().requestAVAsset(forVideo: assetBox.asset, options: options) { avAsset, _, info in
                     let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
                     if cancelled {
-                        resumeOnce(.failure(CancellationError()))
+                        gate.finish(.failure(CancellationError()))
                         return
                     }
                     if let avAsset {
-                        resumeOnce(.success(SendableEditedAVBox(avAsset: avAsset)))
+                        gate.finish(.success(SendableEditedAVBox(avAsset: avAsset)))
                     } else if let err = info?[PHImageErrorKey] as? Error {
-                        resumeOnce(.failure(err))
+                        gate.finish(.failure(err))
                     } else {
-                        resumeOnce(.failure(FlattenEditedError.unavailableVideoAsset))
+                        gate.finish(.failure(FlattenEditedError.unavailableVideoAsset))
                     }
                 }
-                requestIDLock.withLock { $0 = reqID }
+                gate.installRequestID(reqID)
             }
         } onCancel: {
-            let id = requestIDLock.withLock { $0 }
-            if id != PHInvalidImageRequestID {
-                PHImageManager.default().cancelImageRequest(id)
-            }
+            gate.cancel()
         }
     }
 
@@ -522,27 +588,20 @@ enum EditedOriginalsService {
         )
     }
 
+    private struct PhotoDataPayload: Sendable {
+        let data: Data
+        let dataUTI: String?
+    }
+
     private static func requestRenderedEditedPhotoData(
         for asset: PHAsset
     ) async throws -> (data: Data, dataUTI: String?) {
         let assetBox = SendableEditedAssetBox(asset: asset)
-        let requestIDLock = OSAllocatedUnfairLock<PHImageRequestID>(initialState: PHInvalidImageRequestID)
+        let gate = PhotoKitRequestGate<PhotoDataPayload>()
 
-        return try await withTaskCancellationHandler {
+        let payload = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let resumedLock = OSAllocatedUnfairLock(initialState: false)
-                let resumeOnce: @Sendable (Result<(Data, String?), Error>) -> Void = { result in
-                    let shouldResume = resumedLock.withLock { already -> Bool in
-                        if already { return false }
-                        already = true
-                        return true
-                    }
-                    guard shouldResume else { return }
-                    switch result {
-                    case .success(let payload): continuation.resume(returning: payload)
-                    case .failure(let err): continuation.resume(throwing: err)
-                    }
-                }
+                guard gate.install(continuation) else { return }
 
                 let options = PHImageRequestOptions()
                 options.version = .current
@@ -556,25 +615,23 @@ enum EditedOriginalsService {
                 ) { data, dataUTI, _, info in
                     let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
                     if cancelled {
-                        resumeOnce(.failure(CancellationError()))
+                        gate.finish(.failure(CancellationError()))
                         return
                     }
                     if let data, !data.isEmpty {
-                        resumeOnce(.success((data, dataUTI)))
+                        gate.finish(.success(PhotoDataPayload(data: data, dataUTI: dataUTI)))
                     } else if let err = info?[PHImageErrorKey] as? Error {
-                        resumeOnce(.failure(err))
+                        gate.finish(.failure(err))
                     } else {
-                        resumeOnce(.failure(FlattenEditedError.unavailablePhotoData))
+                        gate.finish(.failure(FlattenEditedError.unavailablePhotoData))
                     }
                 }
-                requestIDLock.withLock { $0 = reqID }
+                gate.installRequestID(reqID)
             }
         } onCancel: {
-            let id = requestIDLock.withLock { $0 }
-            if id != PHInvalidImageRequestID {
-                PHImageManager.default().cancelImageRequest(id)
-            }
+            gate.cancel()
         }
+        return (payload.data, payload.dataUTI)
     }
 
     private nonisolated static func fileSizeOnDisk(at url: URL) -> Int64 {

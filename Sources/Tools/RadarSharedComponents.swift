@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreGraphics
 import Foundation
+import ImageIO
 import Photos
 import SwiftUI
 import UIKit
@@ -296,7 +297,7 @@ private struct SendableRadarPHAssetBox: @unchecked Sendable {
 /// and PhotoKit callbacks can NEVER double-resume or hang.
 enum RadarAVAssetLoader {
     private final class RequestGate: @unchecked Sendable {
-        struct State {
+        struct State: Sendable {
             var continuation: CheckedContinuation<(avBox: SendableRadarAVBox?, isInCloud: Bool, hadOtherError: Bool), Never>?
             var requestID: PHImageRequestID = PHInvalidImageRequestID
             var isFinished: Bool = false
@@ -461,6 +462,24 @@ struct FastImageContrastStats: Sendable {
 }
 
 enum RadarBitmapAnalyzer {
+    /// Converts `UIImage.Orientation` (returned by `PHImageManager.requestImage`) into
+    /// `CGImagePropertyOrientation` so Vision OCR, Aesthetics, and Face Quality always see upright pixels.
+    nonisolated static func cgImagePropertyOrientation(
+        for orientation: UIImage.Orientation
+    ) -> CGImagePropertyOrientation {
+        switch orientation {
+        case .up: return .up
+        case .down: return .down
+        case .left: return .left
+        case .right: return .right
+        case .upMirrored: return .upMirrored
+        case .downMirrored: return .downMirrored
+        case .leftMirrored: return .leftMirrored
+        case .rightMirrored: return .rightMirrored
+        @unknown default: return .up
+        }
+    }
+
     /// Fast deterministic 96×96 RGBA8 pixel-stats analysis (<0.3 ms, zero Metal/CoreImage cache churn).
     nonisolated static func analyzeContrastStats(cgImage: CGImage) -> FastImageContrastStats? {
         let width = 96
@@ -639,9 +658,11 @@ struct RadarAssetPreviewSheet: View {
     let onQueueToTrash: ((String) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var remainingIDs: [String]
     @State private var currentIndex: Int
+    @State private var loadedAsset: PHAsset?
     @State private var isZoomed = false
     @State private var isInteracting = false
     @State private var xrayAsset: PHAsset?
@@ -658,6 +679,13 @@ struct RadarAssetPreviewSheet: View {
         self.onQueueToTrash = onQueueToTrash
         _remainingIDs = State(initialValue: context.assetIDs)
         _currentIndex = State(initialValue: context.initialIndex)
+        let initialID = (!context.assetIDs.isEmpty && context.initialIndex >= 0 && context.initialIndex < context.assetIDs.count)
+            ? context.assetIDs[context.initialIndex]
+            : nil
+        let initialAsset = initialID.flatMap {
+            PHAsset.fetchAssets(withLocalIdentifiers: [$0], options: nil).firstObject
+        }
+        _loadedAsset = State(initialValue: initialAsset)
     }
 
     private var activeAssetID: String? {
@@ -665,9 +693,14 @@ struct RadarAssetPreviewSheet: View {
         return remainingIDs[currentIndex]
     }
 
-    private var activeAsset: PHAsset? {
-        guard let id = activeAssetID else { return nil }
-        return PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
+    private func reloadActiveAsset() {
+        isZoomed = false
+        isInteracting = false
+        guard let id = activeAssetID else {
+            loadedAsset = nil
+            return
+        }
+        loadedAsset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
     }
 
     var body: some View {
@@ -675,7 +708,7 @@ struct RadarAssetPreviewSheet: View {
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                if let asset = activeAsset, let assetID = activeAssetID {
+                if let asset = loadedAsset, let assetID = activeAssetID {
                     VStack(spacing: 10) {
                         if context.badgeByAssetID[assetID] != nil || context.detailByAssetID[assetID] != nil {
                             VStack(alignment: .leading, spacing: 3) {
@@ -707,7 +740,7 @@ struct RadarAssetPreviewSheet: View {
                                 asset: asset,
                                 cardSize: geo.size,
                                 isActive: true,
-                                isVideoPaused: false,
+                                isVideoPaused: xrayAsset != nil || scenePhase != .active,
                                 libraryStore: libraryStore,
                                 isZoomed: $isZoomed,
                                 isInteracting: $isInteracting,
@@ -793,7 +826,7 @@ struct RadarAssetPreviewSheet: View {
                         .foregroundStyle(.white)
                 }
             }
-            .navigationTitle(activeAsset?.mediaType == .video ? "Preview Video" : "Preview Photo")
+            .navigationTitle(loadedAsset?.mediaType == .video ? "Preview Video" : "Preview Photo")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -806,6 +839,7 @@ struct RadarAssetPreviewSheet: View {
             }
         }
         .preferredColorScheme(.dark)
+        .onChange(of: activeAssetID) { _, _ in reloadActiveAsset() }
         .sheet(
             isPresented: Binding(
                 get: { xrayAsset != nil },

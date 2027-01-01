@@ -233,7 +233,7 @@ enum StudyClutterService {
             }())
         let recBox = SendableStudyFetchBox(fetchResult: screenRecFetch)
 
-        return try await Task.detached(priority: .userInitiated) {
+        let worker: Task<StudyScanResult, Error> = Task.detached(priority: .userInitiated) {
             let totalImages = imageBox.fetchResult.count
             let totalRecs = recBox.fetchResult.count
             let grandTotal = totalImages + totalRecs
@@ -292,6 +292,7 @@ enum StudyClutterService {
                     guard !asset.isFavorite, !excludedAssetIDs.contains(assetID) else { return }
 
                     var decodedCG: CGImage?
+                    var decodedOrientation: CGImagePropertyOrientation = .up
                     var wasInCloudOnly = false
 
                     imageManager.requestImage(
@@ -300,8 +301,9 @@ enum StudyClutterService {
                         contentMode: .aspectFit,
                         options: fastOptions
                     ) { image, info in
-                        if let cg = image?.cgImage {
+                        if let image, let cg = image.cgImage {
                             decodedCG = cg
+                            decodedOrientation = RadarBitmapAnalyzer.cgImagePropertyOrientation(for: image.imageOrientation)
                         } else if (info?[PHImageResultIsInCloudKey] as? Bool) == true {
                             wasInCloudOnly = true
                         }
@@ -314,9 +316,12 @@ enum StudyClutterService {
                             targetSize: targetSize,
                             contentMode: .aspectFit,
                             options: crispOptions
-                        ) { image, _ in
-                            if let crispCG = image?.cgImage {
+                        ) { image, info in
+                            if let image, let crispCG = image.cgImage {
                                 decodedCG = crispCG
+                                decodedOrientation = RadarBitmapAnalyzer.cgImagePropertyOrientation(for: image.imageOrientation)
+                            } else if (info?[PHImageResultIsInCloudKey] as? Bool) == true {
+                                wasInCloudOnly = true
                             }
                         }
                     } else if decodedCG == nil && !wasInCloudOnly {
@@ -326,8 +331,9 @@ enum StudyClutterService {
                             contentMode: .aspectFit,
                             options: crispOptions
                         ) { image, info in
-                            if let cg = image?.cgImage {
+                            if let image, let cg = image.cgImage {
                                 decodedCG = cg
+                                decodedOrientation = RadarBitmapAnalyzer.cgImagePropertyOrientation(for: image.imageOrientation)
                             } else if (info?[PHImageResultIsInCloudKey] as? Bool) == true {
                                 wasInCloudOnly = true
                             }
@@ -338,6 +344,15 @@ enum StudyClutterService {
                         if wasInCloudOnly && !includeCloudThumbnails {
                             skippedCloudCount += 1
                         }
+                        return
+                    }
+
+                    // Skip tiny degraded iCloud thumbnails that are too low-res for reliable OCR
+                    if max(cgImage.width, cgImage.height) < 200
+                        && max(asset.pixelWidth, asset.pixelHeight) >= 400
+                        && !includeCloudThumbnails
+                    {
+                        skippedCloudCount += 1
                         return
                     }
 
@@ -366,8 +381,8 @@ enum StudyClutterService {
                         return hasLocalCameraEXIF(for: asset, imageManager: imageManager)
                     }()
 
-                    // Bilingual Arabic + English OCR ONLY on pre-screened candidates
-                    let ocr = runBilingualOCR(cgImage: cgImage, config: ocrConfig)
+                    // Bilingual Arabic + English OCR ONLY on pre-screened candidates (upright EXIF orientation)
+                    let ocr = runBilingualOCR(cgImage: cgImage, orientation: decodedOrientation, config: ocrConfig)
                     guard let match = classifyStudySignals(
                         ocrLines: ocr.lines,
                         stats: stats,
@@ -385,7 +400,7 @@ enum StudyClutterService {
                         if computed > 0 { newlyComputedSizes[assetID] = computed }
                     }
 
-                    let featurePrint = computeFeaturePrint(cgImage: cgImage)
+                    let featurePrint = computeFeaturePrint(cgImage: cgImage, orientation: decodedOrientation)
                     let item = StudyClutterItem(
                         id: assetID,
                         category: match.category,
@@ -455,9 +470,23 @@ enum StudyClutterService {
                     for: asset,
                     includeCloud: includeCloudThumbnails
                 )
+                if Task.isCancelled { throw CancellationError() }
                 guard let avBox = avResult.avBox else {
-                    if avResult.isInCloud && !includeCloudThumbnails {
+                    if !includeCloudThumbnails && (avResult.isInCloud || !avResult.hadOtherError) {
                         skippedCloudCount += 1
+                    }
+                    if j % 5 == 0 || j == totalRecs - 1 {
+                        onProgress(
+                            StudyScanProgress(
+                                scanned: scannedCount,
+                                total: grandTotal,
+                                foundCount: detected.count,
+                                foundBytes: foundBytes,
+                                skippedCloudCount: skippedCloudCount,
+                                phaseTitle: "Checking screen recordings…",
+                                isCoolingDown: false
+                            )
+                        )
                     }
                     continue
                 }
@@ -565,7 +594,13 @@ enum StudyClutterService {
                 newlyComputedSizes: newlyComputedSizes,
                 wasStoppedEarly: stopToken.isStopped
             )
-        }.value
+        }
+
+        return try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
     // MARK: - Bilingual Arabic + English OCR Configuration & Matching
@@ -605,6 +640,7 @@ enum StudyClutterService {
 
     private nonisolated static func runBilingualOCR(
         cgImage: CGImage,
+        orientation: CGImagePropertyOrientation = .up,
         config: BilingualOCRConfig
     ) -> (lines: [String], fullText: String) {
         let request = VNRecognizeTextRequest()
@@ -613,7 +649,7 @@ enum StudyClutterService {
         request.usesLanguageCorrection = false
         request.minimumTextHeight = 0.015
 
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
         do {
             try handler.perform([request])
         } catch {
@@ -929,10 +965,13 @@ enum StudyClutterService {
 
     // MARK: - Vision Feature Print & Duplicate-Style Visual Clustering
 
-    private nonisolated static func computeFeaturePrint(cgImage: CGImage) -> VNFeaturePrintObservation? {
+    private nonisolated static func computeFeaturePrint(
+        cgImage: CGImage,
+        orientation: CGImagePropertyOrientation = .up
+    ) -> VNFeaturePrintObservation? {
         let request = VNGenerateImageFeaturePrintRequest()
         request.revision = VNGenerateImageFeaturePrintRequestRevision2
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
         do {
             try handler.perform([request])
             return request.results?.first

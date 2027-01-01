@@ -33,6 +33,7 @@ struct StudyClutterView: View {
     @State private var skippedCloudCount: Int = 0
 
     @State private var scanTask: Task<Void, Never>?
+    @State private var activeScanID = UUID()
     @State private var activeStopToken: RadarStopToken?
     @State private var previewContext: RadarPreviewContext?
     @State private var showTrashSheet = false
@@ -134,6 +135,7 @@ struct StudyClutterView: View {
         .onAppear { updateScopePreview() }
         .onChange(of: yearFilter) { _, _ in updateScopePreview() }
         .onDisappear {
+            activeScanID = UUID()
             scanTask?.cancel()
             scanTask = nil
         }
@@ -769,6 +771,8 @@ struct StudyClutterView: View {
 
         let token = RadarStopToken()
         activeStopToken = token
+        let scanID = UUID()
+        activeScanID = scanID
 
         isScanning = true
         hasResults = false
@@ -799,18 +803,22 @@ struct StudyClutterView: View {
                     stopToken: token,
                     onProgress: { progress in
                         Task { @MainActor in
+                            guard activeScanID == scanID else { return }
                             scanProgress = progress
                             skippedCloudCount = progress.skippedCloudCount
                         }
                     },
                     onPartialClusters: { partial in
                         Task { @MainActor in
+                            guard activeScanID == scanID else { return }
                             // Filter out anything the user already protected or trashed mid-scan
                             let activeExcluded = libraryStore.radarExcludedAssetIDsSnapshot()
                             clusters = pruneExcludedFromClusters(partial, excluded: activeExcluded)
                         }
                     }
                 )
+
+                guard activeScanID == scanID else { return }
 
                 if !result.newlyComputedSizes.isEmpty {
                     libraryStore.mergeComputedFileSizes(result.newlyComputedSizes)
@@ -823,8 +831,10 @@ struct StudyClutterView: View {
                 isScanning = false
                 hasResults = true
             } catch is CancellationError {
+                guard activeScanID == scanID else { return }
                 isScanning = false
             } catch {
+                guard activeScanID == scanID else { return }
                 isScanning = false
                 errorMessage = error.localizedDescription
             }
@@ -838,6 +848,7 @@ struct StudyClutterView: View {
 
     private func cancelScanCompletely() {
         HapticsManager.shared.buttonTap()
+        activeScanID = UUID()
         scanTask?.cancel()
         scanTask = nil
         activeStopToken = nil
@@ -847,6 +858,7 @@ struct StudyClutterView: View {
     }
 
     private func resetToSetup() {
+        activeScanID = UUID()
         scanTask?.cancel()
         scanTask = nil
         activeStopToken = nil
@@ -911,6 +923,9 @@ struct StudyClutterView: View {
     private func pruneHandledIDs(_ removed: Set<String>) {
         selectedIDs.subtract(removed)
         clusters = pruneExcludedFromClusters(clusters, excluded: removed)
+        if selectedCategory != nil && filteredClusters.isEmpty && !clusters.isEmpty {
+            selectedCategory = nil
+        }
     }
 
     private func pruneExcludedFromClusters(
