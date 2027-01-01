@@ -14,6 +14,8 @@ enum AppRoute: Hashable, Sendable {
     case savedJunk
     case duplicates
     case filesCleaner
+    case editedOriginals
+    case cacheCleaner
 }
 
 extension View {
@@ -43,6 +45,10 @@ extension View {
                 DuplicateFinderView(libraryStore: libraryStore)
             case .filesCleaner:
                 FilesCleanerView(libraryStore: libraryStore)
+            case .editedOriginals:
+                EditedOriginalsView(libraryStore: libraryStore)
+            case .cacheCleaner:
+                CacheCleanerView()
             }
         }
     }

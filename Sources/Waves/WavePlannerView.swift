@@ -384,7 +384,7 @@ struct WavePlannerView: View {
                     .foregroundStyle(.white.opacity(0.65))
                 Spacer()
                 Menu {
-                    ForEach(WaveSortMode.allCases) { mode in
+                    ForEach(WaveSortMode.availableModes(for: bucket.effectiveMediaScope)) { mode in
                         Button {
                             HapticsManager.shared.buttonTap()
                             sortMode = mode
@@ -404,10 +404,13 @@ struct WavePlannerView: View {
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.caption2)
                     }
-                    .foregroundStyle(OLEDTheme.cyanAccent)
+                    .foregroundStyle(sortMode == .bloatRateFirst ? OLEDTheme.amberAccent : OLEDTheme.cyanAccent)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(OLEDTheme.cyanAccent.opacity(0.14), in: Capsule())
+                    .background(
+                        (sortMode == .bloatRateFirst ? OLEDTheme.amberAccent : OLEDTheme.cyanAccent).opacity(0.14),
+                        in: Capsule()
+                    )
                 }
             }
         }
@@ -606,7 +609,11 @@ struct WavePlannerView: View {
                             Text("•")
                             Text(ByteSizeFormatter.format(chunk.totalBytes))
                         }
-                        if chunk.estimatedSavingsBytes > 1_000_000 && !chunk.status.isCompleted {
+                        if sortMode == .bloatRateFirst, let rate = chunk.averageVideoBloatRateMBPerMin {
+                            Text("•")
+                            Text(AssetMetadataRecord.formatBloatRate(rate))
+                                .foregroundStyle(OLEDTheme.amberAccent)
+                        } else if chunk.estimatedSavingsBytes > 1_000_000 && !chunk.status.isCompleted {
                             Text("•")
                             Text("Est. ~\(ByteSizeFormatter.format(chunk.estimatedSavingsBytes))")
                                 .foregroundStyle(OLEDTheme.emeraldAccent)

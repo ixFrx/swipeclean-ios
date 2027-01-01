@@ -1,7 +1,170 @@
 import AVFoundation
 import CoreMedia
+import ImageIO
 import Photos
 import SwiftUI
+import UniformTypeIdentifiers
+import os
+
+// MARK: - Full-Resolution Single Video Frame Grabber
+
+private struct SendableFramePHAssetBox: @unchecked Sendable {
+    let asset: PHAsset
+}
+
+private struct SendableFrameAVAssetBox: @unchecked Sendable {
+    let avAsset: AVAsset
+}
+
+enum VideoFrameGrabError: LocalizedError, Sendable {
+    case unavailableVideoAsset
+    case failedToExtractFrame
+    case failedToEncodeImage
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailableVideoAsset:
+            return "Video isn't ready yet — wait a moment or check iCloud connection."
+        case .failedToExtractFrame:
+            return "Could not extract a full-resolution frame at this timestamp."
+        case .failedToEncodeImage:
+            return "Could not encode the captured frame to HEIC/JPEG."
+        }
+    }
+}
+
+/// Extracts an exact, full-resolution video frame at zero time tolerance (`appliesPreferredTrackTransform = true`)
+/// and saves it to Apple Photos preserving the original video's `creationDate` and `location`.
+enum VideoFrameGrabber {
+    @discardableResult
+    static func grabAndSaveFrame(
+        from phAsset: PHAsset,
+        avAsset: AVAsset? = nil,
+        at timeSeconds: Double
+    ) async throws -> String? {
+        let resolvedAVBox: SendableFrameAVAssetBox
+        if let avAsset {
+            resolvedAVBox = SendableFrameAVAssetBox(avAsset: avAsset)
+        } else {
+            resolvedAVBox = try await requestHighQualityAVAsset(for: phAsset)
+        }
+
+        let safeSeconds: Double = (timeSeconds.isFinite && timeSeconds >= 0) ? timeSeconds : 0
+        let cgImage: CGImage = try await extractCGImage(from: resolvedAVBox.avAsset, atSeconds: safeSeconds)
+
+        let tempFileURL: URL = try await Task.detached(priority: .userInitiated) {
+            try writeCGImageToTempFile(cgImage)
+        }.value
+        defer { try? FileManager.default.removeItem(at: tempFileURL) }
+
+        return try await PhotoAlbumPreserver.saveMediaToLibrary(
+            fileURL: tempFileURL,
+            resourceType: .photo,
+            originalCreationDate: phAsset.creationDate,
+            originalLocation: phAsset.location,
+            originalIsFavorite: false,
+            modifiableAlbumIDs: []
+        )
+    }
+
+    private static func requestHighQualityAVAsset(for phAsset: PHAsset) async throws -> SendableFrameAVAssetBox {
+        let box = SendableFramePHAssetBox(asset: phAsset)
+        return try await withCheckedThrowingContinuation { continuation in
+            let resumedLock = OSAllocatedUnfairLock(initialState: false)
+            let resumeOnce: @Sendable (Result<SendableFrameAVAssetBox, Error>) -> Void = { result in
+                let shouldResume = resumedLock.withLock { already -> Bool in
+                    if already { return false }
+                    already = true
+                    return true
+                }
+                guard shouldResume else { return }
+                switch result {
+                case .success(let avBox): continuation.resume(returning: avBox)
+                case .failure(let err): continuation.resume(throwing: err)
+                }
+            }
+
+            let options = PHVideoRequestOptions()
+            options.version = .current
+            options.deliveryMode = .highQualityFormat
+            options.isNetworkAccessAllowed = true
+
+            PHImageManager.default().requestAVAsset(forVideo: box.asset, options: options) { avAsset, _, info in
+                if let avAsset {
+                    resumeOnce(.success(SendableFrameAVAssetBox(avAsset: avAsset)))
+                } else if let err = info?[PHImageErrorKey] as? Error {
+                    resumeOnce(.failure(err))
+                } else {
+                    resumeOnce(.failure(VideoFrameGrabError.unavailableVideoAsset))
+                }
+            }
+        }
+    }
+
+    private static func extractCGImage(from avAsset: AVAsset, atSeconds seconds: Double) async throws -> CGImage {
+        let generator = AVAssetImageGenerator(asset: avAsset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        generator.maximumSize = .zero
+
+        let durationSeconds: Double = {
+            if let cm = try? await avAsset.load(.duration), cm.isNumeric && cm.seconds.isFinite && cm.seconds > 0 {
+                return cm.seconds
+            }
+            return 0
+        }()
+
+        let clampedSeconds: Double = durationSeconds > 0.04
+            ? min(max(0, seconds), max(0, durationSeconds - 0.02))
+            : max(0, seconds)
+        let primaryTime = CMTime(seconds: clampedSeconds, preferredTimescale: 600)
+
+        do {
+            let result = try await generator.image(at: primaryTime)
+            return result.image
+        } catch {
+            // Retry slightly earlier if exact EOF frame boundary refused decoding
+            let fallbackSeconds = max(0, clampedSeconds - 0.08)
+            let fallbackTime = CMTime(seconds: fallbackSeconds, preferredTimescale: 600)
+            do {
+                let result = try await generator.image(at: fallbackTime)
+                return result.image
+            } catch {
+                throw VideoFrameGrabError.failedToExtractFrame
+            }
+        }
+    }
+
+    private nonisolated static func writeCGImageToTempFile(_ cgImage: CGImage) throws -> URL {
+        let tempDir = FileManager.default.temporaryDirectory
+        let heicURL = tempDir.appendingPathComponent("swipeclean_still_\(UUID().uuidString).heic")
+        if let dest = CGImageDestinationCreateWithURL(heicURL as CFURL, UTType.heic.identifier as CFString, 1, nil) {
+            let options: [CFString: Any] = [
+                kCGImageDestinationLossyCompressionQuality: 0.92
+            ]
+            CGImageDestinationAddImage(dest, cgImage, options as CFDictionary)
+            if CGImageDestinationFinalize(dest) {
+                return heicURL
+            }
+            try? FileManager.default.removeItem(at: heicURL)
+        }
+
+        let jpegURL = tempDir.appendingPathComponent("swipeclean_still_\(UUID().uuidString).jpg")
+        guard let jpegDest = CGImageDestinationCreateWithURL(jpegURL as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
+            throw VideoFrameGrabError.failedToEncodeImage
+        }
+        let options: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: 0.94
+        ]
+        CGImageDestinationAddImage(jpegDest, cgImage, options as CFDictionary)
+        guard CGImageDestinationFinalize(jpegDest) else {
+            try? FileManager.default.removeItem(at: jpegURL)
+            throw VideoFrameGrabError.failedToEncodeImage
+        }
+        return jpegURL
+    }
+}
 
 // MARK: - Single-Video Trim + 60fps HEVC Shrink Sheet
 
@@ -46,6 +209,10 @@ struct VideoCompressSheet: View {
     @State private var isPlayingPreview = false
     @State private var playheadSeconds: Double = 0
     @State private var previewTimeObserver: Any?
+    @State private var isGrabbingFrame = false
+    @State private var frameToastMessage: String?
+    @State private var frameToastIsError = false
+    @State private var frameToastTask: Task<Void, Never>?
 
     private enum SheetPhase {
         case loadingSpecs, ready
@@ -121,7 +288,34 @@ struct VideoCompressSheet: View {
                     }
                     .padding(18)
                 }
+
+                if let toast = frameToastMessage {
+                    VStack {
+                        HStack(spacing: 7) {
+                            Image(systemName: frameToastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(frameToastIsError ? OLEDTheme.amberAccent : OLEDTheme.emeraldAccent)
+                            Text(toast)
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Color.black.opacity(0.86), in: Capsule())
+                        .overlay(
+                            Capsule().strokeBorder(
+                                (frameToastIsError ? OLEDTheme.amberAccent : OLEDTheme.emeraldAccent).opacity(0.45),
+                                lineWidth: 1
+                            )
+                        )
+                        .padding(.top, 10)
+                        Spacer()
+                    }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+                }
             }
+            .animation(.spring(response: 0.28, dampingFraction: 0.84), value: frameToastMessage)
             .navigationTitle(specs?.isScreenRecording == true ? "Shrink Recording" : "Trim & Shrink Video")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
@@ -138,7 +332,12 @@ struct VideoCompressSheet: View {
         .preferredColorScheme(.dark)
         .interactiveDismissDisabled(phase.isRunning)
         .task { await loadSpecsAndFilmstrip() }
-        .onDisappear { teardownPreviewPlayer(); cancellationHandle.cancel(); activeTask?.cancel() }
+        .onDisappear {
+            frameToastTask?.cancel()
+            teardownPreviewPlayer()
+            cancellationHandle.cancel()
+            activeTask?.cancel()
+        }
     }
 
     private var sourceSpecsCard: some View {
@@ -186,21 +385,64 @@ struct VideoCompressSheet: View {
             }
 
             if let player = previewPlayer {
-                ZStack(alignment: .bottomTrailing) {
+                ZStack(alignment: .bottom) {
                     TrimPreviewPlayerView(player: player)
                         .frame(height: 160)
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .onTapGesture { togglePreviewPlayback() }
 
-                    Button { togglePreviewPlayback() } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: isPlayingPreview ? "pause.fill" : "play.fill").font(.caption2.weight(.bold))
-                            Text(isPlayingPreview ? "Pause" : "Preview Cut").font(.caption2.weight(.bold))
+                    HStack(spacing: 8) {
+                        Button { grabCurrentFrame() } label: {
+                            HStack(spacing: 5) {
+                                if isGrabbingFrame {
+                                    ProgressView().controlSize(.mini).tint(.white)
+                                } else {
+                                    Image(systemName: "camera.viewfinder").font(.caption2.weight(.bold))
+                                }
+                                Text("Save Still").font(.caption2.weight(.bold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.7))
                         }
-                        .foregroundStyle(.white).padding(.horizontal, 11).padding(.vertical, 6)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .buttonStyle(.plain)
+                        .disabled(isGrabbingFrame)
+
+                        Spacer()
+
+                        Button { togglePreviewPlayback() } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: isPlayingPreview ? "pause.fill" : "play.fill").font(.caption2.weight(.bold))
+                                Text(isPlayingPreview ? "Pause" : "Preview Cut").font(.caption2.weight(.bold))
+                            }
+                            .foregroundStyle(.white).padding(.horizontal, 11).padding(.vertical, 6)
+                            .background(.ultraThinMaterial, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain).padding(10)
+                    .padding(10)
+                }
+            } else {
+                HStack {
+                    Spacer()
+                    Button { grabCurrentFrame() } label: {
+                        HStack(spacing: 5) {
+                            if isGrabbingFrame {
+                                ProgressView().controlSize(.mini).tint(.white)
+                            } else {
+                                Image(systemName: "camera.viewfinder").font(.caption2.weight(.bold))
+                            }
+                            Text("Save Still Frame").font(.caption2.weight(.bold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isGrabbingFrame)
                 }
             }
 
@@ -548,6 +790,42 @@ struct VideoCompressSheet: View {
     private func cancelCompression() {
         HapticsManager.shared.buttonTap()
         cancellationHandle.cancel(); activeTask?.cancel(); activeTask = nil; phase = .ready
+    }
+
+    private func grabCurrentFrame() {
+        guard !isGrabbingFrame else { return }
+        HapticsManager.shared.buttonTap()
+        isGrabbingFrame = true
+        let targetAsset = asset
+        let loadedAVAsset = previewPlayer?.currentItem?.asset
+        let captureTime = playheadSeconds
+
+        Task { @MainActor in
+            defer { isGrabbingFrame = false }
+            do {
+                _ = try await VideoFrameGrabber.grabAndSaveFrame(
+                    from: targetAsset,
+                    avAsset: loadedAVAsset,
+                    at: captureTime
+                )
+                HapticsManager.shared.deletionSucceeded()
+                showFrameToast("Frame saved to Photos (\(Self.formatPrecise(captureTime)))", isError: false)
+            } catch {
+                HapticsManager.shared.deletionFailed()
+                showFrameToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    private func showFrameToast(_ message: String, isError: Bool) {
+        frameToastIsError = isError
+        frameToastMessage = message
+        frameToastTask?.cancel()
+        frameToastTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            guard !Task.isCancelled else { return }
+            frameToastMessage = nil
+        }
     }
 
     private static func formatPrecise(_ seconds: Double) -> String {
@@ -992,5 +1270,41 @@ struct PhotoCompressSheet: View {
     private func cancelCompression() {
         HapticsManager.shared.buttonTap()
         cancellationHandle.cancel(); activeTask?.cancel(); activeTask = nil; phase = .ready
+    }
+
+    private func grabCurrentFrame() {
+        guard !isGrabbingFrame else { return }
+        HapticsManager.shared.buttonTap()
+        isGrabbingFrame = true
+        let targetAsset = asset
+        let loadedAVAsset = previewPlayer?.currentItem?.asset
+        let captureTime = playheadSeconds
+
+        Task { @MainActor in
+            defer { isGrabbingFrame = false }
+            do {
+                _ = try await VideoFrameGrabber.grabAndSaveFrame(
+                    from: targetAsset,
+                    avAsset: loadedAVAsset,
+                    at: captureTime
+                )
+                HapticsManager.shared.deletionSucceeded()
+                showFrameToast("Frame saved to Photos (\(Self.formatPrecise(captureTime)))", isError: false)
+            } catch {
+                HapticsManager.shared.deletionFailed()
+                showFrameToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    private func showFrameToast(_ message: String, isError: Bool) {
+        frameToastIsError = isError
+        frameToastMessage = message
+        frameToastTask?.cancel()
+        frameToastTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            guard !Task.isCancelled else { return }
+            frameToastMessage = nil
+        }
     }
 }

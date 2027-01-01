@@ -74,6 +74,7 @@ struct ShrinkHubSheet: View {
 
     // Quick Shrink state (explicit single source of truth!)
     @State private var selectedChoice: QuickSelectChoice = .count(50)
+    @State private var quickSortMode: WaveSortMode = .largestFirst
     @State private var skipAlreadyShrunk: Bool = true
     @State private var sortedEligibleIDs: [String] = []
     @State private var totalBucketLivePhotoCount: Int = 0
@@ -135,16 +136,26 @@ struct ShrinkHubSheet: View {
         return isVideoHeavyScope ? (count > 50) : (count > 200)
     }
 
-    private var quickEstimate: (currentBytes: Int64, estimatedSaveBytes: Int64) {
+    private var quickEstimate: (currentBytes: Int64, estimatedSaveBytes: Int64, averageVideoBloatRate: Double?) {
         let meta = libraryStore.allMetadataSnapshot()
         let shrunkIDs = libraryStore.compressedOutputIDsSnapshot()
         let settings = libraryStore.compressionSettings
         let skipShrunk = skipAlreadyShrunk
         var current: Int64 = 0
         var save: Int64 = 0
+        var videoBytesSum: Int64 = 0
+        var videoDurSum: TimeInterval = 0
+        var videoCount = 0
         for id in effectiveSelectedIDs {
             if let rec = meta[id] {
                 current += rec.fileSizeBytes
+                if rec.isVideo && rec.fileSizeBytes > 0 {
+                    videoCount += 1
+                    videoBytesSum += rec.fileSizeBytes
+                    if rec.duration.isFinite && rec.duration > 0 {
+                        videoDurSum += rec.duration
+                    }
+                }
                 let plan = CompressionPlanner.plan(
                     record: rec,
                     isAlreadyShrunk: shrunkIDs.contains(id),
@@ -156,7 +167,10 @@ struct ShrinkHubSheet: View {
                 }
             }
         }
-        return (current, min(current, save))
+        let avgRate = videoCount > 0
+            ? AssetMetadataRecord.computeVideoBloatRateMBPerMin(fileSizeBytes: videoBytesSum, durationSeconds: videoDurSum)
+            : nil
+        return (current, min(current, save), avgRate)
     }
 
     private var livePhotoModeBinding: Binding<LivePhotoHandlingMode> {
@@ -539,9 +553,41 @@ struct ShrinkHubSheet: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                         Spacer(minLength: 4)
-                        Text("\(total.formatted()) shrinkable")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(OLEDTheme.emeraldAccent)
+                        if mediaScope != .photosOnly {
+                            Menu {
+                                ForEach(WaveSortMode.availableModes(for: mediaScope)) { sort in
+                                    Button {
+                                        HapticsManager.shared.buttonTap()
+                                        quickSortMode = sort
+                                        Task { await prepareQuickShrinkList() }
+                                    } label: {
+                                        if quickSortMode == sort {
+                                            Label(sort.title, systemImage: "checkmark")
+                                        } else {
+                                            Text(sort.title)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(quickSortMode == .bloatRateFirst ? "MB/min" : quickSortMode.title)
+                                        .font(.caption2.weight(.bold))
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 9, weight: .bold))
+                                }
+                                .foregroundStyle(quickSortMode == .bloatRateFirst ? OLEDTheme.amberAccent : OLEDTheme.cyanAccent)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    (quickSortMode == .bloatRateFirst ? OLEDTheme.amberAccent : OLEDTheme.cyanAccent).opacity(0.14),
+                                    in: Capsule()
+                                )
+                            }
+                        } else {
+                            Text("\(total.formatted()) shrinkable")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(OLEDTheme.emeraldAccent)
+                        }
                     }
 
                     if let exclusionNote = excludedSummaryCaption {
@@ -634,6 +680,11 @@ struct ShrinkHubSheet: View {
                             Text("Estimated savings: ~\(ByteSizeFormatter.format(est.estimatedSaveBytes))")
                                 .font(.caption.weight(.bold).monospacedDigit())
                                 .foregroundStyle(OLEDTheme.emeraldAccent)
+                            if quickSortMode == .bloatRateFirst, let avgRate = est.averageVideoBloatRate {
+                                Text("Avg. video bloat rate: \(AssetMetadataRecord.formatBloatRate(avgRate))")
+                                    .font(.caption2.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(OLEDTheme.amberAccent)
+                            }
                         } else {
                             Text("Current size: \(ByteSizeFormatter.format(est.currentBytes))")
                                 .font(.subheadline.weight(.semibold).monospacedDigit())
@@ -715,7 +766,7 @@ struct ShrinkHubSheet: View {
                         .foregroundStyle(.white)
                     Spacer()
                     Menu {
-                        ForEach(WaveSortMode.allCases) { sort in
+                        ForEach(WaveSortMode.availableModes(for: mediaScope)) { sort in
                             Button {
                                 HapticsManager.shared.buttonTap()
                                 waveSortMode = sort
@@ -735,10 +786,13 @@ struct ShrinkHubSheet: View {
                             Image(systemName: "chevron.up.chevron.down")
                                 .font(.caption2)
                         }
-                        .foregroundStyle(OLEDTheme.cyanAccent)
+                        .foregroundStyle(waveSortMode == .bloatRateFirst ? OLEDTheme.amberAccent : OLEDTheme.cyanAccent)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(OLEDTheme.cyanAccent.opacity(0.14), in: Capsule())
+                        .background(
+                            (waveSortMode == .bloatRateFirst ? OLEDTheme.amberAccent : OLEDTheme.cyanAccent).opacity(0.14),
+                            in: Capsule()
+                        )
                     }
                 }
 
@@ -894,7 +948,11 @@ struct ShrinkHubSheet: View {
                             Text("•")
                             Text(ByteSizeFormatter.format(chunk.totalBytes))
                         }
-                        if isDone, chunk.status.savedBytes > 0 {
+                        if waveSortMode == .bloatRateFirst, let rate = chunk.averageVideoBloatRateMBPerMin {
+                            Text("•")
+                            Text(AssetMetadataRecord.formatBloatRate(rate))
+                                .foregroundStyle(OLEDTheme.amberAccent)
+                        } else if isDone, chunk.status.savedBytes > 0 {
                             Text("•")
                             Text("Saved \(ByteSizeFormatter.format(chunk.status.savedBytes))")
                                 .foregroundStyle(OLEDTheme.emeraldAccent)
@@ -1092,6 +1150,7 @@ struct ShrinkHubSheet: View {
         let trashedIDs = libraryStore.trashQueueSet
         let settings = libraryStore.compressionSettings
         let skip = skipAlreadyShrunk
+        let activeQuickSort = quickSortMode
 
         let result: (eligible: [String], totalLive: Int, exclLive: Int, exclShrunk: Int, exclLean: Int) = await Task.detached(priority: .userInitiated) {
             var eligible: [String] = []
@@ -1139,7 +1198,28 @@ struct ShrinkHubSheet: View {
                 }
             }
 
-            eligible.sort { (meta[$0]?.fileSizeBytes ?? 0) > (meta[$1]?.fileSizeBytes ?? 0) }
+            switch activeQuickSort {
+            case .largestFirst:
+                eligible.sort { (meta[$0]?.fileSizeBytes ?? 0) > (meta[$1]?.fileSizeBytes ?? 0) }
+            case .bloatRateFirst:
+                eligible.sort { lhs, rhs in
+                    let lr = meta[lhs]?.videoBloatRateMBPerMin ?? -1
+                    let rr = meta[rhs]?.videoBloatRateMBPerMin ?? -1
+                    if lr != rr { return lr > rr }
+                    return (meta[lhs]?.fileSizeBytes ?? 0) > (meta[rhs]?.fileSizeBytes ?? 0)
+                }
+            case .highestBloatFirst:
+                eligible.sort {
+                    let ls = meta[$0]?.bloatScore(isAlreadyShrunk: shrunkIDs.contains($0), settings: settings) ?? 0
+                    let rs = meta[$1]?.bloatScore(isAlreadyShrunk: shrunkIDs.contains($1), settings: settings) ?? 0
+                    if ls == rs { return (meta[$0]?.fileSizeBytes ?? 0) > (meta[$1]?.fileSizeBytes ?? 0) }
+                    return ls > rs
+                }
+            case .oldestFirst:
+                eligible.sort { (meta[$0]?.creationTimestamp ?? 0) < (meta[$1]?.creationTimestamp ?? 0) }
+            case .newestFirst:
+                eligible.sort { (meta[$0]?.creationTimestamp ?? 0) > (meta[$1]?.creationTimestamp ?? 0) }
+            }
             return (eligible, totalLive, exclLive, exclShrunk, exclLean)
         }.value
 

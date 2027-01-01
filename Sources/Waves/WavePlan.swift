@@ -55,6 +55,7 @@ enum WaveSplitStrategy: Codable, Hashable, Sendable {
 /// Ordering applied to assets before splitting into waves.
 enum WaveSortMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case largestFirst
+    case bloatRateFirst
     case highestBloatFirst
     case oldestFirst
     case newestFirst
@@ -64,10 +65,17 @@ enum WaveSortMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendab
     var title: String {
         switch self {
         case .largestFirst: return "Largest First"
+        case .bloatRateFirst: return "Bloat Rate (MB/min)"
         case .highestBloatFirst: return "Biggest Savings First"
         case .oldestFirst: return "Oldest First"
         case .newestFirst: return "Newest First"
         }
+    }
+
+    static func availableModes(for scope: CompressionMediaScope) -> [WaveSortMode] {
+        scope == .photosOnly
+            ? [.largestFirst, .highestBloatFirst, .oldestFirst, .newestFirst]
+            : WaveSortMode.allCases
     }
 }
 
@@ -97,6 +105,7 @@ struct WaveChunk: Identifiable, Codable, Hashable, Sendable {
     var totalBytes: Int64
     var estimatedSavingsBytes: Int64
     var status: WaveChunkStatus
+    var averageVideoBloatRateMBPerMin: Double?
 
     init(
         id: UUID = UUID(),
@@ -105,7 +114,8 @@ struct WaveChunk: Identifiable, Codable, Hashable, Sendable {
         assetIDs: [String],
         totalBytes: Int64,
         estimatedSavingsBytes: Int64,
-        status: WaveChunkStatus = .ready
+        status: WaveChunkStatus = .ready,
+        averageVideoBloatRateMBPerMin: Double? = nil
     ) {
         self.id = id
         self.index = index
@@ -114,6 +124,11 @@ struct WaveChunk: Identifiable, Codable, Hashable, Sendable {
         self.totalBytes = max(0, totalBytes)
         self.estimatedSavingsBytes = max(0, estimatedSavingsBytes)
         self.status = status
+        if let rate = averageVideoBloatRateMBPerMin, rate.isFinite && rate > 0 {
+            self.averageVideoBloatRateMBPerMin = rate
+        } else {
+            self.averageVideoBloatRateMBPerMin = nil
+        }
     }
 
     init(from decoder: Decoder) throws {
@@ -125,6 +140,13 @@ struct WaveChunk: Identifiable, Codable, Hashable, Sendable {
         self.totalBytes = max(0, try c.decodeIfPresent(Int64.self, forKey: .totalBytes) ?? 0)
         self.estimatedSavingsBytes = max(0, try c.decodeIfPresent(Int64.self, forKey: .estimatedSavingsBytes) ?? 0)
         self.status = try c.decodeIfPresent(WaveChunkStatus.self, forKey: .status) ?? .ready
+        if let rate = try c.decodeIfPresent(Double.self, forKey: .averageVideoBloatRateMBPerMin),
+           rate.isFinite && rate > 0
+        {
+            self.averageVideoBloatRateMBPerMin = rate
+        } else {
+            self.averageVideoBloatRateMBPerMin = nil
+        }
     }
 }
 
@@ -280,6 +302,13 @@ enum WavePlanBuilder {
             switch sortMode {
             case .largestFirst:
                 sorted = eligible.sorted { (metadataByID[$0]?.fileSizeBytes ?? 0) > (metadataByID[$1]?.fileSizeBytes ?? 0) }
+            case .bloatRateFirst:
+                sorted = eligible.sorted { lhs, rhs in
+                    let lr = metadataByID[lhs]?.videoBloatRateMBPerMin ?? -1
+                    let rr = metadataByID[rhs]?.videoBloatRateMBPerMin ?? -1
+                    if lr != rr { return lr > rr }
+                    return (metadataByID[lhs]?.fileSizeBytes ?? 0) > (metadataByID[rhs]?.fileSizeBytes ?? 0)
+                }
             case .highestBloatFirst:
                 sorted = eligible.sorted {
                     let ls = metadataByID[$0]?.bloatScore(isAlreadyShrunk: compressedOutputIDs.contains($0), settings: settings) ?? 0
@@ -296,9 +325,19 @@ enum WavePlanBuilder {
             func makeChunk(index: Int, title: String, ids: [String]) -> WaveChunk {
                 var totalB: Int64 = 0
                 var estSave: Int64 = 0
+                var videoBytesSum: Int64 = 0
+                var videoDurSum: TimeInterval = 0
+                var videoCount = 0
                 for id in ids {
                     if let rec = metadataByID[id] {
                         totalB += rec.fileSizeBytes
+                        if rec.isVideo && rec.fileSizeBytes > 0 {
+                            videoCount += 1
+                            videoBytesSum += rec.fileSizeBytes
+                            if rec.duration.isFinite && rec.duration > 0 {
+                                videoDurSum += rec.duration
+                            }
+                        }
                         let isShrunk = compressedOutputIDs.contains(id)
                         let plan = CompressionPlanner.plan(
                             record: rec,
@@ -311,12 +350,19 @@ enum WavePlanBuilder {
                         }
                     }
                 }
+                let avgRate = videoCount > 0
+                    ? AssetMetadataRecord.computeVideoBloatRateMBPerMin(
+                        fileSizeBytes: videoBytesSum,
+                        durationSeconds: videoDurSum
+                    )
+                    : nil
                 return WaveChunk(
                     index: index,
                     title: title,
                     assetIDs: ids,
                     totalBytes: totalB,
-                    estimatedSavingsBytes: estSave
+                    estimatedSavingsBytes: estSave,
+                    averageVideoBloatRateMBPerMin: avgRate
                 )
             }
 

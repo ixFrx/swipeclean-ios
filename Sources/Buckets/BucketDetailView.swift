@@ -1,5 +1,29 @@
 import SwiftUI
 
+private enum BucketFolderSortMode: String, CaseIterable, Identifiable {
+    case smartDefault
+    case largest
+    case bloatRate
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .smartDefault: return "Default"
+        case .largest: return "Largest"
+        case .bloatRate: return "Bloat Rate (MB/min)"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .smartDefault: return "Default"
+        case .largest: return "Largest"
+        case .bloatRate: return "MB/min"
+        }
+    }
+}
+
 /// Redesigned, calm, Apple-grade folder detail screen replacing `UniversalBucketHubView`.
 /// Works identically for Videos, Photos, Screenshots, Screen Recordings, Albums, Years, Smart Finds,
 /// and sub-folders (max 2 levels deep with zero self-loops and <50 ms instant breakdowns!):
@@ -18,6 +42,7 @@ struct BucketDetailView: View {
     @State private var resolvedAssetIDs: [String] = []
     @State private var segregation: BucketSegregationSnapshot = .empty
     @State private var selectedDimension: SegregationDimension?
+    @State private var folderSortMode: BucketFolderSortMode = .smartDefault
     @State private var isLoading = true
     @State private var showShrinkHubSheet = false
     @State private var showTrashSheet = false
@@ -37,9 +62,30 @@ struct BucketDetailView: View {
         )
     }
 
+    private var hasVideosInBucket: Bool {
+        telemetry.videoCount > 0 || activeMediaScope != .photosOnly
+    }
+
+    private var availableFolderSortModes: [BucketFolderSortMode] {
+        hasVideosInBucket ? BucketFolderSortMode.allCases : [.smartDefault, .largest]
+    }
+
     private var displayedFolders: [SegregatedSubFolder] {
         guard let dim = selectedDimension else { return [] }
-        return segregation.foldersByDimension[dim] ?? []
+        let base = segregation.foldersByDimension[dim] ?? []
+        switch folderSortMode {
+        case .smartDefault:
+            return base
+        case .largest:
+            return base.sorted { $0.totalBytes > $1.totalBytes }
+        case .bloatRate:
+            return base.sorted { lhs, rhs in
+                let lr = lhs.averageVideoBloatRateMBPerMin ?? -1
+                let rr = rhs.averageVideoBloatRateMBPerMin ?? -1
+                if lr != rr { return lr > rr }
+                return lhs.totalBytes > rhs.totalBytes
+            }
+        }
     }
 
     var body: some View {
@@ -279,12 +325,42 @@ struct BucketDetailView: View {
 
     private var breakDownFurtherSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("Break Down Further")
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.white)
                 Spacer()
-                Text("\(displayedFolders.count) folders")
+
+                Menu {
+                    ForEach(availableFolderSortModes) { mode in
+                        Button {
+                            HapticsManager.shared.buttonTap()
+                            folderSortMode = mode
+                        } label: {
+                            if folderSortMode == mode {
+                                Label(mode.title, systemImage: "checkmark")
+                            } else {
+                                Text(mode.title)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.system(size: 10, weight: .bold))
+                        Text(folderSortMode.shortTitle)
+                            .font(.caption2.weight(.bold))
+                    }
+                    .foregroundStyle(folderSortMode == .bloatRate ? OLEDTheme.amberAccent : .white.opacity(0.82))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(
+                        folderSortMode == .bloatRate ? OLEDTheme.amberAccent.opacity(0.16) : OLEDTheme.elevatedSurface,
+                        in: Capsule()
+                    )
+                }
+
+                Text("\(displayedFolders.count)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.48))
             }
@@ -373,7 +449,13 @@ struct BucketDetailView: View {
                             .foregroundStyle(.white.opacity(0.84))
                     }
 
-                    if folder.estimatedReclaimableBytes >= 2_000_000 {
+                    if folderSortMode == .bloatRate, let rate = folder.averageVideoBloatRateMBPerMin {
+                        Text("•")
+                            .foregroundStyle(.white.opacity(0.28))
+                        Text(AssetMetadataRecord.formatBloatRate(rate))
+                            .font(.caption2.monospacedDigit().weight(.bold))
+                            .foregroundStyle(OLEDTheme.amberAccent)
+                    } else if folder.estimatedReclaimableBytes >= 2_000_000 {
                         Text("•")
                             .foregroundStyle(.white.opacity(0.28))
                         Text("~\(ByteSizeFormatter.format(folder.estimatedReclaimableBytes)) save")

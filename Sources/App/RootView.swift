@@ -46,6 +46,9 @@ struct RootView: View {
         .preferredColorScheme(.dark)
         .task {
             BatchNotificationManager.shared.configureAtLaunch()
+            Task.detached(priority: .utility) {
+                CacheCleanerService.sweepLeftoverScratchFiles()
+            }
             ChunkedBatchEngine.shared.attachLibraryStore(libraryStore)
             await libraryStore.bootstrap()
         }

@@ -60,6 +60,28 @@ struct ToolsHubView: View {
                             )
                         }
                         .buttonStyle(CardPressStyle())
+
+                        NavigationLink(value: AppRoute.editedOriginals) {
+                            toolFeatureCard(
+                                title: "Flatten Edited Originals",
+                                subtitle: "Losslessly keep your edited photos & trimmed videos while shedding oversized unedited original bundles.",
+                                badge: "Lossless",
+                                icon: "square.stack.3d.down.right.fill",
+                                accent: OLEDTheme.emeraldAccent
+                            )
+                        }
+                        .buttonStyle(CardPressStyle())
+
+                        NavigationLink(value: AppRoute.cacheCleaner) {
+                            toolFeatureCard(
+                                title: "APFS Cache Cleaner",
+                                subtitle: "Inspect live purgeable system storage and safely trigger iOS CacheDelete with a strict 150 MB floor.",
+                                badge: "Safe Multi-Pass",
+                                icon: "internaldrive.fill",
+                                accent: OLEDTheme.violetAccent
+                            )
+                        }
+                        .buttonStyle(CardPressStyle())
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 10)

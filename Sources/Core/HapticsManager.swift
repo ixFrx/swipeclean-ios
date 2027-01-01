@@ -9,9 +9,15 @@ final class HapticsManager {
     private let rigidGenerator = UIImpactFeedbackGenerator(style: .rigid)
     private let lightGenerator = UIImpactFeedbackGenerator(style: .light)
     private let softGenerator = UIImpactFeedbackGenerator(style: .soft)
+    private let selectionGenerator = UISelectionFeedbackGenerator()
     private let notificationGenerator = UINotificationFeedbackGenerator()
 
     private init() {}
+
+    func selectionTick() {
+        selectionGenerator.selectionChanged()
+        selectionGenerator.prepare()
+    }
 
     func prepareForSwipe() {
         thresholdGenerator.prepare()

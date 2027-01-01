@@ -8,6 +8,9 @@ final class SwipeCleanAppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         BatchNotificationManager.shared.configureAtLaunch()
+        Task.detached(priority: .utility) {
+            CacheCleanerService.sweepLeftoverScratchFiles()
+        }
         return true
     }
 }

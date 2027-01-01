@@ -636,6 +636,7 @@ struct SwipeCardDeckView: View {
     @State private var isCommittingSwipe: Bool = false
     @State private var hasCrossedThreshold: Bool = false
     @State private var isActiveCardZoomed: Bool = false
+    @State private var isActiveCardInteracting: Bool = false
     @State private var edgeShimmerDecision: SwipeDecision?
     @State private var edgeShimmerOpacity: Double = 0
 
@@ -662,6 +663,7 @@ struct SwipeCardDeckView: View {
                             isVideoPaused: isVideoPaused,
                             libraryStore: libraryStore,
                             isZoomed: isTopCard ? $isActiveCardZoomed : .constant(false),
+                            isInteracting: isTopCard ? $isActiveCardInteracting : .constant(false),
                             onInspectXRay: { onInspectXRay(asset) }
                         )
 
@@ -683,7 +685,7 @@ struct SwipeCardDeckView: View {
                     .allowsHitTesting(isTopCard && !isCommittingSwipe)
                     .gesture(
                         swipeDragGesture(containerWidth: cardSize.width),
-                        including: (isTopCard && !isActiveCardZoomed && !isCommittingSwipe) ? .all : .none
+                        including: (isTopCard && !isActiveCardZoomed && !isActiveCardInteracting && !isCommittingSwipe) ? .all : .none
                     )
                 }
 
@@ -711,10 +713,12 @@ struct SwipeCardDeckView: View {
                 guard !isCommittingSwipe, !visibleAssets.isEmpty else { return }
                 HapticsManager.shared.buttonTap()
                 isActiveCardZoomed = false
+                isActiveCardInteracting = false
                 completeSwipeAnimation(decision, containerWidth: cardSize.width)
             }
             .onChange(of: visibleAssets.first?.localIdentifier) { _, _ in
                 isActiveCardZoomed = false
+                isActiveCardInteracting = false
             }
         }
     }
@@ -845,6 +849,7 @@ struct MediaCardView: View {
     let isVideoPaused: Bool
     let libraryStore: PhotoLibraryStore
     @Binding var isZoomed: Bool
+    @Binding var isInteracting: Bool
     var onInspectXRay: (() -> Void)? = nil
 
     @Environment(\.displayScale) private var displayScale
@@ -881,6 +886,7 @@ struct MediaCardView: View {
                     isActive: isActive,
                     isPaused: isVideoPaused,
                     isMuted: libraryStore.isVideoMuted,
+                    isInteracting: $isInteracting,
                     onToggleMute: { libraryStore.toggleVideoMuted() }
                 ) { downloading, progress in
                     isVideoDownloadingFromCloud = downloading
@@ -1180,6 +1186,8 @@ final class InlineVideoPlayerController {
     private(set) var duration: Double = 0
     private(set) var isDownloadingFromCloud: Bool = false
     private(set) var cloudProgress: Double = 0
+    private(set) var isScrubbing: Bool = false
+    private(set) var isDoubleSpeed: Bool = false
 
     private var activeAssetID: String?
     private var videoRequestID: PHImageRequestID = PHInvalidImageRequestID
@@ -1187,10 +1195,14 @@ final class InlineVideoPlayerController {
     private var endObserver: NSObjectProtocol?
     private var isExternallyPaused: Bool = false
     private var currentMutedPreference: Bool = false
+    private var wasPlayingBeforeScrub: Bool = false
+    private var isSeekInFlight: Bool = false
+    private var pendingSeekTime: CMTime?
 
     var progressFraction: Double {
-        guard duration > 0.05 else { return 0 }
-        return min(max(currentTime / duration, 0), 1)
+        guard duration.isFinite && duration > 0.05 else { return 0 }
+        let safeCurrent = currentTime.isFinite ? currentTime : 0
+        return min(max(safeCurrent / duration, 0), 1)
     }
 
     func activate(for asset: PHAsset, paused: Bool, isMuted: Bool) {
@@ -1198,12 +1210,17 @@ final class InlineVideoPlayerController {
         currentMutedPreference = isMuted
         if activeAssetID == asset.localIdentifier, let existing = player {
             applyMuteState(isMuted)
-            if paused { existing.pause() } else { existing.play() }
+            if paused {
+                isDoubleSpeed = false
+                existing.pause()
+            } else if !isScrubbing {
+                existing.rate = isDoubleSpeed ? 2.0 : 1.0
+            }
             return
         }
         teardown()
         activeAssetID = asset.localIdentifier
-        duration = max(asset.duration, 0)
+        duration = max(asset.duration.isFinite ? asset.duration : 0, 0)
         configureAudioSession(muted: isMuted, active: !paused)
 
         let targetID = asset.localIdentifier
@@ -1234,11 +1251,71 @@ final class InlineVideoPlayerController {
     func setPaused(_ paused: Bool) {
         isExternallyPaused = paused
         guard let player else { return }
-        if paused { player.pause() } else {
+        if paused {
+            isDoubleSpeed = false
+            player.pause()
+        } else if !isScrubbing {
             configureAudioSession(muted: currentMutedPreference, active: true)
             player.isMuted = currentMutedPreference
-            player.play()
+            player.rate = isDoubleSpeed ? 2.0 : 1.0
         }
+    }
+
+    func beginScrubbing() {
+        guard !isScrubbing else { return }
+        isDoubleSpeed = false
+        isScrubbing = true
+        wasPlayingBeforeScrub = !isExternallyPaused
+        player?.pause()
+    }
+
+    func scrub(to fraction: Double) {
+        let clamped = fraction.isFinite ? min(max(fraction, 0), 1) : 0
+        let safeDur = (duration.isFinite && duration > 0) ? duration : 0
+        guard safeDur > 0 else { return }
+        let targetSec = clamped * safeDur
+        currentTime = targetSec
+
+        let cmTime = CMTime(seconds: targetSec, preferredTimescale: 600)
+        performCoalescedFastSeek(to: cmTime)
+    }
+
+    func endScrubbing(at fraction: Double) {
+        let clamped = fraction.isFinite ? min(max(fraction, 0), 1) : 0
+        let safeDur = (duration.isFinite && duration > 0) ? duration : 0
+        let targetSec = safeDur > 0 ? clamped * safeDur : 0
+        currentTime = targetSec
+        isScrubbing = false
+        pendingSeekTime = nil
+
+        guard let player else { return }
+        let exactTime = CMTime(seconds: targetSec, preferredTimescale: 600)
+        let shouldResume = !isExternallyPaused && wasPlayingBeforeScrub
+        isSeekInFlight = true
+        player.seek(to: exactTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isSeekInFlight = false
+                if shouldResume && !self.isExternallyPaused && !self.isScrubbing {
+                    self.configureAudioSession(muted: self.currentMutedPreference, active: true)
+                    self.player?.isMuted = self.currentMutedPreference
+                    self.player?.rate = self.isDoubleSpeed ? 2.0 : 1.0
+                }
+            }
+        }
+    }
+
+    func setDoubleSpeed(_ active: Bool) {
+        guard !isScrubbing else {
+            if isDoubleSpeed { isDoubleSpeed = false }
+            return
+        }
+        guard isDoubleSpeed != active else { return }
+        isDoubleSpeed = active
+        guard let player, !isExternallyPaused else { return }
+        configureAudioSession(muted: currentMutedPreference, active: true)
+        player.isMuted = currentMutedPreference
+        player.rate = active ? 2.0 : 1.0
     }
 
     func teardown() {
@@ -1252,11 +1329,41 @@ final class InlineVideoPlayerController {
             if let token = timeObserverToken { player.removeTimeObserver(token); timeObserverToken = nil }
             player.replaceCurrentItem(with: nil)
         }
-        player = nil; activeAssetID = nil; isReadyToDisplay = false
-        isDownloadingFromCloud = false; cloudProgress = 0; currentTime = 0
+        player = nil
+        activeAssetID = nil
+        isReadyToDisplay = false
+        isDownloadingFromCloud = false
+        cloudProgress = 0
+        currentTime = 0
+        isScrubbing = false
+        isDoubleSpeed = false
+        wasPlayingBeforeScrub = false
+        isSeekInFlight = false
+        pendingSeekTime = nil
+    }
+
+    private func performCoalescedFastSeek(to time: CMTime) {
+        guard let player else { return }
+        if isSeekInFlight {
+            pendingSeekTime = time
+            return
+        }
+        isSeekInFlight = true
+        let tol = CMTime(seconds: 0.04, preferredTimescale: 600)
+        player.seek(to: time, toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isSeekInFlight = false
+                if self.isScrubbing, let queued = self.pendingSeekTime {
+                    self.pendingSeekTime = nil
+                    self.performCoalescedFastSeek(to: queued)
+                }
+            }
+        }
     }
 
     private func attachPlayer(with item: AVPlayerItem) {
+        item.audioTimePitchAlgorithm = .timeDomain
         let newPlayer = AVPlayer(playerItem: item)
         newPlayer.isMuted = currentMutedPreference
         newPlayer.actionAtItemEnd = .none
@@ -1268,28 +1375,34 @@ final class InlineVideoPlayerController {
         ) { [weak self] time in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if time.seconds.isFinite && time.seconds >= 0 { self.currentTime = time.seconds }
-                if let dur = self.player?.currentItem?.duration.seconds, dur.isFinite && dur > 0 { self.duration = dur }
-                if self.player?.currentItem?.status == .readyToPlay { self.isReadyToDisplay = true }
+                if !self.isScrubbing && time.seconds.isFinite && time.seconds >= 0 {
+                    self.currentTime = time.seconds
+                }
+                if let dur = self.player?.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
+                    self.duration = dur
+                }
+                if self.player?.currentItem?.status == .readyToPlay {
+                    self.isReadyToDisplay = true
+                }
             }
         }
 
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, let activePlayer = self.player, !self.isExternallyPaused else { return }
-                activePlayer.seek(to: .zero) { _ in
+                guard let self, let activePlayer = self.player, !self.isExternallyPaused, !self.isScrubbing else { return }
+                activePlayer.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
                     Task { @MainActor [weak self] in
-                        guard let self, !self.isExternallyPaused else { return }
-                        self.player?.play()
+                        guard let self, !self.isExternallyPaused, !self.isScrubbing else { return }
+                        self.player?.rate = self.isDoubleSpeed ? 2.0 : 1.0
                     }
                 }
             }
         }
 
         self.player = newPlayer
-        if !isExternallyPaused {
+        if !isExternallyPaused && !isScrubbing {
             configureAudioSession(muted: currentMutedPreference, active: true)
-            newPlayer.play()
+            newPlayer.rate = isDoubleSpeed ? 2.0 : 1.0
         }
     }
 
@@ -1304,6 +1417,101 @@ final class InlineVideoPlayerController {
     }
 }
 
+/// Native UIKit tap + hold-for-2x gesture surface strictly covering the video playback area
+/// (separated cleanly from the bottom scrubber and top pills) so horizontal card swipes are NEVER hijacked.
+private struct VideoPlaybackGestureOverlay: UIViewRepresentable {
+    let isActive: Bool
+    let onTap: () -> Void
+    let onHold2xChanged: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onTap: onTap, onHold2xChanged: onHold2xChanged)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap))
+        tap.cancelsTouchesInView = false
+        tap.delegate = context.coordinator
+
+        let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
+        longPress.minimumPressDuration = 0.25
+        longPress.allowableMovement = 12
+        longPress.cancelsTouchesInView = false
+        longPress.delegate = context.coordinator
+
+        tap.require(toFail: longPress)
+
+        view.addGestureRecognizer(tap)
+        view.addGestureRecognizer(longPress)
+        context.coordinator.longPressRecognizer = longPress
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.isActive = isActive
+        context.coordinator.onTap = onTap
+        context.coordinator.onHold2xChanged = onHold2xChanged
+        uiView.isUserInteractionEnabled = isActive
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var isActive: Bool = true
+        var onTap: () -> Void
+        var onHold2xChanged: (Bool) -> Void
+        weak var longPressRecognizer: UILongPressGestureRecognizer?
+        private var isHolding2x = false
+
+        init(onTap: @escaping () -> Void, onHold2xChanged: @escaping (Bool) -> Void) {
+            self.onTap = onTap
+            self.onHold2xChanged = onHold2xChanged
+        }
+
+        @objc func handleTap() {
+            guard isActive else { return }
+            onTap()
+        }
+
+        @objc func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+            guard isActive else {
+                if isHolding2x {
+                    isHolding2x = false
+                    onHold2xChanged(false)
+                }
+                return
+            }
+            switch recognizer.state {
+            case .began:
+                // Hold-for-2x activates cleanly in the center/right video playback zone (avoiding left-edge navigation)
+                if let view = recognizer.view, view.bounds.width > 1 {
+                    let pt = recognizer.location(in: view)
+                    guard pt.x >= view.bounds.width * 0.18 else { return }
+                }
+                isHolding2x = true
+                onHold2xChanged(true)
+            case .ended, .cancelled, .failed:
+                if isHolding2x {
+                    isHolding2x = false
+                    onHold2xChanged(false)
+                }
+            default:
+                break
+            }
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            // Allow SwiftUI's parent card swipe DragGesture to recognize freely without being hijacked!
+            true
+        }
+    }
+}
+
 struct InlineVideoPlayerView: View {
     let asset: PHAsset
     let posterImage: UIImage?
@@ -1311,10 +1519,15 @@ struct InlineVideoPlayerView: View {
     let isActive: Bool
     let isPaused: Bool
     let isMuted: Bool
+    @Binding var isInteracting: Bool
     let onToggleMute: () -> Void
     let onCloudStateChange: (Bool, Double) -> Void
 
     @State private var controller = InlineVideoPlayerController()
+    @State private var isGrabbingFrame = false
+    @State private var frameToastMessage: String?
+    @State private var frameToastIsError = false
+    @State private var frameToastTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
@@ -1335,75 +1548,252 @@ struct InlineVideoPlayerView: View {
                 }
             }
             .frame(width: containerSize.width, height: containerSize.height)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                guard isActive else { return }
-                HapticsManager.shared.buttonTap()
-                onToggleMute()
+
+            // Playback tap + hold-for-2x zone strictly separated from top pills & bottom scrubber
+            if isActive {
+                VideoPlaybackGestureOverlay(
+                    isActive: isActive && !controller.isScrubbing,
+                    onTap: {
+                        HapticsManager.shared.buttonTap()
+                        onToggleMute()
+                    },
+                    onHold2xChanged: { active in
+                        if active {
+                            HapticsManager.shared.buttonTap()
+                        }
+                        controller.setDoubleSpeed(active)
+                        isInteracting = controller.isScrubbing || controller.isDoubleSpeed
+                    }
+                )
+                .padding(.top, 56)
+                .padding(.bottom, 148)
             }
 
             if isActive {
                 VStack(spacing: 0) {
-                    HStack {
-                        Spacer()
-                        Button {
-                            HapticsManager.shared.buttonTap()
-                            onToggleMute()
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill").font(.caption.weight(.semibold))
-                                Text(isMuted ? "Muted" : "Sound On").font(.caption2.weight(.semibold))
+                    // Top bar: floating 2x speed pill (center) + Sound toggle (trailing)
+                    ZStack {
+                        if controller.isDoubleSpeed {
+                            HStack(spacing: 4) {
+                                Text("2×")
+                                    .font(.caption.weight(.heavy).monospacedDigit())
+                                Image(systemName: "forward.fill")
+                                    .font(.system(size: 9, weight: .bold))
                             }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 8)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(OLEDTheme.cyanAccent, in: Capsule())
+                            .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
+                            .transition(.scale(scale: 0.88).combined(with: .opacity))
                         }
-                        .buttonStyle(.plain)
+
+                        HStack {
+                            Spacer()
+                            Button {
+                                HapticsManager.shared.buttonTap()
+                                onToggleMute()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill").font(.caption.weight(.semibold))
+                                    Text(isMuted ? "Muted" : "Sound On").font(.caption2.weight(.semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .padding(.top, 12).padding(.trailing, 14)
+                    .padding(.top, 12)
+                    .padding(.trailing, 14)
+                    .animation(.spring(response: 0.22, dampingFraction: 0.82), value: controller.isDoubleSpeed)
+
+                    if let toast = frameToastMessage {
+                        HStack(spacing: 6) {
+                            Image(systemName: frameToastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(frameToastIsError ? OLEDTheme.amberAccent : OLEDTheme.emeraldAccent)
+                            Text(toast)
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Color.black.opacity(0.84), in: Capsule())
+                        .overlay(
+                            Capsule().strokeBorder(
+                                (frameToastIsError ? OLEDTheme.amberAccent : OLEDTheme.emeraldAccent).opacity(0.45),
+                                lineWidth: 0.9
+                            )
+                        )
+                        .padding(.top, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .allowsHitTesting(false)
+                    }
 
                     Spacer()
 
-                    VStack(spacing: 4) {
-                        GeometryReader { barGeo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Color.white.opacity(0.22))
-                                Capsule().fill(Color.white.opacity(0.92))
-                                    .frame(width: max(0, barGeo.size.width * controller.progressFraction))
-                            }
-                        }
-                        .frame(height: 3)
-
-                        HStack {
-                            Text(ByteSizeFormatter.formatDuration(controller.currentTime))
-                            Spacer()
-                            Text(ByteSizeFormatter.formatDuration(controller.duration))
-                        }
-                        .font(.caption2.monospacedDigit().weight(.medium))
-                        .foregroundStyle(.white.opacity(0.75))
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 78)
-                    .allowsHitTesting(false)
+                    // Interactive Scrubber + Timestamps + 1-Tap Save Still button
+                    videoScrubberControls
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 84)
                 }
+                .animation(.spring(response: 0.26, dampingFraction: 0.84), value: frameToastMessage)
             }
         }
         .frame(width: containerSize.width, height: containerSize.height)
         .onAppear { syncLifecycle() }
         .onChange(of: isActive) { _, _ in syncLifecycle() }
-        .onChange(of: isPaused) { _, p in if isActive { controller.setPaused(p) } }
+        .onChange(of: isPaused) { _, p in
+            if isActive {
+                controller.setPaused(p)
+                if p { isInteracting = controller.isScrubbing }
+            }
+        }
         .onChange(of: isMuted) { _, m in if isActive { controller.applyMuteState(m) } }
-        .onChange(of: asset.localIdentifier) { _, _ in syncLifecycle() }
+        .onChange(of: asset.localIdentifier) { _, _ in
+            isInteracting = false
+            frameToastTask?.cancel()
+            frameToastMessage = nil
+            syncLifecycle()
+        }
         .onChange(of: controller.isDownloadingFromCloud) { _, d in onCloudStateChange(d, controller.cloudProgress) }
         .onChange(of: controller.cloudProgress) { _, p in onCloudStateChange(controller.isDownloadingFromCloud, p) }
-        .onDisappear { controller.teardown(); onCloudStateChange(false, 0) }
+        .onDisappear {
+            frameToastTask?.cancel()
+            isInteracting = false
+            controller.teardown()
+            onCloudStateChange(false, 0)
+        }
+    }
+
+    private var videoScrubberControls: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 8) {
+                Text("\(ByteSizeFormatter.formatDuration(controller.currentTime)) / \(ByteSizeFormatter.formatDuration(controller.duration))")
+                    .font(.caption2.monospacedDigit().weight(.bold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.58), in: Capsule())
+
+                Spacer()
+
+                Button {
+                    grabCurrentFrame()
+                } label: {
+                    HStack(spacing: 4) {
+                        if isGrabbingFrame {
+                            ProgressView().controlSize(.mini).tint(.white)
+                        } else {
+                            Image(systemName: "camera.viewfinder")
+                                .font(.caption2.weight(.bold))
+                        }
+                        Text("Save Still")
+                            .font(.caption2.weight(.bold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7))
+                }
+                .buttonStyle(.plain)
+                .disabled(isGrabbingFrame)
+                .accessibilityLabel("Save current video frame as a still photo")
+            }
+
+            // Sleek draggable seek track with generous 30pt hit area blocking parent card swipes while scrubbing
+            GeometryReader { barGeo in
+                let trackWidth = max(1, barGeo.size.width)
+                let fraction = controller.progressFraction
+                let knobDiameter: CGFloat = controller.isScrubbing ? 16 : 11
+                let trackHeight: CGFloat = controller.isScrubbing ? 6 : 4
+                let fillWidth = max(0, min(trackWidth, trackWidth * fraction))
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.26))
+                        .frame(height: trackHeight)
+
+                    Capsule()
+                        .fill(controller.isScrubbing ? OLEDTheme.cyanAccent : Color.white.opacity(0.95))
+                        .frame(width: fillWidth, height: trackHeight)
+
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: knobDiameter, height: knobDiameter)
+                        .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
+                        .offset(x: max(0, min(trackWidth - knobDiameter, fillWidth - knobDiameter / 2)))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .onChanged { value in
+                            if !controller.isScrubbing {
+                                isInteracting = true
+                                controller.beginScrubbing()
+                                HapticsManager.shared.buttonTap()
+                            }
+                            let frac = Double(min(max(value.location.x / trackWidth, 0), 1))
+                            controller.scrub(to: frac)
+                        }
+                        .onEnded { value in
+                            let frac = Double(min(max(value.location.x / trackWidth, 0), 1))
+                            controller.endScrubbing(at: frac)
+                            isInteracting = controller.isDoubleSpeed
+                        }
+                )
+            }
+            .frame(height: 30)
+            .animation(.easeOut(duration: 0.14), value: controller.isScrubbing)
+        }
+    }
+
+    private func grabCurrentFrame() {
+        guard !isGrabbingFrame else { return }
+        HapticsManager.shared.buttonTap()
+        isGrabbingFrame = true
+        let targetAsset = asset
+        let loadedAVAsset = controller.player?.currentItem?.asset
+        let captureTime = controller.currentTime
+
+        Task { @MainActor in
+            defer { isGrabbingFrame = false }
+            do {
+                _ = try await VideoFrameGrabber.grabAndSaveFrame(
+                    from: targetAsset,
+                    avAsset: loadedAVAsset,
+                    at: captureTime
+                )
+                HapticsManager.shared.deletionSucceeded()
+                showFrameToast("Frame saved to Photos (\(ByteSizeFormatter.formatDuration(captureTime)))", isError: false)
+            } catch {
+                HapticsManager.shared.deletionFailed()
+                showFrameToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    private func showFrameToast(_ message: String, isError: Bool) {
+        frameToastIsError = isError
+        frameToastMessage = message
+        frameToastTask?.cancel()
+        frameToastTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_300_000_000)
+            guard !Task.isCancelled else { return }
+            frameToastMessage = nil
+        }
     }
 
     private func syncLifecycle() {
         if isActive {
             controller.activate(for: asset, paused: isPaused, isMuted: isMuted)
         } else {
+            isInteracting = false
             controller.teardown()
             onCloudStateChange(false, 0)
         }

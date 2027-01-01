@@ -9,8 +9,27 @@ struct SegregatedSubFolder: Identifiable, Hashable, Sendable {
     let totalBytes: Int64
     let estimatedReclaimableBytes: Int64
     let coverAssetID: String?
+    let averageVideoBloatRateMBPerMin: Double?
 
     var id: String { bucket.id }
+
+    init(
+        bucket: MediaBucket,
+        assetIDs: [String],
+        itemCount: Int,
+        totalBytes: Int64,
+        estimatedReclaimableBytes: Int64,
+        coverAssetID: String?,
+        averageVideoBloatRateMBPerMin: Double? = nil
+    ) {
+        self.bucket = bucket
+        self.assetIDs = assetIDs
+        self.itemCount = itemCount
+        self.totalBytes = totalBytes
+        self.estimatedReclaimableBytes = estimatedReclaimableBytes
+        self.coverAssetID = coverAssetID
+        self.averageVideoBloatRateMBPerMin = averageVideoBloatRateMBPerMin
+    }
 
     static func == (lhs: SegregatedSubFolder, rhs: SegregatedSubFolder) -> Bool {
         lhs.id == rhs.id && lhs.itemCount == rhs.itemCount && lhs.totalBytes == rhs.totalBytes
@@ -55,6 +74,8 @@ private struct SubFolderAccumulator {
     var videoCount: Int = 0
     var photoCount: Int = 0
     var screenRecCount: Int = 0
+    var videoBytesSum: Int64 = 0
+    var videoDurationSum: TimeInterval = 0
     var filterYear: Int? = nil
     var filterMonth: Int? = nil
     var kind: MediaBucketKind = .subFolder
@@ -140,6 +161,7 @@ enum BucketSegregator {
             reclaim: Int64,
             isVideo: Bool,
             isScreenRec: Bool,
+            videoDuration: TimeInterval = 0,
             filterYear: Int? = nil,
             filterMonth: Int? = nil,
             kind: MediaBucketKind = .subFolder
@@ -161,6 +183,12 @@ enum BucketSegregator {
             if isVideo {
                 acc.videoCount += 1
                 if isScreenRec { acc.screenRecCount += 1 }
+                if bytes > 0 {
+                    acc.videoBytesSum += bytes
+                    if videoDuration.isFinite && videoDuration > 0 {
+                        acc.videoDurationSum += videoDuration
+                    }
+                }
             } else {
                 acc.photoCount += 1
             }
@@ -175,26 +203,27 @@ enum BucketSegregator {
             let reclaim = rec?.estimatedReclaimableBytes(isAlreadyShrunk: isShrunk, settings: compressionSettings) ?? 0
             let isVid = rec?.isVideo ?? false
             let isRec = rec?.isScreenRecording ?? false
+            let vidDur = isVid ? (rec?.duration ?? 0) : 0
 
             // 1. Quality / Type
             if wantQuality, let rec {
                 if rec.isVideo {
                     if rec.isScreenRecording && !isScreenRecParent {
-                        append(to: &qualityGroups, key: "vid_screenrec", title: "Screen Recordings", subtitle: "Screen captures", icon: "record.circle.fill", accentHex: "#FF576B", priority: 1, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: true)
+                        append(to: &qualityGroups, key: "vid_screenrec", title: "Screen Recordings", subtitle: "Screen captures", icon: "record.circle.fill", accentHex: "#FF576B", priority: 1, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: true, videoDuration: vidDur)
                     } else if (rec.isSlomo || rec.isTimelapse) && !isScreenRecParent {
-                        append(to: &qualityGroups, key: "vid_slomo", title: "Slo-Mo & Time-Lapse", subtitle: "High-speed & sped-up clips", icon: "slowmo", accentHex: "#B578FF", priority: 8, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec)
+                        append(to: &qualityGroups, key: "vid_slomo", title: "Slo-Mo & Time-Lapse", subtitle: "High-speed & sped-up clips", icon: "slowmo", accentHex: "#B578FF", priority: 8, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec, videoDuration: vidDur)
                     } else if rec.is4K && rec.isHighFPS {
-                        append(to: &qualityGroups, key: "vid_4k60", title: "4K 60fps", subtitle: "Largest Ultra-HD videos", icon: "4k.tv.fill", accentHex: "#57DCFF", priority: 2, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec)
+                        append(to: &qualityGroups, key: "vid_4k60", title: "4K 60fps", subtitle: "Largest Ultra-HD videos", icon: "4k.tv.fill", accentHex: "#57DCFF", priority: 2, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec, videoDuration: vidDur)
                     } else if rec.is4K {
-                        append(to: &qualityGroups, key: "vid_4k30", title: "4K 30fps", subtitle: "Ultra-HD videos", icon: "video.fill", accentHex: "#599EFF", priority: 3, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec)
+                        append(to: &qualityGroups, key: "vid_4k30", title: "4K 30fps", subtitle: "Ultra-HD videos", icon: "video.fill", accentHex: "#599EFF", priority: 3, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec, videoDuration: vidDur)
                     } else if rec.is2K {
-                        append(to: &qualityGroups, key: "vid_2k", title: "2K / 1440p", subtitle: "High-res videos", icon: "video.fill", accentHex: "#728CFF", priority: 4, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec)
+                        append(to: &qualityGroups, key: "vid_2k", title: "2K / 1440p", subtitle: "High-res videos", icon: "video.fill", accentHex: "#728CFF", priority: 4, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec, videoDuration: vidDur)
                     } else if rec.is1080p && rec.isHighFPS {
-                        append(to: &qualityGroups, key: "vid_1080p60", title: "1080p 60fps", subtitle: "Smooth Full-HD videos", icon: "video.fill", accentHex: "#38D9B8", priority: 5, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec)
+                        append(to: &qualityGroups, key: "vid_1080p60", title: "1080p 60fps", subtitle: "Smooth Full-HD videos", icon: "video.fill", accentHex: "#38D9B8", priority: 5, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec, videoDuration: vidDur)
                     } else if rec.is1080p {
-                        append(to: &qualityGroups, key: "vid_1080p30", title: "1080p 30fps", subtitle: "Standard Full-HD videos", icon: "video.fill", accentHex: "#47E08A", priority: 6, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec)
+                        append(to: &qualityGroups, key: "vid_1080p30", title: "1080p 30fps", subtitle: "Standard Full-HD videos", icon: "video.fill", accentHex: "#47E08A", priority: 6, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec, videoDuration: vidDur)
                     } else {
-                        append(to: &qualityGroups, key: "vid_720", title: "720p & Below", subtitle: "Smaller & older videos", icon: "film", accentHex: "#8D99AE", priority: 7, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec)
+                        append(to: &qualityGroups, key: "vid_720", title: "720p & Below", subtitle: "Smaller & older videos", icon: "film", accentHex: "#8D99AE", priority: 7, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec, videoDuration: vidDur)
                     }
                 } else {
                     if rec.isRAW {
@@ -216,23 +245,23 @@ enum BucketSegregator {
                 let useVideoTiers = isVid || (!isPhotoOnlyParent && hasVideos && !hasPhotos)
                 if useVideoTiers {
                     if bytes >= 500_000_000 {
-                        append(to: &sizeGroups, key: "sz_v_monster", title: "Huge (>500 MB)", subtitle: "Largest single videos", icon: "flame.fill", accentHex: "#FF576B", priority: 1, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec)
+                        append(to: &sizeGroups, key: "sz_v_monster", title: "Huge (>500 MB)", subtitle: "Largest single videos", icon: "flame.fill", accentHex: "#FF576B", priority: 1, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec, videoDuration: vidDur)
                     } else if bytes >= 100_000_000 {
-                        append(to: &sizeGroups, key: "sz_v_heavy", title: "Large (100–500 MB)", subtitle: "Big clips & recordings", icon: "externaldrive.fill", accentHex: "#FF8F3D", priority: 2, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec)
+                        append(to: &sizeGroups, key: "sz_v_heavy", title: "Large (100–500 MB)", subtitle: "Big clips & recordings", icon: "externaldrive.fill", accentHex: "#FF8F3D", priority: 2, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec, videoDuration: vidDur)
                     } else if bytes >= 25_000_000 {
-                        append(to: &sizeGroups, key: "sz_v_med", title: "Medium (25–100 MB)", subtitle: "Everyday videos", icon: "film.fill", accentHex: "#57DCFF", priority: 3, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec)
+                        append(to: &sizeGroups, key: "sz_v_med", title: "Medium (25–100 MB)", subtitle: "Everyday videos", icon: "film.fill", accentHex: "#57DCFF", priority: 3, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec, videoDuration: vidDur)
                     } else {
-                        append(to: &sizeGroups, key: "sz_v_compact", title: "Small (<25 MB)", subtitle: "Short & iCloud clips", icon: "video", accentHex: "#47E08A", priority: 4, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec)
+                        append(to: &sizeGroups, key: "sz_v_compact", title: "Small (<25 MB)", subtitle: "Short & iCloud clips", icon: "video", accentHex: "#47E08A", priority: 4, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec, videoDuration: vidDur)
                     }
                 } else {
                     if bytes >= 15_000_000 {
-                        append(to: &sizeGroups, key: "sz_p_huge", title: "Huge (>15 MB)", subtitle: "ProRAW & giant photos", icon: "flame.fill", accentHex: "#FFB83D", priority: 1, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec)
+                        append(to: &sizeGroups, key: "sz_p_huge", title: "Huge (>15 MB)", subtitle: "ProRAW & giant photos", icon: "flame.fill", accentHex: "#FFB83D", priority: 1, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec, videoDuration: vidDur)
                     } else if bytes >= 5_000_000 {
-                        append(to: &sizeGroups, key: "sz_p_heavy", title: "Large (5–15 MB)", subtitle: "High-res & PNG images", icon: "externaldrive.fill", accentHex: "#FF8F3D", priority: 2, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec)
+                        append(to: &sizeGroups, key: "sz_p_heavy", title: "Large (5–15 MB)", subtitle: "High-res & PNG images", icon: "externaldrive.fill", accentHex: "#FF8F3D", priority: 2, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec, videoDuration: vidDur)
                     } else if bytes >= 2_000_000 {
-                        append(to: &sizeGroups, key: "sz_p_med", title: "Medium (2–5 MB)", subtitle: "Detailed photos & screenshots", icon: "photo.fill", accentHex: "#57DCFF", priority: 3, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec)
+                        append(to: &sizeGroups, key: "sz_p_med", title: "Medium (2–5 MB)", subtitle: "Detailed photos & screenshots", icon: "photo.fill", accentHex: "#57DCFF", priority: 3, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec, videoDuration: vidDur)
                     } else {
-                        append(to: &sizeGroups, key: "sz_p_light", title: "Small (<2 MB)", subtitle: "Compact images", icon: "photo", accentHex: "#47E08A", priority: 4, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec)
+                        append(to: &sizeGroups, key: "sz_p_light", title: "Small (<2 MB)", subtitle: "Compact images", icon: "photo", accentHex: "#47E08A", priority: 4, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec, videoDuration: vidDur)
                     }
                 }
             }
@@ -245,13 +274,13 @@ enum BucketSegregator {
                         let title = "\(TimeFilter.fullMonthName(month)) \(yearStr)"
                         let key = String(format: "ym_%04d_%02d", year, month)
                         let prio = -(year * 100 + month)
-                        append(to: &timeGroups, key: key, title: title, subtitle: "Monthly folder", icon: "calendar", accentHex: "#57DCFF", priority: prio, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec, filterYear: year, filterMonth: month, kind: .subFolder)
+                        append(to: &timeGroups, key: key, title: title, subtitle: "Monthly folder", icon: "calendar", accentHex: "#57DCFF", priority: prio, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec, videoDuration: vidDur, filterYear: year, filterMonth: month, kind: .subFolder)
                     } else {
                         let key = "yr_\(yearStr)"
-                        append(to: &timeGroups, key: key, title: yearStr, subtitle: "Tap to see months", icon: "calendar", accentHex: "#599EFF", priority: -year, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec, filterYear: year, kind: .subFolder)
+                        append(to: &timeGroups, key: key, title: yearStr, subtitle: "Tap to see months", icon: "calendar", accentHex: "#599EFF", priority: -year, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec, videoDuration: vidDur, filterYear: year, kind: .subFolder)
                     }
                 } else {
-                    append(to: &timeGroups, key: "yr_unknown", title: "Unknown Date", subtitle: "No date metadata", icon: "calendar.badge.exclamationmark", accentHex: "#8D99AE", priority: 999_999, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec)
+                    append(to: &timeGroups, key: "yr_unknown", title: "Unknown Date", subtitle: "No date metadata", icon: "calendar.badge.exclamationmark", accentHex: "#8D99AE", priority: 999_999, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec, videoDuration: vidDur)
                 }
             }
 
@@ -259,27 +288,27 @@ enum BucketSegregator {
             if wantLength, isVid, let rec {
                 let dur = rec.duration
                 if dur >= 300 {
-                    append(to: &lengthGroups, key: "dur_long", title: "Long (>5 min)", subtitle: "Full recordings & movies", icon: "hourglass", accentHex: "#FF576B", priority: 1, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec)
+                    append(to: &lengthGroups, key: "dur_long", title: "Long (>5 min)", subtitle: "Full recordings & movies", icon: "hourglass", accentHex: "#FF576B", priority: 1, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec, videoDuration: vidDur)
                 } else if dur >= 60 {
-                    append(to: &lengthGroups, key: "dur_med", title: "Medium (1–5 min)", subtitle: "Longer clips", icon: "timer", accentHex: "#FF8F3D", priority: 2, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec)
+                    append(to: &lengthGroups, key: "dur_med", title: "Medium (1–5 min)", subtitle: "Longer clips", icon: "timer", accentHex: "#FF8F3D", priority: 2, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec, videoDuration: vidDur)
                 } else if dur >= 15 {
-                    append(to: &lengthGroups, key: "dur_short", title: "Short (15s–1 min)", subtitle: "Everyday clips", icon: "stopwatch", accentHex: "#57DCFF", priority: 3, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec)
+                    append(to: &lengthGroups, key: "dur_short", title: "Short (15s–1 min)", subtitle: "Everyday clips", icon: "stopwatch", accentHex: "#57DCFF", priority: 3, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec, videoDuration: vidDur)
                 } else {
-                    append(to: &lengthGroups, key: "dur_quick", title: "Quick (<15s)", subtitle: "Brief moments", icon: "bolt.fill", accentHex: "#47E08A", priority: 4, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec)
+                    append(to: &lengthGroups, key: "dur_quick", title: "Quick (<15s)", subtitle: "Brief moments", icon: "bolt.fill", accentHex: "#47E08A", priority: 4, id: id, bytes: bytes, reclaim: reclaim, isVideo: true, isScreenRec: isRec, videoDuration: vidDur)
                 }
             }
 
             // 5. Status (Shrink / Review progress)
             if wantStatus {
                 if isShrunk {
-                    append(to: &statusGroups, key: "st_shrunk", title: "Already Shrunk", subtitle: "Optimized by SwipeClean", icon: "checkmark.seal.fill", accentHex: "#38E090", priority: 2, id: id, bytes: bytes, reclaim: 0, isVideo: isVid, isScreenRec: isRec)
+                    append(to: &statusGroups, key: "st_shrunk", title: "Already Shrunk", subtitle: "Optimized by SwipeClean", icon: "checkmark.seal.fill", accentHex: "#38E090", priority: 2, id: id, bytes: bytes, reclaim: 0, isVideo: isVid, isScreenRec: isRec, videoDuration: vidDur)
                 } else if reclaim > 0 {
-                    append(to: &statusGroups, key: "st_bloat", title: "Best to Shrink", subtitle: "Biggest space savings available", icon: "sparkles", accentHex: "#FF576B", priority: 1, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec)
+                    append(to: &statusGroups, key: "st_bloat", title: "Best to Shrink", subtitle: "Biggest space savings available", icon: "sparkles", accentHex: "#FF576B", priority: 1, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec, videoDuration: vidDur)
                 }
                 if reviewedIDs.contains(id) {
-                    append(to: &statusGroups, key: "st_reviewed", title: "Reviewed", subtitle: "Already swiped through", icon: "checkmark.circle", accentHex: "#599EFF", priority: 4, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec)
+                    append(to: &statusGroups, key: "st_reviewed", title: "Reviewed", subtitle: "Already swiped through", icon: "checkmark.circle", accentHex: "#599EFF", priority: 4, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec, videoDuration: vidDur)
                 } else {
-                    append(to: &statusGroups, key: "st_unreviewed", title: "Not Reviewed Yet", subtitle: "Remaining to swipe", icon: "circle.dashed", accentHex: "#FFCE47", priority: 3, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec)
+                    append(to: &statusGroups, key: "st_unreviewed", title: "Not Reviewed Yet", subtitle: "Remaining to swipe", icon: "circle.dashed", accentHex: "#FFCE47", priority: 3, id: id, bytes: bytes, reclaim: reclaim, isVideo: isVid, isScreenRec: isRec, videoDuration: vidDur)
                 }
             }
         }
@@ -350,7 +379,13 @@ enum BucketSegregator {
                     itemCount: acc.ids.count,
                     totalBytes: acc.totalBytes,
                     estimatedReclaimableBytes: acc.reclaimableBytes,
-                    coverAssetID: acc.ids.first
+                    coverAssetID: acc.ids.first,
+                    averageVideoBloatRateMBPerMin: acc.videoCount > 0
+                        ? AssetMetadataRecord.computeVideoBloatRateMBPerMin(
+                            fileSizeBytes: acc.videoBytesSum,
+                            durationSeconds: acc.videoDurationSum
+                        )
+                        : nil
                 )
             }
         }

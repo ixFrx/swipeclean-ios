@@ -3,6 +3,7 @@ import SwiftUI
 
 private enum GridSortMode: String, CaseIterable, Identifiable {
     case largest
+    case bloatRate
     case highestBloat
     case newest
     case oldest
@@ -11,7 +12,18 @@ private enum GridSortMode: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .largest: return "Largest"
+        case .bloatRate: return "Bloat Rate (MB/min)"
         case .highestBloat: return "Biggest Savings"
+        case .newest: return "Newest"
+        case .oldest: return "Oldest"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .largest: return "Largest"
+        case .bloatRate: return "MB/min"
+        case .highestBloat: return "Savings"
         case .newest: return "Newest"
         case .oldest: return "Oldest"
         }
@@ -32,8 +44,10 @@ struct GridBrowserView: View {
     let libraryStore: PhotoLibraryStore
 
     @Environment(\.displayScale) private var displayScale
+    @AppStorage("swipeclean_gridShowInfoBadges") private var showInfoBadges: Bool = true
 
     @State private var orderedIDs: [String] = []
+    @State private var hasVideosInGrid: Bool = false
     @State private var sortMode: GridSortMode = .largest
     @State private var columnCount: Int = 3
     @State private var isSelecting = false
@@ -42,11 +56,23 @@ struct GridBrowserView: View {
     @State private var lastSelectedIndex: Int?
     @State private var isLoading = true
 
+    // Drag-to-Select state (horizontal-dominant start locks scroll cleanly without breaking normal vertical scrolling)
+    @State private var isDragSelecting = false
+    @State private var dragDecidedScroll = false
+    @State private var dragTargetSelectState: Bool? = nil
+    @State private var lastDragLocation: CGPoint? = nil
+    @State private var lastDragHapticTime: CFAbsoluteTime = 0
+
     @State private var assetForXRay: PHAsset?
     @State private var waveLaunchForSelected: ActiveWaveLaunch?
     @State private var showTrashSheet = false
 
     private let gridSpacing: CGFloat = 2.5
+
+    private var availableSortModes: [GridSortMode] {
+        let supportsVideos = hasVideosInGrid || bucket.effectiveMediaScope != .photosOnly
+        return supportsVideos ? GridSortMode.allCases : [.largest, .highestBloat, .newest, .oldest]
+    }
 
     private var selectedTotalBytes: Int64 {
         let meta = libraryStore.allMetadataSnapshot()
@@ -92,6 +118,8 @@ struct GridBrowserView: View {
                                         isSelecting: isSelecting,
                                         isSelected: selectedIDs.contains(assetID),
                                         compact: columnCount >= 5,
+                                        showInfoBadges: showInfoBadges,
+                                        showBloatRateBadge: sortMode == .bloatRate,
                                         onTap: {
                                             handleTileTap(index: idx, assetID: assetID)
                                         },
@@ -106,8 +134,14 @@ struct GridBrowserView: View {
                                     }
                                 }
                             }
+                            .coordinateSpace(name: "gridContent")
+                            .simultaneousGesture(
+                                dragSelectGesture(side: side, containerWidth: geo.size.width),
+                                including: isSelecting ? .all : .none
+                            )
                             .padding(.bottom, isSelecting ? 104 : 24)
                         }
+                        .scrollDisabled(isDragSelecting)
                     }
                 }
                 .safeAreaInset(edge: .bottom) {
@@ -131,6 +165,7 @@ struct GridBrowserView: View {
                             selectedIDs.removeAll()
                             activeQuickSelect = nil
                             lastSelectedIndex = nil
+                            resetDragSelectState()
                         }
                     }
                 }
@@ -174,10 +209,10 @@ struct GridBrowserView: View {
 
     private var controlBar: some View {
         VStack(spacing: 8) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 // Sort menu
                 Menu {
-                    ForEach(GridSortMode.allCases) { mode in
+                    ForEach(availableSortModes) { mode in
                         Button {
                             HapticsManager.shared.buttonTap()
                             sortMode = mode
@@ -193,26 +228,54 @@ struct GridBrowserView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.up.arrow.down")
                             .font(.caption2.weight(.bold))
-                        Text(sortMode.title)
+                        Text(sortMode.shortTitle)
                             .font(.caption.weight(.bold))
                     }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 11)
+                    .foregroundStyle(sortMode == .bloatRate ? OLEDTheme.amberAccent : .white)
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(OLEDTheme.elevatedSurface, in: Capsule())
+                    .background(
+                        sortMode == .bloatRate ? OLEDTheme.amberAccent.opacity(0.16) : OLEDTheme.elevatedSurface,
+                        in: Capsule()
+                    )
                 }
 
-                Text("\(orderedIDs.count.formatted()) items")
+                // Toggleable Info Badges pill (persisted in UserDefaults, default ON)
+                Button {
+                    HapticsManager.shared.buttonTap()
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        showInfoBadges.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: showInfoBadges ? "tag.fill" : "tag")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("Badges")
+                            .font(.caption2.weight(.bold))
+                    }
+                    .foregroundStyle(showInfoBadges ? .black : .white.opacity(0.75))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(
+                        showInfoBadges ? OLEDTheme.cyanAccent : OLEDTheme.elevatedSurface,
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Text("\(orderedIDs.count.formatted())")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.55))
+                    .lineLimit(1)
 
-                Spacer()
+                Spacer(minLength: 2)
 
                 // 3 / 4 / 5 column density switcher
                 HStack(spacing: 2) {
                     ForEach([3, 4, 5], id: \.self) { cols in
                         Button {
                             HapticsManager.shared.buttonTap()
+                            resetDragSelectState()
                             withAnimation(.easeInOut(duration: 0.16)) {
                                 columnCount = cols
                             }
@@ -237,6 +300,13 @@ struct GridBrowserView: View {
                 let total = orderedIDs.count
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
+                        Label("Drag across to select", systemImage: "hand.draw")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(OLEDTheme.cyanAccent.opacity(0.92))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(OLEDTheme.cyanAccent.opacity(0.12), in: Capsule())
+
                         ForEach([25, 50, 100].filter { $0 <= total }, id: \.self) { n in
                             quickSelectPill("Top \(n)", choice: .top(n)) {
                                 selectTop(n)
@@ -341,6 +411,115 @@ struct GridBrowserView: View {
         .overlay(alignment: .top) { Rectangle().fill(OLEDTheme.hairline).frame(height: 0.75) }
     }
 
+    // MARK: - Drag-to-Select Gesture (Zero Scroll Conflict + Throttled Haptics)
+
+    private func dragSelectGesture(side: CGFloat, containerWidth: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .named("gridContent"))
+            .onChanged { value in
+                guard isSelecting, !orderedIDs.isEmpty else { return }
+                if dragDecidedScroll { return }
+
+                if !isDragSelecting {
+                    let dx = abs(value.translation.width)
+                    let dy = abs(value.translation.height)
+                    guard max(dx, dy) >= 8 else { return }
+                    if dy > dx * 1.15 {
+                        // Normal vertical scroll — yield completely to ScrollView!
+                        dragDecidedScroll = true
+                        return
+                    }
+
+                    // Horizontal-dominant start locks into smooth drag-to-select across rows & columns
+                    isDragSelecting = true
+                    if let startIdx = gridIndex(at: value.startLocation, side: side, containerWidth: containerWidth) {
+                        let startID = orderedIDs[startIdx]
+                        dragTargetSelectState = !selectedIDs.contains(startID)
+                    } else {
+                        dragTargetSelectState = true
+                    }
+                    applyDragSelectionSegment(
+                        from: value.startLocation,
+                        to: value.location,
+                        side: side,
+                        containerWidth: containerWidth
+                    )
+                    lastDragLocation = value.location
+                } else {
+                    applyDragSelectionSegment(
+                        from: lastDragLocation ?? value.location,
+                        to: value.location,
+                        side: side,
+                        containerWidth: containerWidth
+                    )
+                    lastDragLocation = value.location
+                }
+            }
+            .onEnded { _ in
+                resetDragSelectState()
+            }
+    }
+
+    private func resetDragSelectState() {
+        isDragSelecting = false
+        dragDecidedScroll = false
+        dragTargetSelectState = nil
+        lastDragLocation = nil
+    }
+
+    private func gridIndex(at point: CGPoint, side: CGFloat, containerWidth: CGFloat) -> Int? {
+        guard side > 1, point.x >= 0, point.x <= containerWidth, point.y >= 0 else { return nil }
+        let stride = side + gridSpacing
+        guard stride > 0 else { return nil }
+        let col = min(max(0, Int(floor(point.x / stride))), columnCount - 1)
+        let row = Int(floor(point.y / stride))
+        guard row >= 0 else { return nil }
+        let idx = row * columnCount + col
+        guard idx >= 0 && idx < orderedIDs.count else { return nil }
+        return idx
+    }
+
+    private func applyDragSelectionSegment(
+        from start: CGPoint,
+        to end: CGPoint,
+        side: CGFloat,
+        containerWidth: CGFloat
+    ) {
+        guard let shouldSelect = dragTargetSelectState else { return }
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let distance = hypot(dx, dy)
+        let step = max(8.0, side * 0.30)
+        let steps = max(1, Int(ceil(distance / step)))
+        var didChangeAny = false
+
+        for s in 0...steps {
+            let t = CGFloat(s) / CGFloat(steps)
+            let sample = CGPoint(x: start.x + dx * t, y: start.y + dy * t)
+            guard let idx = gridIndex(at: sample, side: side, containerWidth: containerWidth) else { continue }
+            let id = orderedIDs[idx]
+            if shouldSelect {
+                if selectedIDs.insert(id).inserted {
+                    didChangeAny = true
+                    lastSelectedIndex = idx
+                }
+            } else {
+                if selectedIDs.remove(id) != nil {
+                    didChangeAny = true
+                    lastSelectedIndex = idx
+                }
+            }
+        }
+
+        if didChangeAny {
+            activeQuickSelect = nil
+            let now = CFAbsoluteTimeGetCurrent()
+            if now - lastDragHapticTime >= 0.045 {
+                lastDragHapticTime = now
+                HapticsManager.shared.selectionTick()
+            }
+        }
+    }
+
     // MARK: - Actions & Prefetching
 
     private func handleTileTap(index: Int, assetID: String) {
@@ -429,26 +608,37 @@ struct GridBrowserView: View {
         let activeSettings = libraryStore.compressionSettings
         let mode = sortMode
 
-        let sorted: [String] = await Task.detached(priority: .userInitiated) {
+        let result: (sorted: [String], hasVideos: Bool) = await Task.detached(priority: .userInitiated) {
             let live = baseIDs.filter { !deletedIDs.contains($0) }
+            let anyVideos = live.contains { meta[$0]?.isVideo == true }
+            let ordered: [String]
             switch mode {
             case .largest:
-                return live.sorted { (meta[$0]?.fileSizeBytes ?? 0) > (meta[$1]?.fileSizeBytes ?? 0) }
+                ordered = live.sorted { (meta[$0]?.fileSizeBytes ?? 0) > (meta[$1]?.fileSizeBytes ?? 0) }
+            case .bloatRate:
+                ordered = live.sorted { lhs, rhs in
+                    let lr = meta[lhs]?.videoBloatRateMBPerMin ?? -1
+                    let rr = meta[rhs]?.videoBloatRateMBPerMin ?? -1
+                    if lr != rr { return lr > rr }
+                    return (meta[lhs]?.fileSizeBytes ?? 0) > (meta[rhs]?.fileSizeBytes ?? 0)
+                }
             case .highestBloat:
-                return live.sorted {
+                ordered = live.sorted {
                     let ls = meta[$0]?.bloatScore(isAlreadyShrunk: shrunkIDs.contains($0), settings: activeSettings) ?? 0
                     let rs = meta[$1]?.bloatScore(isAlreadyShrunk: shrunkIDs.contains($1), settings: activeSettings) ?? 0
                     return ls > rs
                 }
             case .newest:
-                return live.sorted { (meta[$0]?.creationTimestamp ?? 0) > (meta[$1]?.creationTimestamp ?? 0) }
+                ordered = live.sorted { (meta[$0]?.creationTimestamp ?? 0) > (meta[$1]?.creationTimestamp ?? 0) }
             case .oldest:
-                return live.sorted { (meta[$0]?.creationTimestamp ?? 0) < (meta[$1]?.creationTimestamp ?? 0) }
+                ordered = live.sorted { (meta[$0]?.creationTimestamp ?? 0) < (meta[$1]?.creationTimestamp ?? 0) }
             }
+            return (ordered, anyVideos)
         }.value
 
         guard !Task.isCancelled else { return }
-        orderedIDs = sorted
+        orderedIDs = result.sorted
+        hasVideosInGrid = result.hasVideos
         isLoading = false
     }
 }
@@ -464,12 +654,28 @@ private struct GridBrowserTile: View {
     let isSelecting: Bool
     let isSelected: Bool
     let compact: Bool
+    let showInfoBadges: Bool
+    let showBloatRateBadge: Bool
     let onTap: () -> Void
     let onLongPressInspect: () -> Void
 
     @Environment(\.displayScale) private var displayScale
     @State private var image: UIImage?
     @State private var requestID: PHImageRequestID = PHInvalidImageRequestID
+
+    private var microTag: (label: String, foreground: Color, background: Color)? {
+        guard let metadata else { return nil }
+        if metadata.isRAW {
+            return ("RAW", .black, OLEDTheme.amberAccent)
+        }
+        if metadata.isVideo && metadata.isVideoHEVC == true {
+            return ("HEVC", .black, OLEDTheme.cyanAccent.opacity(0.92))
+        }
+        if metadata.isLivePhoto {
+            return ("LIVE", .black, Color(red: 1.0, green: 0.85, blue: 0.35))
+        }
+        return nil
+    }
 
     var body: some View {
         ZStack {
@@ -516,33 +722,46 @@ private struct GridBrowserTile: View {
 
                 Spacer()
 
-                if !compact {
+                if showInfoBadges {
                     HStack(spacing: 3) {
-                        if let bytes = metadata?.fileSizeBytes, bytes > 0 {
-                            Text(ByteSizeFormatter.format(bytes))
-                                .font(.system(size: 8.5, weight: .bold, design: .rounded).monospacedDigit())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1.5)
-                                .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        }
-
-                        Spacer()
-
-                        if metadata?.isVideo == true {
-                            Text(ByteSizeFormatter.formatDuration(metadata?.duration ?? 0))
-                                .font(.system(size: 8.5, weight: .semibold, design: .rounded).monospacedDigit())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1.5)
-                                .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        } else if metadata?.isRAW == true {
-                            Text("RAW")
-                                .font(.system(size: 8, weight: .heavy))
+                        if showBloatRateBadge, let rate = metadata?.videoBloatRateMBPerMin {
+                            Text(AssetMetadataRecord.formatBloatRate(rate))
+                                .font(.system(size: compact ? 7.5 : 8.5, weight: .heavy, design: .rounded).monospacedDigit())
                                 .foregroundStyle(.black)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                                 .padding(.horizontal, 4)
                                 .padding(.vertical, 1.5)
                                 .background(OLEDTheme.amberAccent, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        } else if let bytes = metadata?.fileSizeBytes, bytes > 0 {
+                            Text(ByteSizeFormatter.format(bytes))
+                                .font(.system(size: compact ? 7.5 : 8.5, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1.5)
+                                .background(Color.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        }
+
+                        Spacer(minLength: 2)
+
+                        if !compact {
+                            if let tag = microTag {
+                                Text(tag.label)
+                                    .font(.system(size: 7.5, weight: .heavy))
+                                    .foregroundStyle(tag.foreground)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1.5)
+                                    .background(tag.background, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            } else if metadata?.isVideo == true {
+                                Text(ByteSizeFormatter.formatDuration(metadata?.duration ?? 0))
+                                    .font(.system(size: 8.5, weight: .semibold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1.5)
+                                    .background(Color.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
                         }
                     }
                     .padding(4)
