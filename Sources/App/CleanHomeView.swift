@@ -15,6 +15,12 @@ struct CleanHomeView: View {
     @State private var showSettingsSheet = false
     @State private var showLimitedPicker = false
     @State private var resumedWaveLaunch: ActiveWaveLaunch?
+    @State private var onThisDaySnapshot: OnThisDaySnapshot?
+
+    private var onThisDayRefreshKey: String {
+        let dayToken = OnThisDayService.calendarDayToken()
+        return "\(dayToken)|\(libraryStore.libraryChangeRevision)|\(libraryStore.trashCount)|\(libraryStore.reviewedRevision)|\(libraryStore.indexRevision)|\(libraryStore.hasPhotoAccess)"
+    }
 
     private let gridColumns = [
         GridItem(.flexible(), spacing: 12),
@@ -40,6 +46,10 @@ struct CleanHomeView: View {
 
                         if libraryStore.isLimitedAccess {
                             LimitedAccessBanner { showLimitedPicker = true }
+                        }
+
+                        if let onThisDaySnapshot, onThisDaySnapshot.hasAnyItems {
+                            OnThisDayHomeCard(snapshot: onThisDaySnapshot)
                         }
 
                         coreMediaGridSection
@@ -112,6 +122,28 @@ struct CleanHomeView: View {
             .limitedLibraryPicker(isPresented: $showLimitedPicker)
             .task {
                 await libraryStore.refreshUnfinishedBatchQueue()
+            }
+            .task(id: onThisDayRefreshKey) {
+                guard libraryStore.hasPhotoAccess else {
+                    onThisDaySnapshot = nil
+                    return
+                }
+                let excluded = libraryStore.trashQueueSet.union(libraryStore.recentlyDeletedAssetIDs)
+                let reviewed = libraryStore.allReviewedAssetIDsSnapshot()
+                let protected = libraryStore.protectedAssetIDs
+                let cachedSizes = libraryStore.allCachedFileSizesSnapshot()
+
+                let loaded = await OnThisDayService.loadSnapshot(
+                    excludedTrashOrDeletedIDs: excluded,
+                    reviewedIDs: reviewed,
+                    protectedAssetIDs: protected,
+                    cachedFileSizes: cachedSizes
+                )
+                guard !Task.isCancelled else { return }
+                if !loaded.newlyComputedSizes.isEmpty {
+                    libraryStore.mergeComputedFileSizes(loaded.newlyComputedSizes)
+                }
+                onThisDaySnapshot = loaded
             }
         }
     }

@@ -19,6 +19,8 @@ enum AppRoute: Hashable, Sendable {
     case studyClutterRadar
     case staticVideoRadar
     case junkPhotoRadar
+    case similarShots
+    case onThisDay
 }
 
 extension View {
@@ -58,6 +60,10 @@ extension View {
                 StaticVideoRadarView(libraryStore: libraryStore)
             case .junkPhotoRadar:
                 JunkRadarView(libraryStore: libraryStore)
+            case .similarShots:
+                SimilarShotsView(libraryStore: libraryStore)
+            case .onThisDay:
+                OnThisDayView(libraryStore: libraryStore)
             }
         }
     }

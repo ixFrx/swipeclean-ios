@@ -223,7 +223,7 @@ struct SwipeDeckView: View {
     private var filterControlsBar: some View {
         HStack(spacing: 8) {
             // Time-Machine Jump Pill
-            if bucket.bucketKind != .heavyDay {
+            if bucket.bucketKind != .heavyDay && bucket.bucketKind != .onThisDay {
                 HStack(spacing: 0) {
                     Button {
                         HapticsManager.shared.buttonTap()

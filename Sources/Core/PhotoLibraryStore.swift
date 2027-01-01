@@ -97,6 +97,7 @@ final class PhotoLibraryStore {
 
     private(set) var libraryChangeRevision: Int = 0
     private(set) var indexRevision: Int = 0
+    private(set) var reviewedRevision: Int = 0
     private(set) var isInitialized: Bool = false
     private(set) var isPerformingDeletion: Bool = false
     private(set) var isBatchRunning: Bool = false
@@ -792,7 +793,7 @@ final class PhotoLibraryStore {
             )
             return PHAsset.fetchAssets(with: options)
 
-        case .noGPSJunk, .place, .subFolder, .bloatRadar:
+        case .noGPSJunk, .place, .subFolder, .bloatRadar, .onThisDay:
             return PHAsset.fetchAssets(withLocalIdentifiers: [], options: options)
         }
     }
@@ -1363,7 +1364,27 @@ final class PhotoLibraryStore {
     }
 
     func reviewedIDs(for bucket: MediaBucket) -> Set<String> {
-        reviewedIDsByKey[bucket.progressKey] ?? []
+        if bucket.bucketKind == .onThisDay {
+            return bucket.isOnThisDayAllMode ? [] : allReviewedAssetIDsSnapshot()
+        }
+        return reviewedIDsByKey[bucket.progressKey] ?? []
+    }
+
+    /// Unified union of every persisted reviewed asset ID across all sections (zero duplicate storage).
+    func allReviewedAssetIDsSnapshot() -> Set<String> {
+        var combined = Set<String>()
+        for set in reviewedIDsByKey.values {
+            combined.formUnion(set)
+        }
+        return combined
+    }
+
+    /// Returns `true` if the asset has been marked reviewed in any persisted section.
+    func isAssetReviewedAnywhere(_ assetID: String) -> Bool {
+        for set in reviewedIDsByKey.values {
+            if set.contains(assetID) { return true }
+        }
+        return false
     }
 
     func sortOrder(for bucket: MediaBucket) -> SortOrder {
@@ -1379,15 +1400,28 @@ final class PhotoLibraryStore {
 
     func isExcludedFromDeck(assetID: String, bucket: MediaBucket) -> Bool {
         if trashQueueSet.contains(assetID) { return true }
+        if bucket.bucketKind == .onThisDay {
+            return bucket.isOnThisDayAllMode ? false : isAssetReviewedAnywhere(assetID)
+        }
         if reviewedIDsByKey[bucket.progressKey]?.contains(assetID) == true { return true }
         return false
     }
 
     func recordSwipe(assetID: String, decision: SwipeDecision, in bucket: MediaBucket, asset: PHAsset? = nil) {
-        let key = bucket.progressKey
-        var set = reviewedIDsByKey[key] ?? []
-        set.insert(assetID)
-        reviewedIDsByKey[key] = set
+        if bucket.bucketKind == .onThisDay {
+            // Reuse existing persisted reviewed sets cleanly so On This Day updates progress everywhere.
+            for targetKey in sharedReviewedKeys(for: assetID, asset: asset) {
+                var set = reviewedIDsByKey[targetKey] ?? []
+                set.insert(assetID)
+                reviewedIDsByKey[targetKey] = set
+            }
+        } else {
+            let key = bucket.progressKey
+            var set = reviewedIDsByKey[key] ?? []
+            set.insert(assetID)
+            reviewedIDsByKey[key] = set
+        }
+        reviewedRevision += 1
 
         if decision == .trash && !trashQueueSet.contains(assetID) {
             trashQueueSet.insert(assetID)
@@ -1409,10 +1443,19 @@ final class PhotoLibraryStore {
     }
 
     func revertSwipe(assetID: String, decision: SwipeDecision, in bucket: MediaBucket) {
-        let key = bucket.progressKey
-        var set = reviewedIDsByKey[key] ?? []
-        set.remove(assetID)
-        reviewedIDsByKey[key] = set
+        if bucket.bucketKind == .onThisDay {
+            for key in Array(reviewedIDsByKey.keys) {
+                if var set = reviewedIDsByKey[key], set.remove(assetID) != nil {
+                    reviewedIDsByKey[key] = set
+                }
+            }
+        } else {
+            let key = bucket.progressKey
+            var set = reviewedIDsByKey[key] ?? []
+            set.remove(assetID)
+            reviewedIDsByKey[key] = set
+        }
+        reviewedRevision += 1
         if decision == .trash {
             removeFromTrashQueue(assetID: assetID, persist: false)
         }
@@ -1420,8 +1463,59 @@ final class PhotoLibraryStore {
     }
 
     func resetProgress(for bucket: MediaBucket) {
-        reviewedIDsByKey[bucket.progressKey] = []
+        if bucket.bucketKind == .onThisDay {
+            // Never wipe the user's global library progress — only unmark items scoped to this On This Day bucket.
+            if let scopedIDs = registeredBucketAssetIDs[bucket.id], !scopedIDs.isEmpty {
+                let targetSet = Set(scopedIDs)
+                for key in Array(reviewedIDsByKey.keys) {
+                    if var set = reviewedIDsByKey[key], !set.isEmpty {
+                        set.subtract(targetSet)
+                        reviewedIDsByKey[key] = set
+                    }
+                }
+            }
+        } else {
+            reviewedIDsByKey[bucket.progressKey] = []
+        }
+        reviewedRevision += 1
         schedulePersistence()
+    }
+
+    private func sharedReviewedKeys(for assetID: String, asset: PHAsset?) -> [String] {
+        var keys: [String] = [MediaBucket.allMediaBucket.progressKey]
+        if let meta = metadataByID[assetID], meta.isEnriched {
+            if meta.isScreenRecording {
+                keys.append(MediaBucket.screenRecordingsBucket.progressKey)
+                keys.append(MediaBucket.videosBucket.progressKey)
+            } else if meta.isVideo {
+                keys.append(MediaBucket.videosBucket.progressKey)
+            } else if meta.isScreenshot {
+                keys.append(MediaBucket.screenshotsBucket.progressKey)
+            } else if meta.isPhoto {
+                keys.append(MediaBucket.photosBucket.progressKey)
+            }
+            if let year = meta.creationYear {
+                keys.append("year:\(String(year))")
+            }
+        } else if let asset {
+            if asset.mediaType == .video {
+                keys.append(MediaBucket.videosBucket.progressKey)
+                if isScreenRecording(asset) {
+                    keys.append(MediaBucket.screenRecordingsBucket.progressKey)
+                }
+            } else if asset.mediaType == .image {
+                if asset.mediaSubtypes.contains(.photoScreenshot) {
+                    keys.append(MediaBucket.screenshotsBucket.progressKey)
+                } else {
+                    keys.append(MediaBucket.photosBucket.progressKey)
+                }
+            }
+            if let date = asset.creationDate {
+                let year = Calendar.current.component(.year, from: date)
+                keys.append("year:\(String(year))")
+            }
+        }
+        return keys
     }
 
     // MARK: - Trash Queue & Native Batch Deletion (Zero Double-Counting!)
@@ -1992,6 +2086,7 @@ final class PhotoLibraryStore {
             mergedReviewed[key] = Set(ids)
         }
         reviewedIDsByKey = mergedReviewed
+        reviewedRevision += 1
         sortOrderByKey = state.sortOrderBySection
 
         var seen = Set<String>()
@@ -2084,6 +2179,7 @@ final class PhotoLibraryStore {
                 reviewedIDsByKey[key] = set
             }
         }
+        reviewedRevision += 1
     }
 
     private func pruneExternallyDeletedIDsIfAuthorized() async {

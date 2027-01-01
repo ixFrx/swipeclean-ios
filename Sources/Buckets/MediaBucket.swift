@@ -81,6 +81,7 @@ enum MediaBucketKind: String, Codable, Hashable, Sendable {
     case place
     case subFolder
     case bloatRadar
+    case onThisDay
 
     var defaultSortOrder: SortOrder {
         switch self {
@@ -208,11 +209,15 @@ struct MediaBucket: Identifiable, Hashable, Sendable {
 
     var usesRegisteredAssetIDs: Bool {
         switch bucketKind {
-        case .subFolder, .place, .noGPSJunk, .bloatRadar:
+        case .subFolder, .place, .noGPSJunk, .bloatRadar, .onThisDay:
             return true
         default:
             return false
         }
+    }
+
+    var isOnThisDayAllMode: Bool {
+        bucketKind == .onThisDay && id.contains(":all")
     }
 
     /// Plain-English primary button title for `BucketDetailView` (e.g., "Shrink Videos", "Shrink Photos").
@@ -274,6 +279,8 @@ struct MediaBucket: Identifiable, Hashable, Sendable {
             return "album:\(albumIdentifier ?? id)"
         case .noGPSJunk:
             return "sniper:noGPSJunk"
+        case .onThisDay:
+            return "allMedia"
         default:
             return id
         }
@@ -519,6 +526,24 @@ struct MediaBucket: Identifiable, Hashable, Sendable {
             icon: "arrow.down.circle.fill",
             accentHex: "#FF8F3D",
             bucketKind: .noGPSJunk,
+            mediaScopeHint: mediaScopeHint
+        )
+    }
+
+    static func onThisDayBucket(
+        modeKey: String,
+        title: String,
+        subtitle: String,
+        mediaScopeHint: CompressionMediaScope = .mixed
+    ) -> MediaBucket {
+        MediaBucket(
+            id: "onThisDay:\(modeKey)",
+            title: title,
+            subtitle: subtitle,
+            icon: "sparkles.rectangle.stack",
+            accentHex: "#FFB83D",
+            bucketKind: .onThisDay,
+            appliedDimensions: [.yearMonth],
             mediaScopeHint: mediaScopeHint
         )
     }

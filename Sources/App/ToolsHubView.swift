@@ -104,6 +104,17 @@ struct ToolsHubView: View {
                         }
                         .buttonStyle(CardPressStyle())
 
+                        NavigationLink(value: AppRoute.similarShots) {
+                            toolFeatureCard(
+                                title: "Similar Shot Triage",
+                                subtitle: "Group consecutive ±60s burst & similar shots with Best Shot ranking and synchronized pinch-to-zoom comparison.",
+                                badge: "Sync Zoom Compare",
+                                icon: "rectangle.split.2x2.fill",
+                                accent: OLEDTheme.cyanAccent
+                            )
+                        }
+                        .buttonStyle(CardPressStyle())
+
                         NavigationLink(value: AppRoute.duplicates) {
                             toolFeatureCard(
                                 title: "Near-Duplicate Finder",
