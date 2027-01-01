@@ -16,6 +16,9 @@ enum AppRoute: Hashable, Sendable {
     case filesCleaner
     case editedOriginals
     case cacheCleaner
+    case studyClutterRadar
+    case staticVideoRadar
+    case junkPhotoRadar
 }
 
 extension View {
@@ -49,6 +52,12 @@ extension View {
                 EditedOriginalsView(libraryStore: libraryStore)
             case .cacheCleaner:
                 CacheCleanerView()
+            case .studyClutterRadar:
+                StudyClutterView(libraryStore: libraryStore)
+            case .staticVideoRadar:
+                StaticVideoRadarView(libraryStore: libraryStore)
+            case .junkPhotoRadar:
+                JunkRadarView(libraryStore: libraryStore)
             }
         }
     }

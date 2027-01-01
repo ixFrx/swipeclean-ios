@@ -852,6 +852,26 @@ struct MediaCardView: View {
     @Binding var isInteracting: Bool
     var onInspectXRay: (() -> Void)? = nil
 
+    init(
+        asset: PHAsset,
+        cardSize: CGSize,
+        isActive: Bool,
+        isVideoPaused: Bool,
+        libraryStore: PhotoLibraryStore,
+        isZoomed: Binding<Bool>,
+        isInteracting: Binding<Bool> = .constant(false),
+        onInspectXRay: (() -> Void)? = nil
+    ) {
+        self.asset = asset
+        self.cardSize = cardSize
+        self.isActive = isActive
+        self.isVideoPaused = isVideoPaused
+        self.libraryStore = libraryStore
+        self._isZoomed = isZoomed
+        self._isInteracting = isInteracting
+        self.onInspectXRay = onInspectXRay
+    }
+
     @Environment(\.displayScale) private var displayScale
 
     @State private var image: UIImage?

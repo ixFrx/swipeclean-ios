@@ -34,6 +34,8 @@ struct PersistedState: Codable, Sendable {
     var cleanupLedger: [CleanupLedgerEntry]
     var footprintSnapshots: [LibraryFootprintSnapshot]
     var compressionSettings: CompressionSettings
+    // v6 Smart Clutter Radars global Keep-Safe whitelist (backward-compatible via decodeIfPresent)
+    var protectedAssetIDs: [String]
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion
@@ -56,6 +58,7 @@ struct PersistedState: Codable, Sendable {
         case cleanupLedger
         case footprintSnapshots
         case compressionSettings
+        case protectedAssetIDs
     }
 
     init(
@@ -74,7 +77,8 @@ struct PersistedState: Codable, Sendable {
         verifiedSavingsByCategory: [String: Int64] = [:],
         cleanupLedger: [CleanupLedgerEntry] = [],
         footprintSnapshots: [LibraryFootprintSnapshot] = [],
-        compressionSettings: CompressionSettings = .default
+        compressionSettings: CompressionSettings = .default,
+        protectedAssetIDs: [String] = []
     ) {
         self.schemaVersion = schemaVersion
         self.reviewedBySection = reviewedBySection
@@ -96,6 +100,7 @@ struct PersistedState: Codable, Sendable {
         self.cleanupLedger = cleanupLedger
         self.footprintSnapshots = footprintSnapshots
         self.compressionSettings = compressionSettings
+        self.protectedAssetIDs = protectedAssetIDs
     }
 
     init(from decoder: Decoder) throws {
@@ -123,6 +128,7 @@ struct PersistedState: Codable, Sendable {
         self.cleanupLedger = try c.decodeIfPresent([CleanupLedgerEntry].self, forKey: .cleanupLedger) ?? []
         self.footprintSnapshots = try c.decodeIfPresent([LibraryFootprintSnapshot].self, forKey: .footprintSnapshots) ?? []
         self.compressionSettings = try c.decodeIfPresent(CompressionSettings.self, forKey: .compressionSettings) ?? .default
+        self.protectedAssetIDs = try c.decodeIfPresent([String].self, forKey: .protectedAssetIDs) ?? []
 
         let existingArchive = try c.decodeIfPresent(LegacyStorageArchive.self, forKey: .legacyArchive)
         let oldCompressionSaved = max(0, try c.decodeIfPresent(Int64.self, forKey: .totalCompressionBytesSaved) ?? 0)

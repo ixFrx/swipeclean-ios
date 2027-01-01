@@ -9,6 +9,7 @@ struct ToolsHubView: View {
 
     @State private var showTrashSheet = false
     @State private var showSettingsSheet = false
+    @State private var showProtectedSheet = false
 
     private var totalEstimatedReclaimable: Int64 {
         let vid = libraryStore.reclaimableBytes(for: .videos)
@@ -24,6 +25,72 @@ struct ToolsHubView: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 14) {
+                        // Smart Clutter Radars (Review-First, Zero Auto-Delete)
+                        HStack(alignment: .center) {
+                            Text("SMART CLUTTER RADARS")
+                                .font(.caption2.weight(.bold))
+                                .tracking(0.8)
+                                .foregroundStyle(.white.opacity(0.55))
+                            Spacer()
+                            Button {
+                                HapticsManager.shared.buttonTap()
+                                showProtectedSheet = true
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "lock.shield.fill")
+                                        .font(.caption2.weight(.bold))
+                                    Text("Protected Items (\(libraryStore.protectedAssetIDs.count))")
+                                        .font(.caption2.weight(.bold).monospacedDigit())
+                                }
+                                .foregroundStyle(OLEDTheme.emeraldAccent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(OLEDTheme.emeraldAccent.opacity(0.14), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 4)
+
+                        NavigationLink(value: AppRoute.studyClutterRadar) {
+                            toolFeatureCard(
+                                title: "Study & LMS Clutter Radar",
+                                subtitle: "Find Madrasati, Moodle, Blackboard, Arabic & English notes, slides, and study recordings grouped by similarity.",
+                                badge: "Arabic & English OCR",
+                                icon: "graduationcap.fill",
+                                accent: OLEDTheme.emeraldAccent
+                            )
+                        }
+                        .buttonStyle(CardPressStyle())
+
+                        NavigationLink(value: AppRoute.staticVideoRadar) {
+                            toolFeatureCard(
+                                title: "Static-Background Video Radar",
+                                subtitle: "Spot long music/lyric cover videos and static lecture recordings with instant 3-frame Start • Mid • End filmstrips.",
+                                badge: "3-Frame Filmstrip",
+                                icon: "film.stack.fill",
+                                accent: OLEDTheme.violetAccent
+                            )
+                        }
+                        .buttonStyle(CardPressStyle())
+
+                        NavigationLink(value: AppRoute.junkPhotoRadar) {
+                            toolFeatureCard(
+                                title: "Junk & Utility Photo Radar",
+                                subtitle: "Surface pitch-black pocket shots, heavily blurred photos, and clutter receipts/documents on-device.",
+                                badge: "Blurry, Dark & Docs",
+                                icon: "wand.and.stars.inverse",
+                                accent: OLEDTheme.amberAccent
+                            )
+                        }
+                        .buttonStyle(CardPressStyle())
+
+                        Text("POWER UTILITIES")
+                            .font(.caption2.weight(.bold))
+                            .tracking(0.8)
+                            .foregroundStyle(.white.opacity(0.55))
+                            .padding(.horizontal, 4)
+                            .padding(.top, 8)
+
                         NavigationLink(value: AppRoute.storageCommandCenter) {
                             toolFeatureCard(
                                 title: "Storage & Bloat Report",
@@ -130,6 +197,9 @@ struct ToolsHubView: View {
             }
             .sheet(isPresented: $showSettingsSheet) {
                 SettingsView(libraryStore: libraryStore)
+            }
+            .sheet(isPresented: $showProtectedSheet) {
+                ProtectedItemsSheet(libraryStore: libraryStore)
             }
         }
     }

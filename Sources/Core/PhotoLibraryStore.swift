@@ -122,6 +122,9 @@ final class PhotoLibraryStore {
     // Files Cleaner Bookmarks
     private(set) var savedFolderBookmarks: [SavedFolderBookmark] = []
 
+    // Global "Keep Safe" Protected Whitelist (always excluded from Smart Clutter Radars)
+    private(set) var protectedAssetIDs: Set<String> = []
+
     // Floating Confirmation Banner
     var deletionBannerMessage: String?
 
@@ -1851,6 +1854,74 @@ final class PhotoLibraryStore {
         schedulePersistence()
     }
 
+    // MARK: - Global "Keep Safe" Protected Whitelist
+
+    /// Marks assets as globally protected so Smart Clutter Radars never suggest them for deletion.
+    /// Also removes any protected ID from `trashQueue` if present to uphold the safety lock.
+    func markAssetsProtected<S: Sequence>(_ ids: S) where S.Element == String {
+        var addedAny = false
+        var toUnqueue: [String] = []
+        for id in ids where !id.isEmpty {
+            if protectedAssetIDs.insert(id).inserted {
+                addedAny = true
+            }
+            if trashQueueSet.contains(id) {
+                toUnqueue.append(id)
+            }
+        }
+        if !toUnqueue.isEmpty {
+            removeFromTrashQueue(assetIDs: toUnqueue, persist: false)
+            addedAny = true
+        }
+        guard addedAny else { return }
+        schedulePersistence()
+    }
+
+    /// Removes assets from the global Keep Safe whitelist so Radars can inspect them again.
+    func unprotectAssets<S: Sequence>(_ ids: S) where S.Element == String {
+        let beforeCount = protectedAssetIDs.count
+        for id in ids {
+            protectedAssetIDs.remove(id)
+        }
+        guard protectedAssetIDs.count != beforeCount else { return }
+        schedulePersistence()
+    }
+
+    /// Returns `true` if the asset is locked via Apple Photos Favorite OR the global Keep Safe whitelist.
+    func isProtectedOrFavorite(_ asset: PHAsset) -> Bool {
+        asset.isFavorite || protectedAssetIDs.contains(asset.localIdentifier)
+    }
+
+    /// Returns `true` if the asset ID is explicitly stored in `protectedAssetIDs`.
+    func isProtectedAssetID(_ assetID: String) -> Bool {
+        protectedAssetIDs.contains(assetID)
+    }
+
+    /// Immutable snapshot of every asset ID that MUST be excluded from every Radar scan
+    /// (`protectedAssetIDs ∪ trashQueueSet ∪ recentlyDeletedAssetIDs`).
+    func radarExcludedAssetIDsSnapshot() -> Set<String> {
+        protectedAssetIDs.union(trashQueueSet).union(recentlyDeletedAssetIDs)
+    }
+
+    /// Snapshot of known screen-recording asset IDs from the smart album & background index.
+    func screenRecordingIDsSnapshot() -> Set<String> {
+        screenRecordingIDs
+    }
+
+    /// Fetches `PHAsset` objects for all currently protected IDs (sorted newest first).
+    func fetchProtectedAssets() -> [PHAsset] {
+        guard !protectedAssetIDs.isEmpty else { return [] }
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        let result = PHAsset.fetchAssets(withLocalIdentifiers: Array(protectedAssetIDs), options: options)
+        var assets: [PHAsset] = []
+        assets.reserveCapacity(result.count)
+        result.enumerateObjects { asset, _, _ in
+            assets.append(asset)
+        }
+        return assets
+    }
+
     // MARK: - Banners
 
     func showDeletionBanner(_ message: String) {
@@ -1910,7 +1981,8 @@ final class PhotoLibraryStore {
             verifiedSavingsByCategory: catDict,
             cleanupLedger: cleanupLedger,
             footprintSnapshots: footprintSnapshots,
-            compressionSettings: compressionSettings
+            compressionSettings: compressionSettings,
+            protectedAssetIDs: Array(protectedAssetIDs).sorted()
         )
     }
 
@@ -1950,6 +2022,7 @@ final class PhotoLibraryStore {
         footprintSnapshots = state.footprintSnapshots
         compressionSettings = state.compressionSettings
         savedFolderBookmarks = state.savedFolderBookmarks
+        protectedAssetIDs = Set(state.protectedAssetIDs)
 
         isVideoMuted = state.isVideoMuted
         UserDefaults.standard.set(state.isVideoMuted, forKey: Self.videoMutedDefaultsKey)
@@ -2002,6 +2075,7 @@ final class PhotoLibraryStore {
             shrunkOriginalsRevision += 1
         }
         compressedOutputAssetIDs.subtract(removedIDs)
+        protectedAssetIDs.subtract(removedIDs)
         recomputeTrashQueueBytes()
 
         for key in Array(reviewedIDsByKey.keys) {
@@ -2017,6 +2091,7 @@ final class PhotoLibraryStore {
         var allTrackedIDs = trashQueueSet
         allTrackedIDs.formUnion(shrunkOriginalAssetIDs)
         allTrackedIDs.formUnion(compressedOutputAssetIDs)
+        allTrackedIDs.formUnion(protectedAssetIDs)
         for set in reviewedIDsByKey.values { allTrackedIDs.formUnion(set) }
         guard !allTrackedIDs.isEmpty else { return }
 

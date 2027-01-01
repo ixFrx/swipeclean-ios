@@ -34,6 +34,7 @@ targets:
       - sdk: AVKit.framework
       - sdk: VideoToolbox.framework
       - sdk: Vision.framework
+      - sdk: Accelerate.framework
       - sdk: ImageIO.framework
       - sdk: CoreImage.framework
       - sdk: QuickLook.framework

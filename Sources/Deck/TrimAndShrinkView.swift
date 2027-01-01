@@ -108,12 +108,10 @@ enum VideoFrameGrabber {
         generator.requestedTimeToleranceAfter = .zero
         generator.maximumSize = .zero
 
-        let durationSeconds: Double = {
-            if let cm = try? await avAsset.load(.duration), cm.isNumeric && cm.seconds.isFinite && cm.seconds > 0 {
-                return cm.seconds
-            }
-            return 0
-        }()
+        var durationSeconds: Double = 0
+        if let cm = try? await avAsset.load(.duration), cm.isNumeric && cm.seconds.isFinite && cm.seconds > 0 {
+            durationSeconds = cm.seconds
+        }
 
         let clampedSeconds: Double = durationSeconds > 0.04
             ? min(max(0, seconds), max(0, durationSeconds - 0.02))

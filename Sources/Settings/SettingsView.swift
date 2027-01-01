@@ -20,6 +20,7 @@ struct SettingsView: View {
     @State private var diagnosticsCount: Int = 0
     @State private var showTuningSheet = false
     @State private var showDiagnosticsSheet = false
+    @State private var showProtectedSheet = false
     @State private var showClearSizeCacheConfirm = false
     @State private var showClearPlacesCacheConfirm = false
     @State private var showResetStatsAlert = false
@@ -224,6 +225,41 @@ struct SettingsView: View {
                             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
                         }
 
+                        // Safe & Protected Whitelist
+                        VStack(alignment: .leading, spacing: 10) {
+                            sectionTitle("Safe & Protected Whitelist")
+                            Button {
+                                HapticsManager.shared.buttonTap()
+                                showProtectedSheet = true
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "lock.shield.fill")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(OLEDTheme.emeraldAccent)
+                                        .frame(width: 32, height: 32)
+                                        .background(OLEDTheme.emeraldAccent.opacity(0.16), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Protected Items (\(libraryStore.protectedAssetIDs.count))")
+                                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(.white)
+                                        Text("Locked out of every Smart Clutter Radar. Apple Photos Favorites are also auto-protected.")
+                                            .font(.caption2)
+                                            .foregroundStyle(.white.opacity(0.55))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.white.opacity(0.32))
+                                }
+                                .padding(14)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .background(OLEDTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(OLEDTheme.hairline, lineWidth: 1))
+                        }
+
                         // Notifications
                         VStack(alignment: .leading, spacing: 10) {
                             sectionTitle("Notifications")
@@ -370,6 +406,9 @@ struct SettingsView: View {
             Task { await refreshCounts() }
         }) {
             BatchDiagnosticsSheet()
+        }
+        .sheet(isPresented: $showProtectedSheet) {
+            ProtectedItemsSheet(libraryStore: libraryStore)
         }
         .task { await refreshCounts() }
         .confirmationDialog("Rebuild Library Size Index?", isPresented: $showClearSizeCacheConfirm, titleVisibility: .visible) {
